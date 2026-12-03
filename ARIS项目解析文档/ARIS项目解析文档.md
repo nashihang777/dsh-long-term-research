@@ -214,7 +214,7 @@ sequenceDiagram
 
 > “POSITIVE_THRESHOLD: score >= 6/10 **AND** verdict ∈ {ready, almost} — both must hold. ... Earlier wording here used `or` and a stale verdict set ... the `AND` form is authoritative.” — `skills/auto-review-loop/SKILL.md:26`
 
-注意“线程记忆”的两种相反策略并存：普通轮次用 `codex-reply` 复用 `threadId`（评审者记得自己上轮的怀疑），但**审计类技能必须开新线程**，防止叙事累积把 3/10 抬到 8/10（`docs/ARIS_INTRO.md:43`）。因为“循环内的连续性”和“裁决的冷启动”是两个不同目标。
+注意“线程记忆”的两种相反策略并存：普通轮次用 `codex-reply` 复用 `threadId`（评审者记得自己上轮的怀疑），但**审计类技能在其评审边界上必须开新会话**（`AGENT_GUIDE.md:234`）。更严格的“每轮都新开”是早期硬规则——`docs/ARIS_INTRO.md:43` 记录过事故成因：`codex-reply` 链把分数从 3/10 抬到 8/10。因为“循环内的连续性”和“裁决的冷启动”是两个不同目标。
 
 ### 3.4 评审后端路由（控制流的分叉表）
 
