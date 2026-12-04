@@ -1,3 +1,6 @@
+# 原 ARIS 项目文件：仅本地保留，不再同步
+ARIS原项目/
+
 # OS
 .DS_Store
 Thumbs.db
