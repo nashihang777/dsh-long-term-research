@@ -34,6 +34,18 @@ export const SKILLS = [
 - 冲突字段在差异表中有两值并列记录；
 - 检索式含时间窗，可被他人原样复现。
 
+
+## 可选配套
+- 要按主题、作者或分类批量拉预印本并出可比摘要表：调 rh-arxiv（直连 arXiv 公开 API，逐条记 id 与检索时间）。
+- 要看机构、资助方、开放获取状态或引用关系：调 rh-openalex。
+- 要已发表版的引用数、venue 与 TLDR：调 rh-semantic-scholar。
+- 判断单篇长文是否值得精读：先调 rh-deepxiv 或 rh-alphaxiv，不要自己硬读全文。
+- 问题太大、需要子问题加术语别名铺开检索面：调 rh-gemini-search。
+- 要按语义找相近网页而非关键词匹配：调 rh-exa-search；要把整页转成干净 Markdown：调 rh-firecrawl-search。
+- 没有任何检索密钥也要跑通：调 rh-keenable-search（内置通道，明说能力边界）。
+- 通信网络方向要直接成文：调 rh-comm-lit-review。
+调用这些技能时，本环节的产物与断言口径不变：证据表仍要带来源与检索时间，去重仍按 DOI 与 arXiv id 跨源合并。
+
 ## 失败处理
 某源不可用记不可用并继续，禁止用记忆补数据；缺额未说明则整体不通过。`,
   },
@@ -442,6 +454,13 @@ arXiv id 或论文 URL、关注点（方法或结论）。
 - 判 novel 时必须列出已排除的最近工作；
 - 去重后无重复 DOI 或重复标题；
 - 存在未裁决冲突时整体不得标记通过。
+
+
+## 可选配套
+- 预印本轮覆盖不足时，用 rh-arxiv 补最新预印本、用 rh-semantic-scholar 补已发表版、用 rh-openalex 补引用网络。
+- 需要把某篇先行工作读透再判差异时，先用 rh-deepxiv 或 rh-alphaxiv 做分级速览，避免直接读全文浪费时间。
+- 检索面铺不开时用 rh-gemini-search 扩子问题；只做语义近邻比对可用 rh-exa-search。
+无论换哪条通道，三值裁决（novel / incremental / known）与 fail-closed 交人工的规则不变。
 
 ## 失败处理
 检索失败记 UNVERIFIED 并停，不用乐观推断放行；降级须写明原因。`,

@@ -43,6 +43,12 @@ export const SKILLS = [
 - 每次增删改都在 log 里留一行，log 行数单调不减；
 - lint 报告列出全部缺口，不隐藏。
 
+
+## 可选配套
+- 条目里还有 TODO 章节要补：调 rh-wiki-enrich（只追加、每段带来源与取回日期）。
+- 要把论文条目的取源做成多级回退：rh-wiki-enrich 内部会按 alphaxiv → deepxiv → arXiv API → 页面摘要 的顺序取。
+- 要让其他流程自动登记：见上文「被调用契约」，调用方在知识库缺失时一律 warn-and-skip。
+
 ## 失败处理
 来源缺失即标待补并挡在入库前；lint 不通过就补录，不许删边凑通过。`,
   },

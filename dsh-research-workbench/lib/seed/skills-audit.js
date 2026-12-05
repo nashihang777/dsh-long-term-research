@@ -96,6 +96,12 @@ CLAIM_MAP.md、支撑矩阵、缺口清单。
 - unsupported 项都写明缺什么证据；
 - 矩阵中不得出现无出处的结论。
 
+
+## 可选配套
+- 结果文件的真实性还没验过：先调 rh-experiment-audit 查造假模式，再判断支撑关系。
+- 结论要落进论文并逐个数字对账：交给 rh-paper-claim-audit，本技能只做结论与证据的对齐。
+- 要把结论登记进知识库：调 rh-research-wiki 建 supports / invalidates 边（warn-and-skip）。
+
 ## 失败处理
 结果缺失即判 unsupported 而非默认支持，缺口不许靠改写结论口径掩盖。`,
   },
@@ -166,6 +172,12 @@ CITATION_AUDIT.json（含 verdict 与计数）、CITATION_AUDIT.md、逐条结�
 - 任一 fail 项存在时整体不得标记通过，JSON 里的 verdict 不得为 PASS；
 - 检索通道不可用时记 unverified 并让 verdict 为 BLOCKED，不得写 PASS。
 
+
+## 可选配套
+- 需要本地 bib 抄录与网络盲取两条独立路径再由确定性脚本比对：调 rh-citation-crosscheck（任何不确定结果 fail-closed）。
+- 只需要补几条新文献而不是核全表：直接检索补齐即可，不必开本技能的三层核对。
+两者差别是本技能查语境（被引文献是否支持该说法），交叉核对查字段一致性；语境层不通过时不能靠字段一致放行。
+
 ## 失败处理
 检索通道不可用时记 unverified 并 fail-closed，不许靠记忆写元数据。`,
   },
@@ -202,6 +214,12 @@ PROOF_AUDIT.json（含 verdict 与 open 义务数）、PROOF_CHECK.md、义务�
 - 台账条目不因未闭合而被删除；
 - 存在 open 的致命或严重义务时 PROOF_AUDIT.json 的 verdict 必为 FAIL，不得以 WARN 放行；
 - 非理论稿件写 NOT_APPLICABLE 并给 reason_code，留空不算。
+
+
+## 可选配套
+- 需要把命题形式化并机器核验：调 rh-lean-formalize（要求本机 Lean 工具链，能力开关未开时不可用）。
+- 证明还在攻坚阶段、需要跨会话推进：交给 rh-proof-orchestrator，本技能只做核查与裁决。
+- 核查结论要入库：调 rh-research-wiki 登记 claim（本技能是 claim 唯一的出生点）。
 
 ## 失败处理
 证据不足即标 blocked 并说明缺哪一步，不许把跳过写成已证。`,

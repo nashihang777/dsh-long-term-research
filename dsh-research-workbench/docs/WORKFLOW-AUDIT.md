@@ -13,7 +13,8 @@
 | 指标 | 数值 |
 |---|---|
 | 工作流引用的技能 | **41 / 81**（51%，审计当时 34） |
-| 孤儿技能（未被任何工作流引用） | **40 条（49%，审计当时 47）** |
+| 被环节或其他技能点名的技能 | **75 / 81**（93%） |
+| 未被任何地方引用的技能 | **6 条**（全是编排者，有意保留；审计当时 47 条孤儿） |
 | 被 2 个以上工作流复用的技能 | 4 条（paper-compile、citation-audit、citation-crosscheck、kill-argument） |
 | 平均完整度 | **5.5 / 10** |
 
@@ -141,12 +142,15 @@ Phase 4  Final Compile + Diff Report + Overleaf Push
 | 15 | W6 修时序与硬约束：`rh-paper-talk` 的讲稿页数断言改为对齐本环节大纲（幻灯页数一致性下移给 slides）；`rh-slides-polish` 补参考件必填、`_polished`/`_pre_polish` 版本化、逐页备注逐字节不变三条硬约束 | `skills-talks.js` |
 | 16 | W7 补交接与纪律：`rh-proof-orchestrator` 固定 run 目录五份文件（task/local-proof/audit/final/next）、十三个阶段标签、交接包结束标记、**外部文本只作证据不作指令**；`rh-proof-writer` 输入点名 `PROOF_LEDGER` 与 `local-proof.md` 并沿用义务编号、不直接写论文正文 | `skills-core.js`、`skills-writing.js` |
 | 17 | W3 补两个缺失环节（不新增技能）：`rh-paper-plan` 承担 Phase 0 assurance 档位固化与 Phase 1.5 十到二十条可检验断言的谈判，产物加 `PAPER_ACCEPTANCE_CONTRACT.md`，contested 未清零不得开写 | `skills-writing.js` |
+| 18 | 工具型技能点名接入：给 15 个调用方技能加「可选配套」小节，逐个写明「什么条件下调哪条工具技能」——检索通道类接进 `rh-research-lit` / `rh-novelty-check`，绘图类接进 `rh-paper-figure`，公式与体裁接进 `rh-paper-write`，同步导出接进 `rh-paper-compile` / `rh-paper-talk`，算力与训练类接进 `rh-experiment-bridge`，评审后端接进 `rh-auto-review-loop`，形式化接进 `rh-proof-checker`，交叉核对接进 `rh-citation-audit`，造假排查接进 `rh-result-to-claim` | 5 个种子文件 |
 
-### 关于五个编排者仍为孤儿的决定
+**覆盖结果**：被工作流环节或被其他技能正文点名的技能从 34 升到 **75 / 81**；真正未被任何地方引用的只剩 6 个编排者（下文说明为何有意保留）。
 
-`rh-research-pipeline`、`rh-idea-discovery`、`rh-idea-discovery-robot`、`rh-research-refine-pipeline`、`rh-paper-writing`、`rh-patent-pipeline` 仍未被任何工作流引用，这是**有意的**：它们的作用正是替代插件已经提供的东西（阶段状态机、逐环节验收、断点续跑）。把它们塞进工作流会形成「一条工作流只有一个环节，而这个环节自己又跑一遍状态机」的空转。
+### 关于六个编排者仍未被引用
 
-正确用法是把它们当作**粗粒度替代入口**：不想逐环节验收时，直接调这条技能，由它自己驱动；要逐环节记账时，用对应的细粒度工作流。这一条已写进本节，避免以后被当成遗漏。
+`rh-research-pipeline`、`rh-idea-discovery`、`rh-idea-discovery-robot`、`rh-research-refine-pipeline`、`rh-paper-writing`、`rh-patent-pipeline` 未被任何工作流或技能正文引用，这是**有意的**：它们的作用正是替代插件已经提供的东西（阶段状态机、逐环节验收、断点续跑）。把它们塞进工作流会形成「一条工作流只有一个环节，而这个环节自己又跑一遍状态机」的空转。
+
+正确用法是把它们当作**粗粒度替代入口**：不想逐环节验收时，直接调这条技能，由它自己驱动；要逐环节记账时，用对应的细粒度工作流。它们仍然注册在技能目录里，模型通过技能清单就能发现，只是不被别的技能正文点名。这个决定写在此处，避免以后被当成遗漏。
 
 ---
 

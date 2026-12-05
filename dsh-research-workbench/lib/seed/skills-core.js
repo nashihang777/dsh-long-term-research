@@ -242,6 +242,16 @@ REVIEW_STATE.json、AUTO_REVIEW.md、trace 全文、gate.log.jsonl。
 - backend_ok 为 false 即 fail-closed，不得回落到同族评审；
 - 每轮 trace 含 prompt 与 response 全文，缺 trace 的那轮作废。
 
+
+## 可选配套
+- 评审后端要换成任意 OpenAI 兼容模型：调 rh-auto-review-loop-llm（停止门与轮次上限不变）。
+- 评审后端要固定为 MiniMax：调 rh-auto-review-loop-minimax（需要对应凭据）。
+- 只想做一次性批判、不要多轮循环：改用 rh-research-review。
+换后端不等于放宽门槛：同族评审仍然不许顶替，fail-closed 规则不变。
+
+- 要过夜跑、希望每轮结束后收到通知：调 rh-feishu-notify（需要飞书 webhook，能力开关未开时不可用）。
+- 修复过程中撞到陌生的工具链报错：调 rh-web-debug-search 查根因，不要靠猜测改配置。
+
 ## 失败处理
 后端不可用即 escalate；断言不过则缩小评审范围重评，不许改判定口径。`,
   },
@@ -457,6 +467,19 @@ EXPERIMENT_PLAN.md、代码入口、数据与输出目录、重试上限 3、并
 - 自动调试次数不超过 3，OOM 重试不超过 oom_retry，超限有明确报告；
 - 累计 GPU 小时不超过计划预算，触顶后停下的作业在清单里可见；
 - 完成以产物为准，expected_output 文件存在才算跑完。
+
+
+## 可选配套
+- 上全量前先摸清本机算力、显存与依赖：调 rh-system-profile，把结果写进 QUEUE_MANIFEST.json 的 max_parallel。
+- 需要单次运行而非批量调度：调 rh-run-experiment。
+- 运行期间要看训练健康度：调 rh-monitor-experiment（配了 W&B token 时走官方 API）。
+- 要做超参搜索或架构搜索：调 rh-dse-loop。
+- 长时间训练需要定期体检：调 rh-training-check。
+- 结果出来后要查造假模式（假 GT、自归一化、幽灵结果）：调 rh-experiment-audit。
+这些技能都不绕过 sanity 先行与重试上限；预算触顶仍然必须停下并列出未跑作业。
+
+- 运行失败但错误信息陌生、需要先查清根因再改：调 rh-web-debug-search（跨 GitHub issues 与社区检索，先拿原始报错）。
+- 长时间跑或过夜跑、希望完成或触顶时收到通知：调 rh-feishu-notify（需要飞书 webhook，能力开关未开时不可用）。
 
 ## 失败处理
 sanity 不过直接停，禁止跳步；到上限仍未过则交人工，不许无限重试。`,
