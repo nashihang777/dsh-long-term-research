@@ -1652,6 +1652,77 @@ export class ResearchService {
   }
 
   /**
+   * Rebase a not-yet-started task onto its workflow's current definition.
+   *
+   * Tasks freeze the workflow at creation time, which is right for running work —
+   * but a workflow that was fixed later leaves draft tasks stuck on the old chain.
+   * This rebuilds the stages only while nothing has started, so no verified work
+   * can be lost.
+   */
+  rebaseTask(taskId) {
+    const task = this.findTask(taskId)
+    const started = (task.stages ?? []).filter(stage => stage.status !== 'pending')
+    if (started.length > 0) {
+      throw new Error(this.t('h.err.rebaseStarted', {
+        list: started.map(stage => `#${stage.index} ${stage.title}`).join('、'),
+      }))
+    }
+    if (task.workflowId === null || task.workflowId === undefined) {
+      throw new Error(this.t('h.err.rebaseNoWorkflow'))
+    }
+    const workflow = this.findWorkflow(task.workflowId)
+    const skillsByKey = this.skillsByKey()
+    const skillKeys = Array.isArray(workflow.skillKeys) ? workflow.skillKeys : []
+    const before = (task.stages ?? []).map(stage => stage.skillKey)
+    task.stages = skillKeys.map((key, index) => {
+      const skill = skillsByKey.get(key)
+      return {
+        id: newId('stage'),
+        index: index + 1,
+        skillKey: key,
+        title: skill?.name ?? key,
+        category: skill?.category ?? 'unknown',
+        status: 'pending',
+        summary: '',
+        artifacts: [],
+        startedAt: null,
+        endedAt: null,
+        gate: String(workflow.contracts?.review ?? '').slice(0, 200),
+        reviewRounds: 0,
+        attempts: 0,
+        history: [],
+      }
+    })
+    task.workflowKey = workflow.key
+    task.workflowName = workflow.name
+    task.workflowSnapshot = {
+      skillKeys,
+      contracts: workflow.contracts,
+      signature: workflowSignature(workflow),
+      stagePolicy: {
+        maxRounds: Number(workflow.stagePolicy?.maxRounds) > 0 ? Number(workflow.stagePolicy.maxRounds) : 2,
+        maxAttempts: Number(workflow.stagePolicy?.maxAttempts) > 0 ? Number(workflow.stagePolicy.maxAttempts) : 3,
+        backEdges: Array.isArray(workflow.stagePolicy?.backEdges) ? workflow.stagePolicy.backEdges : [],
+      },
+      entryInputs: Array.isArray(workflow.entryInputs) ? workflow.entryInputs : [],
+    }
+    // The preflight was validated against the old chain, so it no longer holds.
+    task.preflight = null
+    this.event(task, 'rebase', this.t('h.event.rebased', {
+      from: before.length,
+      to: skillKeys.length,
+    }))
+    this.gateLog(task, {
+      action: 'rebase',
+      taskId: task.id,
+      from: before.join(','),
+      to: skillKeys.join(','),
+    })
+    this.save()
+    return { ok: true, from: before.length, to: skillKeys.length, task: this.fullTask(task) }
+  }
+
+  /**
    * Required entry inputs the task is still missing, as human labels.
    *
    * Used both when creating a task and before starting the first stage, so a task

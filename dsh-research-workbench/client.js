@@ -1490,6 +1490,34 @@ window.__ModuleLoader__.load({
           h(Tag, { tone: STATUS_TONE[detail.status] }, taskStatus(detail.status)),
           detail.inheritedFrom === null ? null : h(Tag, { tone: 'brand' }, T('taskDetail.inheritedTag', { index: detail.inheritedFrom.stageIndex })),
           h(Btn, { onClick: () => { load(); onRefresh() } }, T('common.refresh'))),
+        // Tasks freeze their chain at creation time; when the workflow was fixed
+        // later, an unstarted task is stuck on the old one. Say so and offer the fix.
+        (() => {
+          const current = (data.workflows ?? []).find(workflow => workflow.key === detail.workflowKey)
+          if (current === undefined || current.steps.length === detail.stages.length) return null
+          return h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } },
+            h('div', null, T('taskDetail.staleChain', { task: detail.stages.length, workflow: current.steps.length })),
+            h('div', { className: 'rw-hint', style: { marginTop: 4 } }, T('taskDetail.rebaseHint')),
+            h('div', { className: 'rw-row', style: { marginTop: 6 } },
+              h(Btn, {
+                size: 'sm',
+                kind: 'primary',
+                disabled: busy,
+                onClick: async () => {
+                  setBusy(true)
+                  try {
+                    await apiPost('task.rebase', { taskId })
+                    await load()
+                    onRefresh()
+                    toast(T('toast.rebased'))
+                  } catch (error) {
+                    toast(String(error.message ?? error), 'error')
+                  } finally {
+                    setBusy(false)
+                  }
+                },
+              }, T('taskDetail.rebase'))))
+        })(),
         h('div', { className: 'rw-section' }, T('taskDetail.entryTitle')),
         (detail.entryInputs ?? []).length === 0
           ? h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('taskDetail.entryNone'))

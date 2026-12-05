@@ -80,6 +80,7 @@ function actionHandler(service, ctx) {
       case 'task.resume': return service.resumeTask(payload.taskId)
       case 'task.stage.audit': return service.auditStage(payload.taskId, payload.index)
       case 'task.stage.review': return service.reviewStage(payload.taskId, payload)
+      case 'task.rebase': return service.rebaseTask(payload.taskId)
       case 'task.stage.reopen': return service.reopenStage(payload.taskId, payload)
       case 'task.stage.escalate': return service.escalateStage(payload.taskId, payload)
       case 'task.stage.resolve': return service.resolveEscalation(payload.taskId, payload)
@@ -166,7 +167,7 @@ function toolDefinition(service) {
           type: 'string',
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
-            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task',
+            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
             'inspect_project', 'import_project', 'project_workflows', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
@@ -297,6 +298,15 @@ function toolDefinition(service) {
             : service.t('h.tool.auditFail', {
               list: result.report.checks.filter(item => item.status === 'fail').map(item => item.label).join(service.t('h.tool.join')),
             }),
+        }
+      }
+      if (action === 'rebase_task') {
+        const result = service.rebaseTask(String(args?.taskId ?? ''))
+        return {
+          ok: true,
+          from: result.from,
+          to: result.to,
+          summary: service.t('h.tool.rebased', { to: result.to }),
         }
       }
       if (action === 'reopen_stage') {

@@ -68,6 +68,24 @@ for (const key of ['survey', 'litreview']) {
     check('W9 的采集环节要求台账有编号（对账的前提）',
       /编号/.test(workflow.contracts.acceptance))
   }
+
+  // Every stage must name WHO signs it off: the accept call requires a reviewer
+  // and a verdict id, so a stage with criteria but no adjudicator cannot pass.
+  const signers = (workflow.contracts.acceptance.match(/签收人：/g) ?? []).length
+  check(`${key} 每个环节都标注了签收人`, signers === stages, `${signers}/${stages}`)
+  // Mechanical products (outlines, ledgers, audit tables) must be signed by the
+  // audit, not by a model review — otherwise a model has to grade a checklist.
+  check(`${key} 机械产物环节由确定性审计签收`,
+    /reviewer=audit/.test(workflow.contracts.acceptance),
+    '缺少 reviewer=audit 的环节')
+  check(`${key} 内容产物环节由异族评审签收`,
+    /reviewer=异族评审/.test(workflow.contracts.acceptance))
+  // The two-round loop must be an executable sequence, not a sentence.
+  check(`${key} 契约写明两轮闭环的具体操作序列`,
+    /reviewRounds=1/.test(workflow.contracts.exit) && /reviewRounds=2/.test(workflow.contracts.exit),
+    workflow.contracts.exit.slice(-200))
+  check(`${key} 契约写明轮次用尽后必须升级`,
+    /escalate/.test(workflow.contracts.exit))
 }
 
 // --- 2. the service enforces rounds, reopen and escalation ---------------

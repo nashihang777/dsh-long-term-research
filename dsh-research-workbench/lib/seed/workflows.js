@@ -181,14 +181,14 @@ const BASE_WORKFLOWS = [
       review: '评审由异族模型执行，只按调研报告的标准判事：情况是否实在、分析是否见规律、观点是否立得住、建议是否可执行、比较是否到位。同族评审只写建议不改变阶段状态。评审意见分 blocking / important / minor 三档，blocking 必须指明是哪一段、哪一条建议、缺什么依据。评审本身只出意见与分档，改稿由第 5 环修订环节负责；blocking 未闭环时第 4 环不得 accepted。',
       // 逐环节判据：每个环节都由它自己的验收断言判 accepted。
       acceptance: [
-        '第 1 环「调研方案与提纲」判据：调研目标逐条编号且编号稳定；四条原则各自的落地做法可检查、四条齐全；每个分节都写了要回答的问题与证据清单，空节数为零；调研设想被标为待验证而非结论。四项全过才 accepted，判定记录落 verdicts/01-rh-survey-design.json。',
-        '第 2 环「情况与材料采集」判据：材料台账每条带来源名称与取回时间、且每条有编号（编号是第 6 环对账的前提）；提纲每个问题至少一条材料或已列入证据缺口；数据表每列标注口径与单位，口径不明的单列；案例每条含主体、地点、时间；台账里没有「据了解」「相关人士称」这类无法回溯的来源。五项全过才 accepted，记录落 verdicts/02-rh-survey-collect.json。',
-        '第 3 环「报告成文」判据：采用十个有标准，且每个数字能在台账找到出处、每条建议对应目标编号并含实施主体/依据/成本/失败风险、至少一处横向或纵向比较、至少一张承载核心信息的图表并标口径与时间、无无信息量过渡句。全过才 accepted，记录落 verdicts/03-rh-survey-write.json。',
-        '第 4 环「深度批判评审」判据：评审记录含 reviewer 与 verdict，意见分三档且每条 blocking 都指明位置与缺失依据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 5 环的判据。记录落 verdicts/04-rh-research-review.json。',
-        '第 5 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确的 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评记录含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。全过才 accepted，记录落 verdicts/05-rh-survey-revise.json。',
-        '第 6 环「数字对账」判据：台账每条都进入 DATA_SOURCES.md 且带编号，漏项数为零；正文每个数字在对账表中恰好一行；判定只取 ok / mismatch / missing 并写明依据条目编号；SURVEY_CITE_AUDIT.json 的三值计数与对账表相加一致，且记录的报告哈希可用于判断此后是否被改动。全过才 accepted，记录落 verdicts/06-rh-survey-cite.json。',
+        '第 1 环「调研方案与提纲」判据：调研目标逐条编号且编号稳定；四条原则各自的落地做法可检查、四条齐全；每个分节都写了要回答的问题与证据清单，空节数为零；调研设想被标为待验证而非结论。四项全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-1），提纲是机械产物不消耗评审轮次；判定记录落 verdicts/01-rh-survey-design.json。',
+        '第 2 环「情况与材料采集」判据：材料台账每条带来源名称与取回时间、且每条有编号（编号是第 6 环对账的前提）；提纲每个问题至少一条材料或已列入证据缺口；数据表每列标注口径与单位，口径不明的单列；案例每条含主体、地点、时间；台账里没有「据了解」「相关人士称」这类无法回溯的来源。五项全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-2），台账是机械产物不消耗评审轮次；记录落 verdicts/02-rh-survey-collect.json。',
+        '第 3 环「报告成文」判据：采用十个有标准，且每个数字能在台账找到出处、每条建议对应目标编号并含实施主体/依据/成本/失败风险、至少一处横向或纵向比较、至少一张承载核心信息的图表并标口径与时间、无无信息量过渡句。全过才 accepted。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），报告是内容产物，消耗评审轮次；记录落 verdicts/03-rh-survey-write.json。',
+        '第 4 环「深度批判评审」判据：评审记录含 reviewer 与 verdict，意见分三档且每条 blocking 都指明位置与缺失依据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 5 环的判据。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>）；记录落 verdicts/04-rh-research-review.json。',
+        '第 5 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确的 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评记录含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。全过才 accepted。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），修订稿是内容产物；记录落 verdicts/05-rh-doc-revise.json。',
+        '第 6 环「数字对账」判据：台账每条都进入 DATA_SOURCES.md 且带编号，漏项数为零；正文每个数字在对账表中恰好一行；判定只取 ok / mismatch / missing 并写明依据条目编号；SURVEY_CITE_AUDIT.json 的三值计数与对账表相加一致，且记录的报告哈希可用于判断此后是否被改动。全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-6），对账表是机械产物不消耗评审轮次；记录落 verdicts/06-rh-survey-cite.json。',
       ].join(''),
-      exit: '六个环节全部 accepted 才结束。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处（第 6 环判 missing）、建议缺实施主体或成本、调研目标编号与结论对不上、第 5 环仍有未闭环 blocking、或四类原则有一条未被落到提纲上。两类回退分别对应两类问题，不要混用：材料不够（数字无出处、案例缺主体）用 reopen 退回第 2 环补采集；材料够但分析不到位、观点立不住、建议不可执行，用 reopen 退回第 3 环重写成文（两者都计入 attempts）。第 5 环轮次由 reviewRounds 计数，到 maxRounds 仍不收敛必须 escalate 交人工，不得自行开新轮；带出处争议属于对账问题，不要用回退绕过，走第 6 环的 fail-closed。',
+      exit: '六个环节全部 accepted 才结束。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处（第 6 环判 missing）、建议缺实施主体或成本、调研目标编号与结论对不上、第 5 环仍有未闭环 blocking、或四类原则有一条未被落到提纲上。两类回退分别对应两类问题，不要混用：材料不够（数字无出处、案例缺主体）用 reopen 退回第 2 环补采集；材料够但分析不到位、观点立不住、建议不可执行，用 reopen 退回第 3 环重写成文（两者都计入 attempts）。第 4、5 环的两轮闭环按此执行：第 4 环评审完成即 first review（reviewRounds=1）；若有 blocking，用 reopen 把第 5 环退回重做并写明改哪条（attempts+1），改完再评审（reviewRounds=2）；此时轮次已达上限，仍有 blocking 就必须 escalate，不许自行开第三轮。第 5 环本身也要按内容产物签收（异族评审），它记录的是「blocking 是否已闭环」，不是再评一次报告全文。带出处争议属于对账问题，不要用回退绕过，走第 6 环的 fail-closed。',
     },
   },
   {
@@ -223,15 +223,15 @@ const BASE_WORKFLOWS = [
       review: '评审由异族模型执行，按综述标准判事：范围与检索式是否可复现、纳排标准是否可判定、归纳是否区分了共识与分歧、引言是否守规矩、引用是否可核实。意见分 blocking / important / minor，blocking 必须指明是哪一节、缺哪类证据。第 6 环评审本身只出意见与分档，改稿由第 7 环修订环节负责；blocking 未闭环时第 7 环不得 accepted。',
       // 逐环节判据：每个环节都由自己的验收断言判 accepted。
       acceptance: [
-        '第 1 环「综述范围与检索式」判据：检索式可在指定数据库原样复现且含时间窗与同义词；纳排标准每条能对着题名摘要判真假；分类维度 3 到 4 个并给出名称；预期贡献写成一句且能指出与已有综述的差别。记录落 verdicts/01-rh-review-scope.json。',
-        '第 2 环「多源文献检索」判据：去重后不少于 15 条、每条带 DOI 或 arXiv id 与检索时间；同一标识只出现一次；冲突字段并列记录。记录落 verdicts/02-rh-research-lit.json。',
-        '第 3 环「归纳与脉络」判据：每条文献至少落在一个分类维度；共识条目至少挂三篇独立文献（不足者已降级表述）；每个分歧给出双方代表文献与可能来源差异；每个空白区分「没人做」与「没做成」；每个维度有一句可被反驳的判断句。记录落 verdicts/03-rh-review-synthesize.json。',
-        '第 4 环「综述成文」判据：引言遵守五条规范（不得出现首创/首次/填补空白/领先水平等自我评语，不得出现才疏学浅/恳请指正等客套话，不与摘要雷同）；每个结论句都挂引文编号；小节标题沿用第 1 环的分类维度名。记录落 verdicts/04-rh-review-write.json。',
-        '第 5 环「引文双盲核对」判据：给出三值裁决且无未裁决 MISMATCH；每条引用信息完整或已标待补。任一未裁决项即不得 accepted。记录落 verdicts/05-rh-citation-crosscheck.json。',
-        '第 6 环「批判评审」判据：评审记录含 reviewer 与 verdict、意见分三档、每条 blocking 指明位置与缺失证据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 7 环的判据。记录落 verdicts/06-rh-research-review.json。',
-        '第 7 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。记录落 verdicts/07-rh-doc-revise.json。',
+        '第 1 环「综述范围与检索式」判据：检索式可在指定数据库原样复现且含时间窗与同义词；纳排标准每条能对着题名摘要判真假；分类维度 3 到 4 个并给出名称；预期贡献写成一句且能指出与已有综述的差别。签收人：确定性审计（reviewer=audit，verdictId=audit-1），范围界定是机械产物不消耗评审轮次；记录落 verdicts/01-rh-review-scope.json。',
+        '第 2 环「多源文献检索」判据：去重后不少于 15 条、每条带 DOI 或 arXiv id 与检索时间；同一标识只出现一次；冲突字段并列记录。签收人：确定性审计（reviewer=audit，verdictId=audit-2），证据表是机械产物不消耗评审轮次；记录落 verdicts/02-rh-research-lit.json。',
+        '第 3 环「归纳与脉络」判据：每条文献至少落在一个分类维度；共识条目至少挂三篇独立文献（不足者已降级表述）；每个分歧给出双方代表文献与可能来源差异；每个空白区分「没人做」与「没做成」；每个维度有一句可被反驳的判断句。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），归纳结论是内容产物；记录落 verdicts/03-rh-review-synthesize.json。',
+        '第 4 环「综述成文」判据：引言遵守五条规范（不得出现首创/首次/填补空白/领先水平等自我评语，不得出现才疏学浅/恳请指正等客套话，不与摘要雷同）；每个结论句都挂引文编号；小节标题沿用第 1 环的分类维度名。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），综述正文是内容产物；记录落 verdicts/04-rh-review-write.json。',
+        '第 5 环「引文双盲核对」判据：给出三值裁决且无未裁决 MISMATCH；每条引用信息完整或已标待补。任一未裁决项即不得 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-5），三值裁决是机械产物不消耗评审轮次；记录落 verdicts/05-rh-citation-crosscheck.json。',
+        '第 6 环「批判评审」判据：评审记录含 reviewer 与 verdict、意见分三档、每条 blocking 指明位置与缺失证据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 7 环的判据。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>）；记录落 verdicts/06-rh-research-review.json。',
+        '第 7 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），修订稿是内容产物；记录落 verdicts/07-rh-doc-revise.json。',
       ].join(''),
-      exit: '七个环节全部 accepted 才结束。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、第 7 环仍有未闭环 blocking、或存在编造文献与数据的迹象。三类回退分别对应三类问题：文献不够用 reopen 退回第 2 环补检索；缺归纳依据退回第 3 环；blocking 涉及章节结构或论证顺序时退回第 4 环重写（都计入 attempts）。修订轮次由 reviewRounds 计数，到 maxRounds 仍不收敛必须 escalate，不得自行开新轮。引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
+      exit: '七个环节全部 accepted 才结束。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、第 7 环仍有未闭环 blocking、或存在编造文献与数据的迹象。三类回退分别对应三类问题：文献不够用 reopen 退回第 2 环补检索；缺归纳依据退回第 3 环；blocking 涉及章节结构或论证顺序时退回第 4 环重写（都计入 attempts）。第 6、7 环的两轮闭环按此执行：第 6 环评审完成即 first review（reviewRounds=1）；若有 blocking，用 reopen 把第 7 环退回重做并写明改哪条（attempts+1），改完再评审（reviewRounds=2）；轮次达上限仍有 blocking 必须 escalate，不许自行开第三轮。引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
     },
   },
   {
@@ -370,10 +370,13 @@ const CONTINUATION = {
  */
 const STAGE_PROTOCOL = {
   review: [
-    '判定主体与记录位置（由插件执行，不采信口头声称）：每个环节的 accepted 必须同时满足两件事——确定性审计通过（artifact-exists、artifact-fresh、summary-present、numbers-traceable、skill-assertions 五项检查，逐项绑定该环节自己声明的验收断言），以及一次携带 reviewer 与 verdict 的评审记录；只有审计没有评审、或只有评审没有审计，都不能 accepted。',
-    '每环节的判据就是该环节的验收断言，不是工作流级的一句话概括；工作流级 acceptance 只在多条断言互相冲突时作为兜底。',
+    '判定主体与记录位置（由插件执行，不采信口头声称）：每个环节的 accepted 必须同时满足两件事——确定性审计通过（artifact-exists、artifact-fresh、summary-present、numbers-traceable、skill-assertions 五项检查，逐项绑定该环节自己声明的验收断言），以及一次携带 reviewer 与 verdict 的签收记录；只有审计没有签收、或只有签收没有审计，都不能 accepted。',
+    // 这一条是「谁签收」的答案：accept 接口强制要求 reviewer 与 verdictId，
+    // 所以必须按产物类型明确该填什么，否则前几个环节的 accepted 无法执行。
+    '签收人按产物类型分三类，被签收的环节必须能对应到其中一类：① 机械可判产物（提纲、台账、清单、对账表、裁决 JSON）由确定性审计签收，reviewer 填 audit，verdictId 填该环节的审计标识（形如 audit-<环节序号>），这类环节不消耗评审轮次；② 内容产物（报告正文、综述正文、修订稿）由异族评审签收，reviewer 填「异族评审:<模型名>」，verdictId 填评审 trace 标识（形如 review-<时间戳>），这类环节消耗评审轮次；③ 需要人定的产物（调研口径、综述范围、是否接受已知风险）由用户签收，reviewer 填 user:<确认记录编号>，verdictId 填同一条确认记录。一个环节属于哪一类，以它自己的判据在「逐环节判据」里的标注为准，未标注即视为契约不完整。',
+    '每环节的判据就是该环节的验收断言，不是工作流级的一句话概括；工作流级 acceptance 只在多条断言互相冲突时作为兜底。工作流级的验收标准只适用于内容产物环节，不得套用到提纲、台账这类机械产物上。',
     '判定记录固定落在 <研究文件夹>/.research/verdicts/<环节序号>-<技能key>.json，评审原始回答落在 .research/traces/review-*.json，每次门禁判定追加到 .research/gate.log.jsonl。',
-    '评审轮次由插件记在任务的环节计数器 reviewRounds，上限 maxRounds（默认 2，W2 为 4）；超过上限再调用评审会被直接拒绝并提示升级，不由执行者自行计数。',
+    '评审轮次由插件记在任务的环节计数器 reviewRounds，上限 maxRounds（默认 2，W2 为 4）；超过上限再调用评审会被直接拒绝并提示升级，不由执行者自行计数。轮次只记在「内容产物」环节上；机械产物环节用审计签收，不占用轮次预算。',
   ].join(''),
   acceptance: [
     '每个环节被 accepted 时，verdicts 目录下必须有对应文件，且其中的 verdict 与 gate.log.jsonl 的 accept 记录一致；缺任一即视为该环节未验收。',
@@ -381,6 +384,8 @@ const STAGE_PROTOCOL = {
   ].join(''),
   exit: [
     '结束条件按环节状态机械判定：全部环节 status 均为 accepted 或 skipped 才算完成；存在 done 未 accepted、escalated、failed 或 pending 任一状态时，工作流不得声明完成。',
+    // 「最多 N 轮」要落地成可执行序列，否则只是句子。
+    '评审→修订→复评这两轮怎么跑：内容产物环节完成后调用 review 得到第一轮意见（reviewRounds=1）；若存在 blocking，用 reopen 把该环节退回重做并写明要改什么（attempts+1），改完再次 review（reviewRounds=2）；若仍有 blocking，此时 reviewRounds 已达上限，继续调用 review 会被插件拒绝，必须 escalate。每一次 reopen 与 review 都写进 gate.log.jsonl，轮次与重做次数以插件记录为准，不采信执行者自述。',
     '回退是显式动作：要退回上一环节重做，调用 reopen 并写明理由（计入 attempts）；口头「退回」不算，超过 maxAttempts 必须升级人工。',
     '升级是显式动作：连续 maxRounds 轮评审仍不过、或 attempts 超限、或缺关键输入无法继续时，调用 escalate 把该环节置为 escalated 并写理由；此时流程在该环节暂停，必须由人调用 resolve 处理（解决后回到 running 或直接 done）才能推进，插件会拒绝在被升级的环节上继续开工或验收。',
   ].join(''),
