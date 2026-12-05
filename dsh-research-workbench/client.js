@@ -1006,15 +1006,55 @@ window.__ModuleLoader__.load({
       requires: ['none'], content: '# \n',
     }
 
-    function CreateTaskWizard({ data, onClose, onCreated, toast }) {
+    /**
+     * The entry questions for the selected workflow.
+     *
+     * Rendered on the workflow-selection step, next to the choice and the gate that
+     * requires the answers: putting it on a later step made this step unreachable.
+     */
+    function EntryInputForm({ chosen, entry, entryMissing, onChange }) {
+      const definitions = chosen?.entryInputs ?? []
+      if (definitions.length === 0) return null
+      return h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('wizard.entryTitle')),
+        h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('wizard.entryHint')),
+        String(chosen?.continuesFrom ?? '') === ''
+          ? null
+          : h('div', { className: 'rw-banner', 'data-tone': 'info', style: { marginBottom: 8 } }, chosen.continuesFrom),
+        h('div', { className: 'rw-col', style: { gap: 8 } },
+          definitions.map(definition => h(Field, {
+            key: definition.key,
+            label: `${definition.label}${definition.required === true ? ` · ${T('wizard.entryRequired')}` : ` · ${T('wizard.entryOptional')}`}`,
+            hint: definition.hint,
+            id: `rw-entry-${definition.key}`,
+          },
+          h('input', {
+            className: 'rw-input',
+            value: entry[definition.key] ?? '',
+            placeholder: definition.placeholder ?? '',
+            onChange: event => onChange(definition.key, event.target.value),
+          })))),
+        entryMissing.length === 0
+          ? null
+          : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 8 } },
+            T('wizard.entryMissing', { list: entryMissing.join('、') })))
+    }
+
+    /**
+     * `initial` exists so the offline render test can open the wizard on a chosen
+     * step with a chosen workflow; production never passes it. Without a seam the
+     * "entry form on the wrong step" bug could not be caught by rendering.
+     */
+    function CreateTaskWizard({ data, onClose, onCreated, toast, initial }) {
+      const start = initial ?? {}
       const categories = data.categoryLabels ?? {}
-      const [step, setStep] = useState(0)
-      const [name, setName] = useState('')
-      const [folder, setFolder] = useState('')
-      const [mode, setMode] = useState('builtin')
-      const [workflowId, setWorkflowId] = useState(data.workflows.find(workflow => workflow.builtin)?.id ?? data.workflows[0]?.id ?? '')
+      const [step, setStep] = useState(start.step ?? 0)
+      const [name, setName] = useState(start.name ?? '')
+      const [folder, setFolder] = useState(start.folder ?? '')
+      const [mode, setMode] = useState(start.mode ?? 'builtin')
+      const [workflowId, setWorkflowId] = useState(start.workflowId ?? (data.workflows.find(workflow => workflow.builtin)?.id ?? data.workflows[0]?.id ?? ''))
       // Answers to the chosen workflow's entry questions, keyed by input key.
-      const [entry, setEntry] = useState({})
+      const [entry, setEntry] = useState(start.entry ?? {})
       // Workflows declared by files in the chosen folder, loaded on demand.
       const [projectWorkflows, setProjectWorkflows] = useState([])
       const [projectLoading, setProjectLoading] = useState(false)
@@ -1171,28 +1211,25 @@ window.__ModuleLoader__.load({
           h('textarea', { className: 'rw-textarea', value: contracts.acceptance, onChange: event => setContracts({ ...contracts, acceptance: event.target.value }), placeholder: T('wizard.acceptancePlaceholder') })),
         h(Field, { label: T('contracts.exitHint') },
           h('textarea', { className: 'rw-textarea', value: contracts.exit, onChange: event => setContracts({ ...contracts, exit: event.target.value }), placeholder: T('wizard.exitPlaceholder') }))) : null,
+      // The entry questions render on the SAME step that validates them. Putting
+      // them on a later step made this step unreachable: the gate demanded answers
+      // the user had no way to give yet.
+      step === 1 && mode === 'builtin' ? h(EntryInputForm, {
+        chosen,
+        entry,
+        entryMissing,
+        onChange: (key, value) => setEntry(previous => ({ ...previous, [key]: value })),
+      }) : null,
       step === 2 ? h('div', { className: 'rw-col' },
         entryDefs.length === 0 ? null : h('div', { className: 'rw-card' },
           h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('wizard.entryTitle')),
-          h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('wizard.entryHint')),
-          chosen?.continuesFrom ? h('div', { className: 'rw-banner', 'data-tone': 'info', style: { marginBottom: 8 } }, chosen.continuesFrom) : null,
-          h('div', { className: 'rw-col', style: { gap: 8 } },
-            entryDefs.map(definition => h(Field, {
-              key: definition.key,
-              label: `${definition.label}${definition.required === true ? ` · ${T('wizard.entryRequired')}` : ` · ${T('wizard.entryOptional')}`}`,
-              hint: definition.hint,
-              id: `rw-entry-${definition.key}`,
-            },
-            h('input', {
-              className: 'rw-input',
-              value: entry[definition.key] ?? '',
-              placeholder: definition.placeholder ?? '',
-              onChange: event => setEntry(previous => ({ ...previous, [definition.key]: event.target.value })),
-            }))),
-          entryMissing.length === 0
-            ? null
-            : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 8 } },
-              T('wizard.entryMissing', { list: entryMissing.join('、') })))),
+          h('div', { className: 'rw-kv' },
+            entryDefs.map(definition => h(React.Fragment, { key: definition.key },
+              h('span', { className: 'rw-label' }, definition.label),
+              String(entry[definition.key] ?? '').trim() === ''
+                ? h('span', { className: 'rw-hint' }, T('wizard.entrySkipped'))
+                : h('span', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, String(entry[definition.key]))))),
+          h('div', { className: 'rw-hint', style: { marginTop: 6 } }, T('wizard.entryWillWrite'))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-label' }, T('wizard.summaryTask')),
           h('div', { className: 'rw-name', style: { fontSize: 15 } }, name.trim() || T('common.untitled')),
@@ -3206,7 +3243,7 @@ window.__ModuleLoader__.load({
       // Test seam: the dialogs are driven by component-local state, which the
       // offline render harness cannot advance, so they are exposed for direct
       // rendering. The Host ignores unknown keys.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service

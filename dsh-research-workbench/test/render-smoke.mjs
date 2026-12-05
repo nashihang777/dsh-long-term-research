@@ -182,6 +182,12 @@ const data = await stateResponse.json()
 
 let failures = 0
 
+/** Shared assertion helper for the newer sections. */
+function expect(label, condition, detail) {
+  if (condition) console.log(`PASS  ${label}`)
+  else { failures += 1; console.log(`FAIL  ${label}${detail === undefined ? '' : ` — ${detail}`}`) }
+}
+
 // 1. App while loading (data null) must not throw.
 try {
   render(App, { t: key => key })
@@ -293,6 +299,73 @@ try {
 } catch (error) {
   failures += 1
   console.log('settings-render: THREW', error.message)
+}
+
+// 2d. The entry questions must render on the step whose gate requires them.
+//
+// They used to live on step 3 while step 2 refused to advance until they were
+// filled, so every workflow with a required input was stuck: the user could not
+// reach the form and could not pass the gate. Render each step and look.
+try {
+  const w2 = data.workflows.find(workflow => workflow.key === 'w2')
+  if (w2 === undefined) {
+    failures += 1
+    console.log('FAIL  wizard-entry: 找不到 w2')
+  } else {
+    const renderWizard = initial => {
+      currentHooks = []
+      hookIndex = 0
+      return seams.CreateTaskWizard({
+        data,
+        onClose: () => {},
+        onCreated: () => {},
+        toast: () => {},
+        initial,
+      })
+    }
+    const textOf = tree => {
+      const out = []
+      walk(tree, node => { for (const child of node.children ?? []) if (typeof child === 'string') out.push(child) })
+      return out.join(' ')
+    }
+    const buttonState = (tree, label) => {
+      let found = null
+      walk(tree, node => {
+        if (node.type !== 'button' || found !== null) return
+        if ((node.children ?? []).some(child => child === label)) found = node.props.disabled === true
+      })
+      return found
+    }
+
+    const requiredLabels = w2.entryInputs.filter(input => input.required === true).map(input => input.label)
+    const empty = renderWizard({ step: 1, mode: 'builtin', workflowId: w2.id, name: 'x', folder: 'C:\\x' })
+    const emptyText = textOf(empty)
+    expect('wizard-entry: 第 2 步显示必填入口字段', requiredLabels.every(label => emptyText.includes(label)),
+      requiredLabels.filter(label => !emptyText.includes(label)).join(','))
+    expect('wizard-entry: 未填必填时「下一步」不可点', buttonState(empty, 'wizard.next') === true,
+      String(buttonState(empty, 'wizard.next')))
+    expect('wizard-entry: 第 2 步提示缺哪一项', emptyText.includes('wizard.entryMissing'))
+
+    const filledEntry = {}
+    for (const input of w2.entryInputs) if (input.required === true) filledEntry[input.key] = '填好的值'
+    const filled = renderWizard({ step: 1, mode: 'builtin', workflowId: w2.id, name: 'x', folder: 'C:\\x', entry: filledEntry })
+    expect('wizard-entry: 填了必填后「下一步」可点', buttonState(filled, 'wizard.next') === false,
+      String(buttonState(filled, 'wizard.next')))
+    expect('wizard-entry: 第 2 步不再提示缺项', !textOf(filled).includes('wizard.entryMissing'))
+
+    const confirm = renderWizard({ step: 2, mode: 'builtin', workflowId: w2.id, name: 'x', folder: 'C:\\x', entry: filledEntry })
+    expect('wizard-entry: 确认页回顾已填的值', textOf(confirm).includes('填好的值'))
+    expect('wizard-entry: 确认页说明会写成 BRIEF.md', textOf(confirm).includes('wizard.entryWillWrite'))
+
+    // A workflow with no required inputs must not be blocked either.
+    const wm = data.workflows.find(workflow => workflow.key === 'wm')
+    const wmTree = renderWizard({ step: 1, mode: 'builtin', workflowId: wm.id, name: 'x', folder: 'C:\\x' })
+    expect('wizard-entry: 零必填的工作流不被拦', buttonState(wmTree, 'wizard.next') === false,
+      String(buttonState(wmTree, 'wizard.next')))
+  }
+} catch (error) {
+  failures += 1
+  console.log('wizard-entry: THREW', error.message)
 }
 
 // 3. The task pages need a task. Create one through the real API, render the
