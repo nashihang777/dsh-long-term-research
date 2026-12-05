@@ -77,6 +77,9 @@ function actionHandler(service) {
       case 'task.deleteImpact': return service.deletionImpact(payload.taskIds)
       case 'task.snapshot.update': return service.updateTaskSnapshot(payload.taskId, payload)
       case 'task.start': return service.startTask(payload.taskId)
+      case 'task.resume': return service.resumeTask(payload.taskId)
+      case 'task.stage.audit': return service.auditStage(payload.taskId, payload.index)
+      case 'task.stage.accept': return service.acceptStage(payload.taskId, payload)
       case 'task.acknowledge': return service.acknowledgeRisks(payload.taskId)
       case 'task.stage.complete': return service.completeStage(payload.taskId, payload)
       case 'task.validate': {
@@ -115,7 +118,9 @@ function toolDefinition(service) {
     name: 'research_workbench',
     description: [
       'Drive the local research workbench: research tasks (each one runs a workflow of skills stage by stage), forks of a task from a finished stage, the skill library and the workflow library.',
-      'Typical flow: research_workbench { action: "list_workflows" } → { action: "create_task", name, folder, workflowId } → { action: "validate_task", taskId } → show the user the checks and warnings, wait for confirmation → { action: "start_task", taskId } → run the first stage yourself → { action: "complete_stage", taskId, index: 1, summary, artifacts } → continue until the task completes.',
+      'Typical flow: research_workbench { action: "list_workflows" } → { action: "create_task", name, folder, workflowId } → { action: "validate_task", taskId } → show the user the checks and warnings, wait for confirmation → { action: "start_task", taskId } → run the first stage yourself → { action: "complete_stage", taskId, index: 1, summary, artifacts } → { action: "audit_stage", taskId, index: 1 } → { action: "accept_stage", taskId, index: 1, reviewer, verdictId } → continue until the task completes.',
+      'A stage has two separate states: `done` means the executor says it finished, and `accepted` means a deterministic audit passed and a reviewer signed off. Only acceptance advances the task, so never treat a done stage as progress and never invent a reviewer or verdict id.',
+      'If a run was interrupted, call resume_task: it re-audits every done-but-unaccepted stage instead of trusting the claim.',
       'A fork inherits every finished stage and its evidence from the parent task; after a fork the returned report tells you whether skipping those stages is justified. All task, skill and workflow data stays in the local database; only the validation call sends workflow text to the configured model route.',
       'The user picks the interface language and the language for the final tables and reports in the Settings page; GET /state reports both as settings.uiLanguage and settings.outputLanguage, and you must write tables, reports and deliverables in settings.outputLanguage.',
     ].join(' '),
@@ -126,7 +131,8 @@ function toolDefinition(service) {
           type: 'string',
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
-            'complete_stage', 'validate_task', 'acknowledge_task_risks', 'fork_task',
+            'complete_stage', 'audit_stage', 'accept_stage', 'resume_task',
+            'validate_task', 'acknowledge_task_risks', 'fork_task',
             'list_skills', 'list_workflows', 'validate_workflow',
           ],
           description: 'Operation to perform.',
@@ -154,6 +160,10 @@ function toolDefinition(service) {
         },
         failed: { type: 'boolean', description: 'For complete_stage: mark the stage failed instead of done.' },
         stageIndex: { type: 'number', description: 'For fork_task: inherit stages 1..stageIndex.' },
+        reviewer: { type: 'string', description: 'For accept_stage: who judged the stage (required).' },
+        verdictId: { type: 'string', description: 'For accept_stage: the verdict handle this acceptance rests on (required).' },
+        skip: { type: 'boolean', description: 'For accept_stage: mark the stage skipped instead of accepted.' },
+        reason: { type: 'string', description: 'For accept_stage with skip: why it is skipped (required, >=10 chars).' },
       },
       required: ['action'],
     },
@@ -233,6 +243,47 @@ function toolDefinition(service) {
         const result = service.startTask(String(args?.taskId ?? ''))
         return { ok: true, summary: `任务已开始，当前环节「${result.task.activeStage?.title ?? ''}」。`, task: result.task }
       }
+      if (action === 'audit_stage') {
+        const result = service.auditStage(String(args?.taskId ?? ''), args?.index)
+        return {
+          ok: true,
+          report: result.report,
+          summary: result.report.ok
+            ? service.t('h.tool.auditOk', { count: result.report.checks.length })
+            : service.t('h.tool.auditFail', {
+              list: result.report.checks.filter(item => item.status === 'fail').map(item => item.label).join(service.t('h.tool.join')),
+            }),
+        }
+      }
+      if (action === 'accept_stage') {
+        const result = service.acceptStage(String(args?.taskId ?? ''), {
+          index: args?.index,
+          reviewer: args?.reviewer,
+          verdictId: args?.verdictId,
+          skip: args?.skip,
+          reason: args?.reason,
+        })
+        return {
+          ok: true,
+          task: result.task,
+          summary: result.task.status === 'completed'
+            ? service.t('h.tool.completedAccepted')
+            : service.t('h.tool.accepted', { title: result.task.activeStage?.title ?? '' }),
+        }
+      }
+      if (action === 'resume_task') {
+        const result = service.resumeTask(String(args?.taskId ?? ''))
+        return {
+          ok: true,
+          task: result.task,
+          reaudited: result.reaudited,
+          summary: service.t('h.tool.resumed', {
+            count: result.reaudited,
+            reopened: result.reopened,
+            next: result.nextStage === null ? service.t('h.tool.noNext') : result.nextStage.title,
+          }),
+        }
+      }
       if (action === 'complete_stage') {
         const result = service.completeStage(String(args?.taskId ?? ''), {
           index: args?.index,
@@ -242,9 +293,12 @@ function toolDefinition(service) {
         })
         return {
           ok: true,
+          awaitingAccept: result.awaitingAccept === true,
           summary: result.task.status === 'completed'
             ? service.t('h.tool.completed')
-            : service.t('h.tool.stageAdvanced', { title: result.task.activeStage?.title ?? '' }),
+            : (result.awaitingAccept === true
+              ? service.t('h.tool.stageDoneAwaiting')
+              : service.t('h.tool.stageAdvanced', { title: result.task.activeStage?.title ?? '' })),
           task: result.task,
         }
       }

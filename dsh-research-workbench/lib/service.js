@@ -10,6 +10,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { newId, nowIso } from './db.js'
 import { makeT, normalizeLang, LANG_LABELS, LANGS } from './i18n.js'
+import { auditStage } from './audit.js'
 import {
   probeCapabilities,
   resetCapabilityCache,
@@ -413,7 +414,10 @@ export class ResearchService {
 
   taskView(task) {
     const stages = Array.isArray(task.stages) ? task.stages : []
-    const done = stages.filter(stage => stage.status === 'done' || stage.status === 'skipped').length
+    // Only accepted (or deliberately skipped) stages count as progress: a stage
+    // that merely reports itself done has not been verified yet.
+    const done = stages.filter(stage => stage.status === 'accepted' || stage.status === 'skipped').length
+    const awaiting = stages.filter(stage => stage.status === 'done').length
     const active = stages.find(stage => stage.status === 'running')
     const artifacts = stages.reduce((total, stage) => total + (Array.isArray(stage.artifacts) ? stage.artifacts.length : 0), 0)
     return {
@@ -432,8 +436,12 @@ export class ResearchService {
       updatedAt: task.updatedAt,
       startedAt: task.startedAt ?? null,
       endedAt: task.endedAt ?? null,
-      progress: { done, total: stages.length, artifacts },
+      progress: { done, total: stages.length, artifacts, awaiting },
       activeStage: active === undefined ? null : { index: active.index, title: active.title },
+      awaitingStage: (() => {
+        const waiting = stages.find(stage => stage.status === 'done')
+        return waiting === undefined ? null : { index: waiting.index, title: waiting.title }
+      })(),
       stageCount: stages.length,
       hasPreflight: task.preflight !== undefined && task.preflight !== null,
       lastValidation: task.preflight === undefined || task.preflight === null
@@ -502,6 +510,8 @@ export class ResearchService {
         endedAt: stage.endedAt ?? null,
         gate: String(stage.gate ?? ''),
         inherited: stage.inherited === true,
+        verdict: stage.verdict ?? null,
+        audit: stage.audit ?? null,
       })),
       events: Array.isArray(task.events) ? task.events.slice(-200) : [],
       preflight: task.preflight ?? null,
@@ -701,7 +711,7 @@ export class ResearchService {
       if (next.length === 0) throw new Error(this.t('h.err.workflowNeedsSkill'))
       const missing = next.filter(key => !skillsByKey.has(key))
       if (missing.length > 0) throw new Error(this.t('h.err.missingSkills', { list: missing.join(', ') }))
-      const started = (task.stages ?? []).some(stage => stage.status === 'done' || stage.status === 'skipped')
+      const started = (task.stages ?? []).some(stage => stage.status === 'accepted' || stage.status === 'skipped' || stage.status === 'done')
       if (started) throw new Error(this.t('h.err.chainLocked'))
       skillKeys = next
       task.stages = skillKeys.map((key, index) => {
@@ -903,6 +913,11 @@ export class ResearchService {
     }
   }
 
+  /** The first stage `resume` would work on: anything not accepted or skipped. */
+  nextOpenStage(task) {
+    return (task.stages ?? []).find(stage => stage.status !== 'accepted' && stage.status !== 'skipped')
+  }
+
   startTask(taskId) {
     const task = this.findTask(taskId)
     if (task.status === 'running') throw new Error(this.t('h.err.taskRunning'))
@@ -915,19 +930,24 @@ export class ResearchService {
     }
     const currentSignature = workflowSignature(this.taskWorkflow(task))
     if (preflight.signature !== currentSignature) throw new Error(this.t('h.err.signatureChanged'))
-    const stages = Array.isArray(task.stages) ? task.stages : []
-    const next = stages.find(stage => stage.status === 'pending')
-      ?? stages.find(stage => stage.status === 'failed')
+    const next = this.nextOpenStage(task)
     if (next === undefined) throw new Error(this.t('h.err.noPendingStage'))
+
+    // `done` but never accepted means the previous run stopped before the audit:
+    // resume has to re-audit it rather than silently trusting the claim.
+    const reaudit = next.status === 'done'
     next.status = 'running'
-    next.startedAt = nowIso()
+    next.startedAt = next.startedAt ?? nowIso()
     next.endedAt = null
     task.status = 'running'
     task.startedAt = task.startedAt ?? nowIso()
     task.endedAt = null
-    this.event(task, 'start', this.t('h.event.start', { index: next.index, title: next.title }))
+    this.event(task, task.startedAt === next.startedAt ? 'start' : 'resume',
+      reaudit
+        ? this.t('h.event.reaudit', { index: next.index, title: next.title })
+        : this.t('h.event.start', { index: next.index, title: next.title }))
     this.save()
-    return { ok: true, task: this.fullTask(task) }
+    return { ok: true, reaudit, task: this.fullTask(task) }
   }
 
   acknowledgeRisks(taskId) {
@@ -940,6 +960,13 @@ export class ResearchService {
     return { ok: true, task: this.fullTask(task) }
   }
 
+  /**
+   * Finish the running stage: running → done.
+   *
+   * Deliberately does NOT advance. `done` means "the executor says it is
+   * finished"; only `acceptStage` moves the task forward, and only after the
+   * deterministic audit passes.
+   */
   completeStage(taskId, payload = {}) {
     const task = this.findTask(taskId)
     if (task.status !== 'running') throw new Error(this.t('h.err.notRunning'))
@@ -963,18 +990,149 @@ export class ResearchService {
       this.save()
       return { ok: true, task: this.fullTask(task) }
     }
-    const next = (task.stages ?? []).find(item => item.status === 'pending')
+    this.event(task, 'awaitAccept', this.t('h.event.awaitAccept', { title: stage.title }))
+    this.save()
+    return { ok: true, awaitingAccept: true, task: this.fullTask(task) }
+  }
+
+  /** Deterministic audit of one stage; stores the report on the stage. */
+  auditStage(taskId, index) {
+    const task = this.findTask(taskId)
+    const stage = (task.stages ?? []).find(item => item.index === Number(index))
+    if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
+    if (stage.status !== 'done' && stage.status !== 'accepted') {
+      throw new Error(this.t('h.err.auditNotDone'))
+    }
+    const skillsByKey = this.skillsByKey()
+    const report = auditStage({
+      stage,
+      skill: skillsByKey.get(stage.skillKey),
+      t: makeT(this.uiLanguage()),
+      previous: stage.audit ?? null,
+    })
+    // Persist the hashes only when the audit runs, so a later change is visible
+    // as STALE instead of being silently accepted.
+    for (const artifact of stage.artifacts ?? []) {
+      const hash = report.hashes[artifact.path]
+      if (typeof hash === 'string') artifact.sha256 = hash
+    }
+    stage.audit = {
+      at: nowIso(),
+      ok: report.ok,
+      checks: report.checks,
+      warnings: report.warnings,
+      stale: report.stale,
+      declaredAssertions: report.declaredAssertions,
+    }
+    this.event(task, 'audit', report.ok
+      ? this.t('h.event.auditOk', { index: stage.index, title: stage.title })
+      : this.t('h.event.auditFail', { index: stage.index, title: stage.title }))
+    this.save()
+    return { ok: true, report: stage.audit, task: this.fullTask(task) }
+  }
+
+  /**
+   * Accept a finished stage: done → accepted.
+   *
+   * Requires an explicit verdict handle (`verdictId` + `reviewer`) and a passing
+   * audit. This is the only path that moves a task forward, which is what keeps
+   * "self-reported done" from being mistaken for progress.
+   */
+  acceptStage(taskId, payload = {}) {
+    const task = this.findTask(taskId)
+    const index = Number(payload.index)
+    const stage = (task.stages ?? []).find(item => item.index === index)
+    if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
+    const reviewer = asString(payload.reviewer, 200).trim()
+    const verdictId = asString(payload.verdictId, 200).trim()
+    const skip = payload.skip === true
+
+    if (skip) {
+      const reason = asString(payload.reason, 1000).trim()
+      if (reason.length < 10) throw new Error(this.t('h.err.skipReasonRequired'))
+      if (reviewer === '' || verdictId === '') throw new Error(this.t('h.err.acceptNeedsHandle'))
+      stage.status = 'skipped'
+      stage.verdict = { id: verdictId, reviewer, at: nowIso(), skip: true, reason }
+      this.event(task, 'skip', this.t('h.event.stageSkipped', { index, title: stage.title, reason }))
+      return this.advanceAfterStage(task)
+    }
+
+    if (stage.status !== 'done') throw new Error(this.t('h.err.acceptNeedsDone'))
+    if (reviewer === '' || verdictId === '') throw new Error(this.t('h.err.acceptNeedsHandle'))
+
+    // The audit runs inside accept, so a caller cannot accept a stage whose
+    // artifacts vanished or changed after the last check.
+    const audit = this.auditStage(taskId, index)
+    if (audit.report.ok !== true) {
+      throw new Error(this.t('h.err.auditFailed', {
+        list: audit.report.checks.filter(item => item.status === 'fail').map(item => item.label).join(', '),
+      }))
+    }
+    const fresh = this.findTask(taskId)
+    const target = (fresh.stages ?? []).find(item => item.index === index)
+    target.status = 'accepted'
+    target.verdict = { id: verdictId, reviewer, at: nowIso(), skip: false, auditOk: true }
+    this.event(fresh, 'accept', this.t('h.event.stageAccepted', { index, title: target.title, reviewer }))
+    return this.advanceAfterStage(fresh)
+  }
+
+  /** Move to the next open stage, or complete the task. */
+  advanceAfterStage(task) {
+    const next = this.nextOpenStage(task)
     if (next === undefined) {
       task.status = 'completed'
       task.endedAt = nowIso()
       this.event(task, 'complete', this.t('h.event.complete'))
     } else {
       next.status = 'running'
-      next.startedAt = nowIso()
+      next.startedAt = next.startedAt ?? nowIso()
+      next.endedAt = null
+      task.status = 'running'
       this.event(task, 'advance', this.t('h.event.advance', { index: next.index, title: next.title }))
     }
     this.save()
     return { ok: true, task: this.fullTask(task) }
+  }
+
+  /**
+   * Resume after an interruption: re-audit every done-but-unaccepted stage.
+   *
+   * A stage whose audit fails is put back to `running` — the claim did not hold,
+   * so the work is not finished. A stage whose audit passes stays `done` and
+   * still needs a human or reviewer to accept it.
+   */
+  resumeTask(taskId) {
+    const task = this.findTask(taskId)
+    const pendingAccept = (task.stages ?? []).filter(stage => stage.status === 'done')
+    const reports = []
+    let reopened = 0
+    for (const stage of pendingAccept) {
+      const result = this.auditStage(taskId, stage.index)
+      const target = (this.findTask(taskId).stages ?? []).find(item => item.index === stage.index)
+      if (result.report.ok !== true) {
+        target.status = 'running'
+        target.startedAt = target.startedAt ?? nowIso()
+        target.endedAt = null
+        reopened += 1
+      }
+      reports.push({ index: stage.index, ok: result.report.ok, reopened: result.report.ok !== true })
+    }
+    if (reopened > 0) {
+      const fresh = this.findTask(taskId)
+      fresh.status = 'running'
+      fresh.endedAt = null
+      this.event(fresh, 'resume', this.t('h.event.resumeReopened', { count: reopened }))
+      this.save()
+    }
+    const next = this.nextOpenStage(this.findTask(taskId))
+    return {
+      ok: true,
+      reaudited: reports.length,
+      reopened,
+      reports,
+      nextStage: next === undefined ? null : { index: next.index, title: next.title, status: next.status },
+      task: this.fullTask(this.findTask(taskId)),
+    }
   }
 
   async forkTask(taskId, payload = {}) {
@@ -985,7 +1143,7 @@ export class ResearchService {
       throw new Error(this.t('h.err.forkStageRequired'))
     }
     const inherited = stages.slice(0, stageIndex)
-    const notDone = inherited.filter(stage => stage.status !== 'done' && stage.status !== 'skipped')
+    const notDone = inherited.filter(stage => stage.status !== 'accepted' && stage.status !== 'skipped')
     const at = nowIso()
     const childStages = stages.map((stage, index) => {
       const keep = index < stageIndex
@@ -995,7 +1153,7 @@ export class ResearchService {
         skillKey: stage.skillKey,
         title: stage.title,
         category: stage.category,
-        status: keep ? (stage.status === 'done' ? 'done' : stage.status) : 'pending',
+        status: keep ? stage.status : 'pending',
         summary: keep ? String(stage.summary ?? '') : '',
         artifacts: keep ? (stage.artifacts ?? []).map(artifact => ({ ...artifact, id: newId('art') })) : [],
         startedAt: keep ? (stage.startedAt ?? at) : null,

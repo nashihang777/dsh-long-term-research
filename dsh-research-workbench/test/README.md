@@ -23,6 +23,7 @@ node test/locale-tool.mjs add <key> <中文> <English>
 node test/render-smoke.mjs
 
 # 6. 真实 API 端到端：中文名工作流 key 去重、默认工作流另存、分叉拒绝、契约编辑、
+#    done/accepted 分离、审计（产物/STALE/数字回溯）、验收需裁决把手、resume 重审、
 #    语言切换、分组门、运行中任务删除保护。跑完按 createdAt 清掉自己创建的行，
 #    并把语言与分组复位成默认。
 node test/e2e.mjs

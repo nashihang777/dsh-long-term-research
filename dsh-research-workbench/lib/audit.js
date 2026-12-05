@@ -1,0 +1,178 @@
+/**
+ * Deterministic audit for one finished stage.
+ *
+ * Everything here is mechanical on purpose: the point of separating `done` from
+ * `accepted` is that "I finished it" is a claim and "the artifacts survive a
+ * machine check" is evidence. Nothing in this file calls a model.
+ *
+ * Checks:
+ *   - artifact-exists   every recorded path exists and is a non-empty file
+ *   - artifact-fresh    sha256 matches the one recorded at the previous audit
+ *   - summary-present   the summary is long enough to say what happened
+ *   - numbers-traceable every number in the summary appears in a text artifact
+ *   - skill-assertions  the stage's skill declares 3–6 acceptance assertions
+ */
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { extname } from 'node:path'
+
+const TEXT_EXTENSIONS = new Set(['.md', '.txt', '.json', '.csv', '.tsv', '.tex', '.bib', '.yml', '.yaml', '.log', '.html'])
+const MAX_READ_BYTES = 2 * 1024 * 1024
+const MIN_SUMMARY_CHARS = 20
+
+export function sha256File(path) {
+  try {
+    const size = statSync(path).size
+    if (size > MAX_READ_BYTES) return { ok: false, hash: null, size, reason: 'too-large' }
+    const hash = createHash('sha256').update(readFileSync(path)).digest('hex')
+    return { ok: true, hash, size, reason: null }
+  } catch {
+    return { ok: false, hash: null, size: 0, reason: 'unreadable' }
+  }
+}
+
+/** Numbers with at least two digits, ignoring things like "1." list markers. */
+function numbersIn(text) {
+  const out = new Set()
+  for (const match of String(text ?? '').matchAll(/(?<![\w.])(\d{1,3}(?:[.,]\d{3})+|\d+(?:\.\d+)?)(?![\w])/g)) {
+    const raw = match[1].replace(/,/g, '')
+    if (raw.length >= 2) out.add(raw)
+  }
+  return [...out]
+}
+
+function readTextArtifact(path) {
+  const ext = extname(path).toLowerCase()
+  if (!TEXT_EXTENSIONS.has(ext)) return null
+  try {
+    if (statSync(path).size > MAX_READ_BYTES) return null
+    return readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+function check(id, label, status, detail) {
+  return { id, label, status, detail }
+}
+
+/**
+ * Audit one stage. Mutates `stage.artifacts[].sha256` only through the returned
+ * `hashes` map, so the caller decides when to persist.
+ */
+export function auditStage({ stage, skill, t, previous }) {
+  const checks = []
+  const warnings = []
+  const stale = []
+  const artifacts = Array.isArray(stage?.artifacts) ? stage.artifacts : []
+  const hashes = {}
+
+  // --- artifacts exist ----------------------------------------------------
+  const missing = []
+  const empty = []
+  for (const artifact of artifacts) {
+    const path = String(artifact?.path ?? '')
+    if (path === '') continue
+    if (!existsSync(path)) { missing.push(path); continue }
+    try {
+      if (statSync(path).size === 0) empty.push(path)
+    } catch {
+      missing.push(path)
+    }
+  }
+  if (artifacts.length === 0) {
+    checks.push(check('artifact-exists', t('h.audit.artifactExists'), 'fail', t('h.audit.artifactNone')))
+    warnings.push(t('h.audit.artifactNoneWarning'))
+  } else if (missing.length > 0 || empty.length > 0) {
+    const parts = []
+    if (missing.length > 0) parts.push(t('h.audit.artifactMissing', { list: missing.join(', ') }))
+    if (empty.length > 0) parts.push(t('h.audit.artifactEmpty', { list: empty.join(', ') }))
+    checks.push(check('artifact-exists', t('h.audit.artifactExists'), 'fail', parts.join('; ')))
+  } else {
+    checks.push(check('artifact-exists', t('h.audit.artifactExists'), 'pass', t('h.audit.artifactOk', { count: artifacts.length })))
+  }
+
+  // --- artifacts unchanged since the previous audit -----------------------
+  for (const artifact of artifacts) {
+    const path = String(artifact?.path ?? '')
+    if (path === '' || !existsSync(path)) continue
+    const result = sha256File(path)
+    if (result.hash !== null) hashes[path] = result.hash
+    const prior = artifact?.sha256
+    if (typeof prior === 'string' && prior !== '' && result.hash !== null && prior !== result.hash) {
+      stale.push({ path, previous: prior, current: result.hash })
+    }
+  }
+  checks.push(check(
+    'artifact-fresh',
+    t('h.audit.artifactFresh'),
+    stale.length === 0 ? 'pass' : 'warn',
+    stale.length === 0
+      ? t('h.audit.artifactFreshOk')
+      : t('h.audit.artifactStale', { list: stale.map(item => item.path).join(', ') }),
+  ))
+  if (stale.length > 0) warnings.push(t('h.audit.artifactStaleWarning'))
+
+  // --- summary ------------------------------------------------------------
+  const summary = String(stage?.summary ?? '').trim()
+  checks.push(check(
+    'summary-present',
+    t('h.audit.summaryPresent'),
+    summary.length >= MIN_SUMMARY_CHARS ? 'pass' : 'fail',
+    summary.length >= MIN_SUMMARY_CHARS
+      ? t('h.audit.summaryOk', { count: summary.length })
+      : t('h.audit.summaryTooShort', { count: summary.length, min: MIN_SUMMARY_CHARS }),
+  ))
+
+  // --- numbers in the summary can be found in a text artifact -------------
+  const numbers = numbersIn(summary)
+  if (numbers.length === 0) {
+    checks.push(check('numbers-traceable', t('h.audit.numbersTraceable'), 'pass', t('h.audit.numbersNone')))
+  } else {
+    const corpus = artifacts
+      .map(artifact => readTextArtifact(String(artifact?.path ?? '')))
+      .filter(text => text !== null)
+      .join('\n')
+    if (corpus === '') {
+      checks.push(check('numbers-traceable', t('h.audit.numbersTraceable'), 'warn', t('h.audit.numbersNoTextArtifact', { count: numbers.length })))
+      warnings.push(t('h.audit.numbersNoTextArtifact', { count: numbers.length }))
+    } else {
+      const lost = numbers.filter(number => !corpus.includes(number))
+      const ratio = 1 - lost.length / numbers.length
+      const status = lost.length === 0 ? 'pass' : (ratio >= 0.8 ? 'warn' : 'fail')
+      checks.push(check(
+        'numbers-traceable',
+        t('h.audit.numbersTraceable'),
+        status,
+        lost.length === 0
+          ? t('h.audit.numbersOk', { count: numbers.length })
+          : t('h.audit.numbersLost', { list: lost.slice(0, 8).join(', '), count: lost.length }),
+      ))
+      if (lost.length > 0) warnings.push(t('h.audit.numbersLost', { list: lost.slice(0, 8).join(', '), count: lost.length }))
+    }
+  }
+
+  // --- the skill ships machine-checkable assertions -----------------------
+  const content = String(skill?.content ?? '')
+  const body = content.split('## 验收断言')[1] ?? ''
+  const declared = body.split('\n## ')[0].split('\n').filter(line => line.trim().startsWith('- ')).length
+  checks.push(check(
+    'skill-assertions',
+    t('h.audit.skillAssertions'),
+    declared >= 3 ? 'pass' : 'warn',
+    declared >= 3
+      ? t('h.audit.skillAssertionsOk', { count: declared })
+      : t('h.audit.skillAssertionsFew', { count: declared }),
+  ))
+  if (declared < 3) warnings.push(t('h.audit.skillAssertionsFew', { count: declared }))
+
+  const fail = checks.filter(item => item.status === 'fail')
+  return {
+    ok: fail.length === 0,
+    checks,
+    warnings: [...new Set(warnings)],
+    stale,
+    hashes,
+    declaredAssertions: declared,
+  }
+}

@@ -8,7 +8,7 @@
 const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
 const FOLDER_ROOT = 'F:\\trae_solo_data\\dsh-long-term-research'
 
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const folder = join(FOLDER_ROOT, 'rw-e2e-scratch')
@@ -112,12 +112,85 @@ try {
   }
   const started = await post('task.start', { taskId: parent.taskId })
   check('确认后可以开始', started.ok === true, started.error)
-  await post('task.stage.complete', { taskId: parent.taskId, index: 1, summary: '产出 16 条证据', artifacts: [{ path: join(folder, 'evidence.md') }] })
+
+  // --- 5a. done and accepted are separate states --------------------------
+  writeFileSync(join(folder, 'evidence.md'), '# evidence\n\n18 records, 3 databases\n', 'utf8')
+  const completed = await post('task.stage.complete', {
+    taskId: parent.taskId,
+    index: 1,
+    summary: '产出证据表 18 条，覆盖 3 个数据库',
+    artifacts: [{ path: join(folder, 'evidence.md') }],
+  })
+  check('complete_stage 只把环节推到 done', completed.task?.stages?.[0]?.status === 'done',
+    completed.task?.stages?.[0]?.status)
+  check('完成不等于推进：下一环节仍待执行', completed.task?.stages?.[1]?.status === 'pending',
+    completed.task?.stages?.[1]?.status)
+  check('返回里明确告知在等验收', completed.awaitingAccept === true)
+  check('任务进度不计未验收的环节', completed.task?.progress?.done === 0,
+    String(completed.task?.progress?.done))
+
+  // --- 5b. acceptance requires a verdict handle --------------------------
+  const noHandle = await post('task.stage.accept', { taskId: parent.taskId, index: 1 })
+  check('没有审阅人与裁决编号不能验收', noHandle.ok === false, noHandle.error)
+
+  // --- 5c. audit -----------------------------------------------------------
+  const audit = await post('task.stage.audit', { taskId: parent.taskId, index: 1 })
+  check('审计能跑通并落盘', audit.ok === true && audit.report?.checks?.length >= 5, String(audit.report?.checks?.length))
+  check('审计检查产物存在性', audit.report.checks.some(item => item.id === 'artifact-exists' && item.status === 'pass'))
+  check('审计检查数字可回溯', audit.report.checks.some(item => item.id === 'numbers-traceable'))
+
+  // --- 5d. a changed artifact makes the next audit stale -------------------
+  writeFileSync(join(folder, 'evidence.md'), '# evidence\n\n18 records, 3 databases\n\nrevised\n', 'utf8')
+  const audit2 = await post('task.stage.audit', { taskId: parent.taskId, index: 1 })
+  check('产物被改写后审计报 STALE', audit2.report.checks.some(item => item.id === 'artifact-fresh' && item.status === 'warn'),
+    JSON.stringify(audit2.report.checks.find(item => item.id === 'artifact-fresh')))
+
+  // --- 5e. accept moves the task forward --------------------------------
+  const accepted = await post('task.stage.accept', {
+    taskId: parent.taskId,
+    index: 1,
+    reviewer: '异族评审 glm-5-4',
+    verdictId: 'review-e2e-01',
+  })
+  check('带裁决把手可以验收', accepted.ok === true, accepted.error)
+  check('验收后环节状态为 accepted', accepted.task?.stages?.[0]?.status === 'accepted',
+    accepted.task?.stages?.[0]?.status)
+  check('验收记录了审阅人与裁决编号',
+    accepted.task?.stages?.[0]?.verdict?.reviewer === '异族评审 glm-5-4'
+    && accepted.task?.stages?.[0]?.verdict?.id === 'review-e2e-01')
+  check('验收后推进到下一环节', accepted.task?.stages?.[1]?.status === 'running',
+    accepted.task?.stages?.[1]?.status)
+  check('进度现在计入这个环节', accepted.task?.progress?.done === 1,
+    String(accepted.task?.progress?.done))
+
   const realFork = await post('task.fork', { taskId: parent.taskId, stageIndex: 1 })
-  check('完成的环节可以分叉', realFork.created === true && typeof realFork.taskId === 'string', realFork.error)
+  check('已验收的环节可以分叉', realFork.created === true && typeof realFork.taskId === 'string', realFork.error)
   if (realFork.taskId) cleanup.tasks.push(realFork.taskId)
   check('分叉任务继承 1 个环节', realFork.task?.stages?.filter(stage => stage.inherited === true).length === 1)
   check('分叉任务从第 2 个环节继续', realFork.task?.stages?.[1]?.status === 'pending')
+  check('继承的环节保持 accepted 状态', realFork.task?.stages?.[0]?.status === 'accepted',
+    realFork.task?.stages?.[0]?.status)
+
+  // --- 5f. resume re-audits a done-but-unaccepted stage ------------------
+  const draft2 = await post('task.create', {
+    name: 'Resume probe',
+    folder,
+    skillKeys: [keyA, keyB],
+    contracts: { review: '异族评审 score>=6 才过', acceptance: '产出证据表不少于 15 条带来源', exit: '两步 accepted 结束，2 轮不过停轮' },
+  })
+  if (draft2.taskId) cleanup.tasks.push(draft2.taskId)
+  if (draft2.task?.workflowId) cleanup.workflows.push(draft2.task.workflowId)
+  const rv = await post('task.validate', { taskId: draft2.taskId })
+  if (rv.report.ok !== true) await post('task.acknowledge', { taskId: draft2.taskId })
+  await post('task.start', { taskId: draft2.taskId })
+  await post('task.stage.complete', { taskId: draft2.taskId, index: 1, summary: '只留一句摘要，没有产物' })
+  const resumed = await post('task.resume', { taskId: draft2.taskId })
+  check('resume 会重新审计 done 未验收的环节', resumed.reaudited === 1, String(resumed.reaudited))
+  check('resume 审计指出缺口', resumed.reports?.[0]?.ok === false)
+  check('审计未通过时 resume 把环节退回进行中', resumed.reopened === 1
+    && resumed.task?.stages?.[0]?.status === 'running',
+    JSON.stringify({ reopened: resumed.reopened, status: resumed.task?.stages?.[0]?.status }))
+  check('resume 后任务回到可继续执行的状态', resumed.task?.status === 'running')
 
   // --- 6. Contract editing clears the old pre-flight (draft task) ---------
   const draft = await post('task.create', {

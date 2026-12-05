@@ -87,6 +87,15 @@ window.__ModuleLoader__.load({
     function taskStatus(key) { return T(`task.status.${key}`) }
     function stageStatus(key) { return T(`stage.status.${key}`) }
 
+    /** A stage tone: done means "claims finished, not verified yet", hence warn. */
+    function stageTone(status) {
+      if (status === 'accepted') return 'ok'
+      if (status === 'done') return 'warn'
+      if (status === 'failed') return 'error'
+      if (status === 'running') return 'brand'
+      return undefined
+    }
+
     /** Local wall-clock time; the Host stores UTC, so never slice the ISO text. */
     function fmtTime(iso) {
       if (typeof iso !== 'string' || iso === '') return ''
@@ -959,7 +968,7 @@ window.__ModuleLoader__.load({
 
     // -------------------------------------------------------------------- detail
 
-    function StageCard({ stage, active, onSelect, onFork }) {
+    function StageCard({ stage, active, onSelect, onFork, onAccept }) {
       return h('div', {
         className: 'rw-stage',
         'data-active': active ? '1' : '0',
@@ -970,15 +979,57 @@ window.__ModuleLoader__.load({
         h('span', { className: 'rw-stage-idx' }, T('stage.index', { index: stage.index })),
         h('div', { className: 'rw-spacer' }),
         stage.inherited === true ? h(Tag, { tone: 'brand' }, T('stage.inherited')) : null,
-        h(Tag, { tone: stage.status === 'done' ? 'ok' : (stage.status === 'failed' ? 'error' : (stage.status === 'running' ? 'brand' : undefined)) }, stageStatus(stage.status))),
+        h(Tag, { tone: stageTone(stage.status) }, stage.status === 'done' ? T('stage.awaiting') : stageStatus(stage.status))),
       h('div', { className: 'rw-name rw-cell-clip', style: { margin: '6px 0 3px' } }, stage.title),
       h('div', { className: 'rw-hint', style: { minHeight: 17 } }, T('stage.artifacts', { count: stage.artifacts.length })),
-      h('div', { className: 'rw-row', style: { marginTop: 6 } },
+      h('div', { className: 'rw-row', style: { marginTop: 6, gap: 4 } },
         stage.status === 'done' ? h(Btn, {
+          size: 'sm',
+          kind: 'primary',
+          onClick: event => { event.stopPropagation(); onAccept(stage.index) },
+        }, T('stage.accept')) : null,
+        stage.status === 'done' || stage.status === 'accepted' ? h(Btn, {
           size: 'sm',
           kind: 'ghost',
           onClick: event => { event.stopPropagation(); onFork(stage.index) },
         }, T('stage.fork')) : null))
+    }
+
+    /** Acceptance form: it must carry a reviewer and a verdict id. */
+    function AcceptDialog({ stage, busy, onCancel, onConfirm, toast }) {
+      const [reviewer, setReviewer] = useState('')
+      const [verdictId, setVerdictId] = useState('')
+      const [skip, setSkip] = useState(false)
+      const [reason, setReason] = useState('')
+      const ready = reviewer.trim() !== ''
+        && verdictId.trim() !== ''
+        && (skip !== true || reason.trim().length >= 10)
+      return h(Modal, {
+        title: skip === true ? T('taskDetail.skipTitle') : T('taskDetail.acceptTitle'),
+        subtitle: `#${stage.index} ${stage.title}`,
+        onClose: onCancel,
+        width: 'min(640px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onCancel }, T('common.cancel')),
+          h(Btn, {
+            kind: 'primary',
+            disabled: busy || !ready,
+            onClick: () => onConfirm({ reviewer: reviewer.trim(), verdictId: verdictId.trim(), skip, reason: reason.trim() }),
+          }, busy ? T('common.saving') : (skip === true ? T('taskDetail.skipConfirm') : T('taskDetail.acceptConfirm')))),
+      },
+      h('div', { className: 'rw-col', style: { gap: 8 } },
+        skip === true ? null : h('div', { className: 'rw-banner', 'data-tone': 'info' }, T('taskDetail.acceptHint')),
+        h(Field, { label: T('taskDetail.reviewerLabel') },
+          h('input', { className: 'rw-input', value: reviewer, placeholder: T('taskDetail.reviewerPlaceholder'), onChange: event => setReviewer(event.target.value) })),
+        h(Field, { label: T('taskDetail.verdictLabel') },
+          h('input', { className: 'rw-input rw-mono', value: verdictId, placeholder: T('taskDetail.verdictPlaceholder'), onChange: event => setVerdictId(event.target.value) })),
+        h('label', { className: 'rw-row', style: { gap: 8, cursor: 'pointer' } },
+          h('input', { type: 'checkbox', checked: skip, onChange: event => setSkip(event.target.checked) }),
+          h('span', { className: 'rw-hint' }, T('taskDetail.skipConfirm'))),
+        skip === true
+          ? h(Field, { label: T('taskDetail.skipReason') },
+            h('textarea', { className: 'rw-textarea', value: reason, onChange: event => setReason(event.target.value) }))
+          : null))
     }
 
     function ContractEditor({ detail, onSave, busy }) {
@@ -1049,6 +1100,7 @@ window.__ModuleLoader__.load({
       }, [data.tasks, detail])
 
       const stage = detail?.stages.find(item => item.index === selected) ?? detail?.stages[0] ?? null
+      const [acceptAt, setAcceptAt] = useState(null)
 
       const act = useCallback(async (type, payload, message) => {
         setBusy(true)
@@ -1118,6 +1170,10 @@ window.__ModuleLoader__.load({
           detail.inheritedFrom === null ? null : h(Tag, { tone: 'brand' }, T('taskDetail.inheritedTag', { index: detail.inheritedFrom.stageIndex })),
           h(Btn, { onClick: () => { load(); onRefresh() } }, T('common.refresh'))),
         h('div', { className: 'rw-section' }, T('taskDetail.stagesTitle')),
+        detail.awaitingStage === null || detail.awaitingStage === undefined
+          ? null
+          : h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } },
+            T('taskDetail.awaitingNote', { title: detail.awaitingStage.title })),
         h('div', { className: 'rw-stage-rail' },
           detail.stages.map(item => h(StageCard, {
             key: item.id,
@@ -1125,6 +1181,7 @@ window.__ModuleLoader__.load({
             active: stage !== null && item.index === stage.index,
             onSelect: setSelected,
             onFork: index => setForkAt(index),
+            onAccept: index => setAcceptAt(index),
           }))),
         h('div', { className: 'rw-split' },
           h('div', { className: 'rw-card' },
@@ -1132,8 +1189,13 @@ window.__ModuleLoader__.load({
               h('div', { className: 'rw-row', style: { flexWrap: 'wrap' } },
                 h('span', { className: 'rw-name' }, T('taskDetail.stageTitle', { index: stage.index, title: stage.title })),
                 h(Tag, null, stage.skillKey),
-                h(Tag, { tone: stage.status === 'done' ? 'ok' : (stage.status === 'running' ? 'brand' : undefined) }, stageStatus(stage.status))),
+                h(Tag, { tone: stageTone(stage.status) }, stage.status === 'done' ? T('stage.awaiting') : stageStatus(stage.status))),
               stage.gate === '' ? null : h('div', { className: 'rw-hint' }, T('taskDetail.gate', { gate: stage.gate })),
+              stage.verdict === null || stage.verdict === undefined
+                ? null
+                : h('div', { className: 'rw-hint' }, stage.verdict.skip === true
+                  ? T('taskDetail.skippedBy', { reviewer: stage.verdict.reviewer, reason: stage.verdict.reason })
+                  : T('taskDetail.verdictBy', { reviewer: stage.verdict.reviewer, id: stage.verdict.id })),
               detail.status === 'running' && stage.status === 'running'
                 ? h(React.Fragment, null,
                   h(Field, { label: T('taskDetail.summaryLabel') },
@@ -1164,8 +1226,44 @@ window.__ModuleLoader__.load({
                       : h('div', { className: 'rw-col', style: { gap: 4 } },
                         stage.artifacts.map(artifact => h('div', { key: artifact.id, className: 'rw-mono', style: { wordBreak: 'break-all' } }, artifact.path)))),
                   stage.status === 'done'
+                    ? h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+                      h(Btn, { kind: 'primary', size: 'sm', disabled: busy, onClick: () => setAcceptAt(stage.index) }, T('stage.accept')),
+                      h(Btn, { size: 'sm', onClick: () => setForkAt(stage.index) }, T('taskDetail.forkHere')))
+                    : null,
+                  stage.status === 'accepted'
                     ? h('div', null, h(Btn, { size: 'sm', onClick: () => setForkAt(stage.index) }, T('taskDetail.forkHere')))
-                    : null))),
+                    : null,
+                  h('div', { className: 'rw-section', style: { margin: '12px 0 6px' } }, T('taskDetail.auditTitle')),
+                  stage.audit === null || stage.audit === undefined
+                    ? h('div', { className: 'rw-hint' }, T('taskDetail.auditNone'))
+                    : h('div', { className: 'rw-col', style: { gap: 4 } },
+                      h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+                        h(Tag, { tone: stage.audit.ok ? 'ok' : 'error' }, stage.audit.ok ? T('taskDetail.auditOk') : T('taskDetail.auditFail')),
+                        h('span', { className: 'rw-hint' }, T('taskDetail.auditAt', { at: fmtTime(stage.audit.at) }))),
+                      (stage.audit.checks ?? []).map(item => h('div', { key: item.id, className: 'rw-check' },
+                        h(Dot, { status: item.status }),
+                        h('div', null,
+                          h('div', { className: 'rw-row', style: { gap: 6 } },
+                            h('span', { style: { fontWeight: 500 } }, item.label),
+                            h(Tag, { tone: item.status === 'pass' ? 'ok' : (item.status === 'fail' ? 'error' : 'warn') }, T(`check.status.${item.status}`))),
+                          h('div', { className: 'rw-hint', style: { marginTop: 2, wordBreak: 'break-word' } }, item.detail))))),
+                  h('div', { className: 'rw-row', style: { marginTop: 6 } },
+                    h(Btn, {
+                      size: 'sm',
+                      disabled: busy || (stage.status !== 'done' && stage.status !== 'accepted'),
+                      onClick: async () => {
+                        setBusy(true)
+                        try {
+                          const result = await apiPost('task.stage.audit', { taskId, index: stage.index })
+                          await load()
+                          toast(result.report.ok ? T('toast.auditPassed') : T('toast.auditFailed'))
+                        } catch (error) {
+                          toast(String(error.message ?? error), 'error')
+                        } finally {
+                          setBusy(false)
+                        }
+                      },
+                    }, T('taskDetail.auditRun')))))),
           h('div', { className: 'rw-card' },
             h('div', { className: 'rw-row', style: { marginBottom: 6 } },
               h('span', { className: 'rw-label' }, T('preflight.title')),
@@ -1238,7 +1336,41 @@ window.__ModuleLoader__.load({
           onClose: () => setForkAt(null),
           onCreated: childId => { setForkAt(null); onRefresh(); window.dispatchEvent(new CustomEvent('rw-open-task', { detail: childId })) },
           toast,
-        }))
+        }),
+        acceptAt === null ? null : (() => {
+          const target = detail.stages.find(item => item.index === acceptAt)
+          if (target === undefined) return null
+          return h(AcceptDialog, {
+            stage: target,
+            busy,
+            toast,
+            onCancel: () => setAcceptAt(null),
+            onConfirm: async form => {
+              setBusy(true)
+              try {
+                const result = await apiPost('task.stage.accept', {
+                  taskId,
+                  index: target.index,
+                  reviewer: form.reviewer,
+                  verdictId: form.verdictId,
+                  skip: form.skip,
+                  reason: form.reason,
+                })
+                setAcceptAt(null)
+                await load()
+                onRefresh()
+                toast(result.task.status === 'completed'
+                  ? T('toast.accepted')
+                  : (form.skip === true ? T('toast.skipped') : T('toast.accepted')))
+                if (result.task.activeStage !== null) setSelected(result.task.activeStage.index)
+              } catch (error) {
+                toast(String(error.message ?? error), 'error')
+              } finally {
+                setBusy(false)
+              }
+            },
+          })
+        })())
     }
 
     function ForkDialog({ taskId, detail, stageIndex, onClose, onCreated, toast }) {
