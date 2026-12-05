@@ -2016,6 +2016,15 @@ export class ResearchService {
       task.status = 'completed'
       task.endedAt = nowIso()
       this.event(task, 'complete', this.t('h.event.complete'))
+    } else if (next.status === 'escalated') {
+      // `next` is parked for a human. Flipping it back to `running` here would
+      // silently erase the escalation, so the task stays open but stopped — that
+      // is what makes the stop condition real rather than decorative.
+      task.status = 'running'
+      this.event(task, 'blocked', this.t('h.event.blockedByEscalation', {
+        index: next.index,
+        title: next.title,
+      }))
     } else {
       next.status = 'running'
       next.startedAt = next.startedAt ?? nowIso()

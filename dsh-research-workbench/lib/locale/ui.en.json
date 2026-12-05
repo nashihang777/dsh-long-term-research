@@ -291,6 +291,7 @@
   "h.event.auditFail": "Stage {index} “{title}” failed the audit",
   "h.event.auditOk": "Stage {index} “{title}” passed the audit",
   "h.event.awaitAccept": "“{title}” is marked done and waits for acceptance",
+  "h.event.blockedByEscalation": "Flow stopped at stage {index} “{title}”: it is parked for a human; resolve the escalation to continue.",
   "h.event.complete": "All stages complete",
   "h.event.created": "Created task with workflow “{name}”, {count} stages",
   "h.event.defaultComboDescription": "A skill chain composed ad hoc when the task was created.",

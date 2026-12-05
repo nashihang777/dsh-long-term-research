@@ -207,26 +207,59 @@ try {
   check('任务视图暴露升级信息',
     service.taskView(service.findTask(taskId)).escalatedStage?.index === 1)
 
-  // --- resolving returns the stage to work -----------------------------
-  service.resolveEscalation(taskId, {
+  // Advance must not silently un-park an escalated stage: that was a real bug —
+  // accepting the previous stage flipped the escalated one back to `running`.
+  service.resolveEscalation(taskId, { index: 1, reason: '先恢复，用于验证推进不会撤销升级' })
+  service.escalateStage(taskId, { index: 2, reason: '第 2 环材料来源存疑，需要人工确认是否可用' })
+  check('第 2 环已升级',
+    service.findTask(taskId).stages[1].status === 'escalated')
+  service.completeStage(taskId, {
     index: 1,
-    reason: '人工确认按「领导关心原则」优先，重写提纲第一条',
+    summary: '重写后的调研方案：目标编号 1-3 与四条原则落地做法齐全，证据清单覆盖六个分节。',
+    artifacts: [{ path: artifact }],
+  })
+  const advanced = service.acceptStage(taskId, {
+    index: 1,
+    reviewer: 'test-reviewer',
+    verdictId: 'manual-gate-02',
+  })
+  check('推进时不会把已升级的环节改回 running',
+    advanced.task.stages[1].status === 'escalated',
+    advanced.task.stages[1].status)
+  check('推进被升级挡住时记下 blocked 事件',
+    (service.findTask(taskId).events ?? []).some(entry => entry.kind === 'blocked'))
+
+  // --- resolving returns the stage to work -----------------------------
+  // (stage 1 was already resolved above; this checks stage 2's escalation.)
+  service.resolveEscalation(taskId, {
+    index: 2,
+    reason: '人工确认材料来源可用，继续采集',
   })
   check('处理升级后回到 running',
-    service.findTask(taskId).stages[0].status === 'running')
+    service.findTask(taskId).stages[1].status === 'running')
   check('处理升级后清空升级标记',
-    service.findTask(taskId).stages[0].escalation === null)
+    service.findTask(taskId).stages[1].escalation === null)
   check('处理升级不额外消耗重做次数',
-    service.findTask(taskId).stages[0].attempts === 1)
+    service.findTask(taskId).stages[1].attempts === 0,
+    String(service.findTask(taskId).stages[1].attempts))
 
   // --- attempts are capped too ----------------------------------------
+  // Stage 1 is currently `accepted` with attempts=1, so each round must reopen
+  // (force, because it is accepted) before it can be completed again.
   for (let round = 0; round < 2; round += 1) {
-    service.completeStage(taskId, { index: 1, summary: `第 ${round + 2} 次产出`, artifacts: [{ path: artifact }] })
-    service.reopenStage(taskId, { index: 1, reason: `第 ${round + 2} 次重做，目标仍然对不上` })
+    service.reopenStage(taskId, {
+      index: 1,
+      reason: `第 ${round + 2} 次重做：目标编号与结论仍然对不上`,
+      force: true,
+    })
+    service.completeStage(taskId, {
+      index: 1,
+      summary: `第 ${round + 2} 次产出：重写调研目标编号与四条原则的落地做法，证据清单同步更新到六节。`,
+      artifacts: [{ path: artifact }],
+    })
   }
   const attemptsNow = service.findTask(taskId).stages[0].attempts
   check('重做次数累计到上限 3', attemptsNow === 3, String(attemptsNow))
-  service.completeStage(taskId, { index: 1, summary: '再产出一次：按人工确认的口径重写目标编号与原则落地做法，证据清单同步更新到六节。', artifacts: [{ path: artifact }] })
   const overLimit = (() => {
     try {
       service.reopenStage(taskId, { index: 1, reason: '第四次重做，理由同样要给够十个字' })

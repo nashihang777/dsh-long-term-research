@@ -291,6 +291,7 @@
   "h.event.auditFail": "第 {index} 环节「{title}」审计未通过",
   "h.event.auditOk": "第 {index} 环节「{title}」审计通过",
   "h.event.awaitAccept": "「{title}」已标记完成，等待验收",
+  "h.event.blockedByEscalation": "流程停在第 {index} 环节「{title}」：该环节已升级人工，需要先处理升级才能继续。",
   "h.event.complete": "全部环节完成",
   "h.event.created": "创建任务，工作流「{name}」，共 {count} 个环节",
   "h.event.defaultComboDescription": "用户在创建任务时临时组合的技能链。",
