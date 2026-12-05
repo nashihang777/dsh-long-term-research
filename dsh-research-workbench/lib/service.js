@@ -109,13 +109,41 @@ export class ResearchService {
     return out
   }
 
+  /** Groups whose skills are offered to the user right now. */
+  enabledGroups() {
+    const list = this.db.settings.enabledGroups
+    const known = CATEGORY_KEYS
+    const clean = Array.isArray(list) ? list.filter(key => known.includes(key)) : []
+    return clean.length === 0 ? ['core'] : clean
+  }
+
+  /** Group list with counts and the current on/off state, for the settings page. */
+  groupView() {
+    const t = makeT(this.uiLanguage())
+    const counts = new Map()
+    for (const skill of this.db.skills) counts.set(skill.category, (counts.get(skill.category) ?? 0) + 1)
+    const enabled = new Set(this.enabledGroups())
+    return CATEGORY_KEYS.map(key => ({
+      key,
+      label: t(`h.category.${key}`),
+      count: counts.get(key) ?? 0,
+      enabled: enabled.has(key),
+    }))
+  }
+
   updateSettings(payload = {}) {
     const uiLanguage = payload.uiLanguage === undefined ? this.uiLanguage() : normalizeLang(payload.uiLanguage)
     const outputLanguage = payload.outputLanguage === undefined ? this.outputLanguage() : normalizeLang(payload.outputLanguage)
     this.db.settings.uiLanguage = uiLanguage
     this.db.settings.outputLanguage = outputLanguage
+    if (payload.enabledGroups !== undefined) {
+      const next = asStringArray(payload.enabledGroups).filter(key => CATEGORY_KEYS.includes(key))
+      // An empty selection would leave the picker with nothing to choose from.
+      if (next.length === 0) throw new Error(this.t('h.err.noGroupsSelected'))
+      this.db.settings.enabledGroups = next
+    }
     this.save()
-    return { ok: true, settings: this.settingsView() }
+    return { ok: true, settings: this.settingsView(), groups: this.groupView() }
   }
 
   settingsView() {
@@ -124,6 +152,7 @@ export class ResearchService {
       outputLanguage: this.outputLanguage(),
       uiLanguageLabel: LANG_LABELS[this.uiLanguage()],
       outputLanguageLabel: OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage(),
+      enabledGroups: this.enabledGroups(),
       modelRoute: this.db.settings.modelRoute ?? { provider: '', model: '' },
       resolvedRoute: this.resolveRoute(),
     }
@@ -228,8 +257,10 @@ export class ResearchService {
       description: skill.description,
       whenToUse: skill.whenToUse,      category: skill.category,
       categoryLabel: this.t(`h.category.${skill.category}`),
+      enabled: this.enabledGroups().includes(skill.category),
       requires: Array.isArray(skill.requires) ? skill.requires : ['none'],
       recommended: skill.recommended === true,
+      rLevel: String(skill.rLevel ?? ''),
       builtin: skill.builtin === true,
       content: withContent ? String(skill.content ?? '') : undefined,
       version: current?.version ?? 1,
@@ -266,6 +297,8 @@ export class ResearchService {
         exit: String(workflow.contracts?.exit ?? ''),
       },
       requires: Array.isArray(workflow.requires) ? workflow.requires : ['none'],
+      // Groups this workflow depends on; the picker uses it to warn before start.
+      groups: [...new Set(skillKeys.map(key => skillsByKey.get(key)?.category).filter(Boolean))],
       version: current?.version ?? 1,
       createdAt: workflow.createdAt,
       updatedAt: workflow.updatedAt,
@@ -326,6 +359,7 @@ export class ResearchService {
       settings: this.settingsView(),
       languages: LANGS.map(code => ({ code, label: LANG_LABELS[code] })),
       outputLanguages: Object.entries(OUTPUT_LANGUAGES).map(([code, label]) => ({ code, label })),
+      groups: this.groupView(),
       capabilities: this.capabilities(),
       categoryLabels: this.categoryLabels(),
       skills,
@@ -675,6 +709,7 @@ export class ResearchService {
       caps,
       folder: task.folder,
       t,
+      enabledGroups: this.enabledGroups(),
     })
     let judge = { used: false, ok: true, risks: [], notes: [], error: null, model: null }
     if (runJudge) {
@@ -734,7 +769,7 @@ export class ResearchService {
     const folder = typeof payload.folder === 'string' && payload.folder.trim() !== '' ? payload.folder.trim() : undefined
     const t = makeT(this.uiLanguage())
     const outputLanguage = OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage()
-    const checklist = workflowChecklist({ workflow, skillsByKey, caps, folder, t })
+    const checklist = workflowChecklist({ workflow, skillsByKey, caps, folder, t, enabledGroups: this.enabledGroups() })
     const prompt = workflowJudgePrompt({ workflow, skillsByKey, caps, folder, t, outputLanguage })
     const judge = await this.runJudge({ system: prompt.system, user: prompt.user, purpose: 'research-workbench/validate-draft' })
     const warnings = [...checklist.warnings]
@@ -928,7 +963,7 @@ export class ResearchService {
     const skillsByKey = this.skillsByKey()
     const caps = this.capabilities()
     const outputLanguage = OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage()
-    const workflowcheck = workflowChecklist({ workflow, skillsByKey, caps, folder: child.folder, t })
+    const workflowcheck = workflowChecklist({ workflow, skillsByKey, caps, folder: child.folder, t, enabledGroups: this.enabledGroups() })
     checks.push(...workflowcheck.checks)
     let judge = { used: false, ok: true, risks: [], notes: [], error: null, model: null }
     {

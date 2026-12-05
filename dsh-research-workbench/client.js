@@ -785,7 +785,12 @@ window.__ModuleLoader__.load({
     function SkillChainBuilder({ skills, value, onChange, categories }) {
       const [category, setCategory] = useState('all')
       const byKey = useMemo(() => new Map(skills.map(skill => [skill.key, skill])), [skills])
-      const filtered = skills.filter(skill => category === 'all' || skill.category === category)
+      // Only enabled groups are offered: composing a workflow out of switched-off
+      // groups would fail the pre-flight check for no good reason.
+      const available = skills.filter(skill => skill.enabled !== false)
+      const hidden = skills.length - available.length
+      const filtered = available.filter(skill => category === 'all' || skill.category === category)
+      const enabledCategories = [...new Set(available.map(skill => skill.category))]
       const move = (index, delta) => {
         const next = value.slice()
         const target = index + delta
@@ -802,7 +807,8 @@ window.__ModuleLoader__.load({
             h('div', { className: 'rw-spacer' }),
             h('select', { className: 'rw-select', style: { width: 150 }, value: category, onChange: event => setCategory(event.target.value) },
               h('option', { value: 'all' }, T('chain.allCategories')),
-              Object.entries(categories ?? {}).map(([key, label]) => h('option', { key, value: key }, label)))),
+              Object.entries(categories ?? {}).filter(([key]) => enabledCategories.includes(key)).map(([key, label]) => h('option', { key, value: key }, label)))),
+          hidden > 0 ? h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('chain.onlyEnabled')) : null,
           h('div', { className: 'rw-scroll' },
             filtered.map(skill => h('div', {
               key: skill.key,
@@ -1694,24 +1700,31 @@ window.__ModuleLoader__.load({
 
     function SettingsView({ data, onSaved, toast, dirtyRef }) {
       const settings = data.settings
-      const draft = SETTINGS_DRAFT ?? { uiLanguage: settings.uiLanguage, outputLanguage: settings.outputLanguage }
+      const draft = SETTINGS_DRAFT ?? {
+        uiLanguage: settings.uiLanguage,
+        outputLanguage: settings.outputLanguage,
+        groups: settings.enabledGroups ?? ['core'],
+      }
       const [uiLanguage, setUiLanguage] = useState(draft.uiLanguage)
       const [outputLanguage, setOutputLanguage] = useState(draft.outputLanguage)
       const [busy, setBusy] = useState(false)
       const [caps, setCaps] = useState(data.capabilities)
-      const dirty = uiLanguage !== settings.uiLanguage || outputLanguage !== settings.outputLanguage
+      const [groups, setGroups] = useState(data.settings.enabledGroups ?? ['core'])
+      const dirty = uiLanguage !== settings.uiLanguage
+        || outputLanguage !== settings.outputLanguage
+        || groups.slice().sort().join(',') !== (settings.enabledGroups ?? []).slice().sort().join(',')
 
       // Keep the shared draft in step so switching tabs and coming back does not
       // lose an unsaved choice, and let the shell warn before that happens.
       useEffect(() => {
-        SETTINGS_DRAFT = dirty ? { uiLanguage, outputLanguage } : null
+        SETTINGS_DRAFT = dirty ? { uiLanguage, outputLanguage, groups } : null
         if (dirtyRef !== undefined) dirtyRef.current = dirty
-      }, [uiLanguage, outputLanguage, dirty, dirtyRef])
+      }, [uiLanguage, outputLanguage, groups, dirty, dirtyRef])
 
       const save = useCallback(async () => {
         setBusy(true)
         try {
-          const result = await apiPost('settings.update', { uiLanguage, outputLanguage })
+          const result = await apiPost('settings.update', { uiLanguage, outputLanguage, enabledGroups: groups })
           SETTINGS_DRAFT = null
           if (dirtyRef !== undefined) dirtyRef.current = false
           // Tell the user what is about to change before the remount replaces
@@ -1764,12 +1777,42 @@ window.__ModuleLoader__.load({
             })),
           dirty ? h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } }, T('settings.dirtyHint')) : null,
           h('div', { className: 'rw-row', style: { justifyContent: 'flex-end' } },
-            h(Btn, { onClick: () => { setUiLanguage(settings.uiLanguage); setOutputLanguage(settings.outputLanguage) }, disabled: !dirty || busy }, T('settings.reset')),
+            h(Btn, { onClick: () => { setUiLanguage(settings.uiLanguage); setOutputLanguage(settings.outputLanguage); setGroups(settings.enabledGroups ?? ['core']) }, disabled: !dirty || busy }, T('settings.reset')),
             h(Btn, { kind: 'primary', onClick: save, disabled: !dirty || busy }, busy
               ? T('common.saving')
               : (uiLanguage !== settings.uiLanguage
                 ? T('settings.saveAndSwitch', { lang: (data.languages.find(item => item.code === uiLanguage) ?? {}).label ?? uiLanguage })
                 : T('settings.save'))))),
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.groupsTitle')),
+          h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('settings.groupsHint')),
+          h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
+            h(Btn, {
+              size: 'sm',
+              onClick: () => setGroups((data.groups ?? []).map(group => group.key)),
+            }, T('settings.groupsEnableAll')),
+            h(Btn, { size: 'sm', onClick: () => setGroups(['core']) }, T('settings.groupsEnableCore'))),
+          h('div', { className: 'rw-col', style: { gap: 4 } },
+            (data.groups ?? []).map(group => h('label', {
+              key: group.key,
+              className: 'rw-check',
+              style: { cursor: 'pointer' },
+            },
+            h('input', {
+              type: 'checkbox',
+              checked: groups.includes(group.key),
+              onChange: event => {
+                setGroups(prev => (event.target.checked
+                  ? [...prev, group.key]
+                  : prev.filter(key => key !== group.key)))
+              },
+            }),
+            h('div', { style: { flex: 1 } },
+              h('div', { className: 'rw-row', style: { gap: 6 } },
+                h('span', { className: 'rw-name', style: { fontWeight: 500 } }, group.label),
+                h('span', { className: 'rw-hint' }, T('settings.groupsCount', { count: group.count })),
+                group.enabled ? null : h(Tag, { tone: 'warn' }, T('settings.groupsOff'))))))),
+          groups.length === 0 ? h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 8 } }, T('settings.groupsEmpty')) : null),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.statusTitle')),
           h('div', { className: 'rw-kv' },

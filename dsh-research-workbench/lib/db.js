@@ -38,6 +38,9 @@ function emptyDb() {
       // output language is what workflows write their tables and reports in.
       uiLanguage: 'zh',
       outputLanguage: 'zh',
+      // Skills are registered in groups; only these groups are offered unless
+      // the user turns more on (design doc §5.7: core only by default).
+      enabledGroups: ['core'],
       judgeNotes: '',
     },
     skills: [],
@@ -68,6 +71,11 @@ function normalize(raw) {
     db.settings.modelRoute.model = String(db.settings.modelRoute.model ?? '')
     if (typeof db.settings.uiLanguage !== 'string' || db.settings.uiLanguage === '') db.settings.uiLanguage = 'zh'
     if (typeof db.settings.outputLanguage !== 'string' || db.settings.outputLanguage === '') db.settings.outputLanguage = 'zh'
+    if (!Array.isArray(db.settings.enabledGroups) || db.settings.enabledGroups.length === 0) {
+      db.settings.enabledGroups = ['core']
+    } else {
+      db.settings.enabledGroups = db.settings.enabledGroups.map(item => String(item ?? '')).filter(item => item !== '')
+    }
   }
   for (const task of db.tasks) {
     task.stages = asArray(task.stages)
@@ -90,6 +98,7 @@ function seedSkill(seed) {
     category: seed.category,
     requires: asArray(seed.requires),
     recommended: seed.recommended === true,
+    rLevel: String(seed.rLevel ?? ''),
     builtin: true,
     content: seed.content,
     createdAt: at,
@@ -147,6 +156,7 @@ function applySeeds(db, seed) {
     existing.category = entry.category
     existing.requires = asArray(entry.requires)
     existing.recommended = entry.recommended === true
+    existing.rLevel = String(entry.rLevel ?? '')
     existing.content = entry.content
     const current = existing.versions[existing.versions.length - 1]
     if (current === undefined || current.content !== entry.content) {

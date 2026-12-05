@@ -15,7 +15,7 @@ import { isAbsolute, join } from 'node:path'
 import { openStore } from './lib/db.js'
 import { ResearchService } from './lib/service.js'
 import { dictionary, normalizeLang } from './lib/i18n.js'
-import * as seed from './lib/seed.js'
+import * as seed from './lib/seed/index.js'
 
 export const inject = ['tools']
 

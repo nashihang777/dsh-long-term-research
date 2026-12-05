@@ -1,0 +1,126 @@
+// 10 个默认工作流（设计文档 §5.11）。纯数据模块，无 import、无副作用。
+// 每个工作流的三份契约（review / acceptance / exit）会被启动校验逐条检查，
+// 所以写得越具体越好：谁裁决、几轮、产物是什么、什么时候必须停。
+
+export const WORKFLOWS = [
+  {
+    key: 'w1',
+    name: 'W1 想法发现与方案精炼',
+    description: '从文献现状出发，产出可执行的研究方向：多源检索→候选想法→查新→评审→精化→实验计划。适合还没有明确题目的阶段。',
+    skillKeys: ['rh-research-lit', 'rh-idea-creator', 'rh-novelty-check', 'rh-research-review', 'rh-research-refine', 'rh-experiment-plan'],
+    requires: ['web', 'llm'],
+    contracts: {
+      review: '新颖性裁决由异族评审承担：score>=6 且裁决为 novel 才算过；同族评审只写建议、不改变阶段状态。每阶段最多 2 轮评审，第 3 轮起必须升级人工。回退到想法生成也算一轮，累计到 2 轮仍不过就停。',
+      acceptance: '第一步产出证据表，每条含来源与检索时间，去重后不少于 15 条；第二步产出 8 到 12 个候选并按可行性排序，每个候选含一句可检验的核心假设；第三步为每个候选给出最近先行工作表；第四步评审意见分 blocking/important/minor 三档；第五步精化后的问题陈述含明确的失败判据；第六步实验计划里每条 claim 至少对应一个实验与判据。',
+      exit: '六个环节全部 accepted 才结束。任一阶段 2 轮评审仍不过、证据条数不足下限、或评审后端不可用，立即停轮，把缺口写进未完成清单，由人工决定是否降级为单点调研。',
+    },
+  },
+  {
+    key: 'w1-5',
+    name: 'W1.5 实验桥接',
+    description: '把实验计划变成能跑的代码并拿到结果：先搭可跑骨架，再 sanity 验证，再全量，最后做结果分析与消融。前提是已有 EXPERIMENT_PLAN。',
+    skillKeys: ['rh-research-implement-feature', 'rh-experiment-bridge', 'rh-analyze-results', 'rh-ablation-planner'],
+    requires: ['llm', 'python', 'filesystem'],
+    contracts: {
+      review: '代码评审与结果评审都用异族模型；评审只对「是否可运行、是否有结果落地」负责，不对想法好坏负责。每个环节最多 2 轮，超过则升级人工。',
+      acceptance: '实现环节必须给出可执行入口与一次真实运行的日志；sanity 环节必须在小样本上跑通并记录耗时与显存；结果环节产出 EXPERIMENT_RESULTS.md，含每个实验的随机种子、轮次与指标；消融环节每条消融对应一个「如果结论反了会怎样」的问题。',
+      exit: 'sanity 未通过不得进入全量；全量跑完且结果文件齐备才算完成。重试上限 3 次，到上限必须停下报告失败原因，不允许无限重试。',
+    },
+  },
+  {
+    key: 'w2',
+    name: 'W2 自动科研循环',
+    description: '评审→解析→修复→复评的自动循环，直到达标或到轮次上限。适合已有初稿/初版结果、需要反复打磨的场景，可以过夜跑。',
+    skillKeys: ['rh-auto-review-loop', 'rh-result-to-claim'],
+    requires: ['llm'],
+    contracts: {
+      review: '停止门为三者取与：score>=6、verdict∈{ready, almost}、评审者为异族。MAX_ROUNDS=4，到上限只能 escalate，不允许把「轮次用完」当成通过。评审后端不可用时 fail-closed，不得退回同族自评。',
+      acceptance: '每轮必须落盘 score、verdict、reviewer_model、reviewer_family；每轮修复必须留下改动清单；循环结束后产出 AUTO_REVIEW.md，冲突项逐条列出。',
+      exit: '满足停止门 → 完成；达到 MAX_ROUNDS → 停轮并升级人工；评审后端不可用 → 立即停并报错。结果到结论的映射必须标记 supported / partial / unsupported 三态，不允许含糊。',
+    },
+  },
+  {
+    key: 'w3',
+    name: 'W3 论文写作流水线',
+    description: '从结论到可投递 PDF：结构规划→图表→逐节写作→编译→改进循环→数字对账→引用核查→双盲核对→红队拒稿→取证。需要本机 TeX。',
+    skillKeys: ['rh-paper-plan', 'rh-paper-figure', 'rh-paper-write', 'rh-paper-compile', 'rh-auto-paper-improvement-loop', 'rh-paper-claim-audit', 'rh-citation-audit', 'rh-citation-crosscheck', 'rh-kill-argument', 'rh-integrity-forensics'],
+    requires: ['tex', 'python', 'llm', 'git'],
+    contracts: {
+      review: '动笔前先谈 10–20 条可检验断言，谈不拢不开写；每轮评审由异族模型执行，产出 blocking/important/minor 分档意见。改进循环最多 2 轮；双盲核对由确定性脚本裁决，不确定即 fail-closed。',
+      acceptance: '摘要中每个数字都能在结果目录找到出处；每个引用键在 .bib 中存在且元数据与网络来源一致；图表数据可从结果文件重算；编译退出码为 0 且无未定义引用；取证台账里没有未关闭的 blocking 项。',
+      exit: '全部环节 accepted 且验证器退出码为 0 才允许出终稿。任一项 fail-closed、编译失败、或引用无法核实，停止并列出缺口，不允许「先出稿再说」。',
+    },
+  },
+  {
+    key: 'w4',
+    name: 'W4 Rebuttal 回复',
+    description: '解析审稿意见、定策略、起草回复，并过 provenance / commitment / coverage 三道门，输出可直接粘贴的双版本回复。',
+    skillKeys: ['rh-rebuttal', 'rh-citation-audit'],
+    requires: ['llm'],
+    contracts: {
+      review: '三重门由异族评审与用户共同裁决：provenance 要求每个论断能指回论文/审稿意见/用户确认的结果；commitment 要求每个承诺经用户批准并进台账；coverage 要求每条审稿意见都有对应回应。任一门不过即不许定稿。',
+      acceptance: '产出 PASTE_READY.txt（纯文本版）与 REBUTTAL_DRAFT_rich.md（带格式版）；承诺台账里每条承诺标注「已批准 / 待批准」；覆盖表逐条列出审稿意见编号与回应位置。',
+      exit: '三门全过才定稿。出现无法回溯的论断、未经批准的承诺、或未被回应的审稿意见，停止并交回用户。',
+    },
+  },
+  {
+    key: 'w5',
+    name: 'W5 Resubmit 换场重投',
+    description: '把已成稿论文按「只改文本」移植到另一个会场：工作树隔离→匿名检查→白名单微改→红队→重新编译。不加实验、不改引用结论。',
+    skillKeys: ['rh-resubmit-pipeline', 'rh-citation-crosscheck', 'rh-kill-argument', 'rh-paper-compile'],
+    requires: ['tex', 'llm', 'python', 'git'],
+    contracts: {
+      review: '改动必须落在白名单内（.tex/.bib/.sty 的文本改动）；越界即停并报告。红队环节由异族模型写最强拒稿理由，再由独立裁判裁定是否已被现有文本回应。',
+      acceptance: '产生 RESUBMIT_REPORT.json，含 7 态台账（每个改动文件的状态）；匿名检查无作者/单位/致谢泄漏；引用双盲核对无非 MISMATCH 项；新会场模板编译通过。',
+      exit: '白名单越界、匿名泄漏、引用不一致、或编译失败，任一项出现即停止，不允许带着已知问题投出去。全部通过即完成。',
+    },
+  },
+  {
+    key: 'w6',
+    name: 'W6 会议报告',
+    description: '把论文变成一场报告：大纲→Beamer 与 PPTX→逐页打磨→断言审计（slides 不得引入论文没有的结论）。需要本机 TeX。',
+    skillKeys: ['rh-paper-talk', 'rh-paper-slides', 'rh-slides-polish'],
+    requires: ['tex', 'llm', 'filesystem'],
+    contracts: {
+      review: '逐页评审由异族模型执行，只判「是否清晰、是否超载、是否与论文一致」三件事；每页最多 2 轮修改。',
+      acceptance: '正文字号不小于 18pt；每页要点不超过 6 行；无未替换的占位（XXX / TODO / 作者信息）；每个结论都能在论文里找到出处；讲稿与幻灯片页数一致。',
+      exit: '逐页评审通过且断言审计无违规才算完成。出现「slides 引入论文没有的结论」立即回退该页并重写。',
+    },
+  },
+  {
+    key: 'w7',
+    name: 'W7 证明攻坚',
+    description: '长周期的数学证明：run 目录组织、跨 run 续跑、义务台账清零、必要时生成交接包升级给人或更强的模型。以天计。',
+    skillKeys: ['rh-proof-orchestrator', 'rh-proof-writer', 'rh-proof-checker'],
+    requires: ['llm', 'filesystem'],
+    contracts: {
+      review: '证明核查由异族模型执行，且必须做反例红队：先试图证伪，再确认证明。每条证明义务要么 closed，要么 blocked 并写明缺什么。',
+      acceptance: '每个 run 目录含命题陈述、当前证明状态、义务台账；引用的定理必须给出出处；补步处不得留「显然」而无依据；台账无静默丢弃项。',
+      exit: '义务台账清零才算完成。连续 3 轮无进展、或需要外部工具链（如 Lean 形式化）而本机不具备时，生成交接包并停止。',
+    },
+  },
+  {
+    key: 'wiki',
+    name: 'Research Wiki 知识库维护',
+    description: '不是独立流水线，而是横切服务：把论文、想法、实验、结论沉淀成可检索、可校验的结构化知识库，供其他工作流读写。',
+    skillKeys: ['rh-research-wiki', 'rh-wiki-enrich'],
+    requires: ['filesystem', 'web'],
+    contracts: {
+      review: '结构 lint 与覆盖率检查由确定性规则执行，不依赖模型：目录是否符合约定、条目是否有 frontmatter、是否存在孤立节点。',
+      acceptance: '每个条目的 frontmatter 含 id、标题、来源、日期；每个 claim 至少连到一个 experiment；图中无孤立节点；补全的章节都带来源，且不删除已有内容。',
+      exit: 'lint 与覆盖率检查通过即完成。出现无可追溯来源的条目时停止补全，先要求补来源。',
+    },
+  },
+  {
+    key: 'wm',
+    name: 'W M Meta-Optimize 工具自改进',
+    description: '读取使用遥测，产出对技能与默认参数的改进提案；经人工批准后由特权落地门写入，并在真实差异上重跑陪审。',
+    skillKeys: ['rh-meta-optimize', 'rh-meta-apply'],
+    requires: ['filesystem', 'llm'],
+    contracts: {
+      review: '优化者只读、只提案，没有任何写入权限；落地由 meta-apply 承担，且必须在真实 staged diff 上重跑跨模型陪审，不采信提案自带的 verdict。',
+      acceptance: '提案必须引用具体遥测证据（哪个技能失败几次、哪些参数被反复覆盖）；diff 逐条可解释；落地前有人工批准记录；重跑陪审的结论落盘。',
+      exit: '人工批准 + 陪审通过 → 落地并结束。任一步缺失即停在提案阶段，不允许自动落地。',
+    },
+  },
+]

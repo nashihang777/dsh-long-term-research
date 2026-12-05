@@ -14,6 +14,10 @@ import { join } from 'node:path'
 const folder = join(FOLDER_ROOT, 'rw-e2e-scratch')
 mkdirSync(folder, { recursive: true })
 
+// Everything this suite creates carries a createdAt at or after this instant, so
+// cleanup can remove exactly those rows even when an assertion threw earlier.
+const STARTED = new Date().toISOString()
+
 async function post(type, payload) {
   const response = await fetch(`${API}/action`, {
     method: 'POST',
@@ -44,8 +48,11 @@ const cleanup = { tasks: [], workflows: [], skills: [] }
 try {
   const state = await get('/state')
   const skills = state.skills
-  const keyA = skills[0].key
-  const keyB = skills[1].key
+  // Only core-group skills are enabled by default, so the generic chains this
+  // suite builds must stay inside that group.
+  const coreSkills = skills.filter(skill => skill.category === 'core')
+  const keyA = coreSkills[0].key
+  const keyB = coreSkills[1].key
   const w1 = state.workflows.find(item => item.key === 'w1')
 
   // --- 1. Chinese names must not collide on the derived workflow key --------
@@ -132,8 +139,11 @@ try {
   check('改契约后必须重新校验才能开始', restartWithoutValidate.ok === false, restartWithoutValidate.error)
 
   // --- 8. Settings switch both languages and the report follows -----------
+  // The suite is idempotent: normalise to Chinese first so a previous aborted
+  // run cannot make the "default" assertion fail for the wrong reason.
+  await post('settings.update', { uiLanguage: 'zh', outputLanguage: 'zh' })
   const before = await get('/state')
-  check('默认界面语言为中文', before.settings.uiLanguage === 'zh')
+  check('界面语言可设为中文', before.settings.uiLanguage === 'zh', before.settings.uiLanguage)
   check('语言选项包含中英双语', before.languages.map(item => item.code).sort().join(',') === 'en,zh')
   const switched = await post('settings.update', { uiLanguage: 'en', outputLanguage: 'en' })
   check('可以切换到英文界面', switched.ok === true && switched.settings.uiLanguage === 'en', switched.error)
@@ -156,24 +166,62 @@ try {
   const backState = await get('/state')
   check('切回后报告语言同步', backState.settings.outputLanguage === 'zh')
 
-  // --- 9. Running tasks are protected from deletion ----------------------
+  // --- 9. Group gate: workflows that need off groups are blocked ---------
+  const groupState = await get('/state')
+  check('库里有 81 条技能', groupState.skills.length === 81, String(groupState.skills.length))
+  check('库里有 10 个工作流', groupState.workflows.filter(workflow => workflow.builtin).length === 10,
+    String(groupState.workflows.filter(workflow => workflow.builtin).length))
+  check('默认只启用 core 分组', groupState.settings.enabledGroups.join(',') === 'core', groupState.settings.enabledGroups.join(','))
+  check('默认可用的技能只有 13 条', groupState.skills.filter(skill => skill.enabled).length === 13,
+    String(groupState.skills.filter(skill => skill.enabled).length))
+  check('分组计数与 SPEC 一致',
+    groupState.groups.map(group => `${group.key}:${group.count}`).join(',') === 'core:13,search:15,audit:10,experiment:9,writing:14,patents:10,talks:3,meta:6,optional:1',
+    groupState.groups.map(group => `${group.key}:${group.count}`).join(','))
+
+  const w1Workflow = groupState.workflows.find(workflow => workflow.key === 'w1')
+  const gateTask = await post('task.create', { name: 'Group gate', folder, workflowId: w1Workflow.id })
+  if (gateTask.taskId) cleanup.tasks.push(gateTask.taskId)
+  const gateReport = await post('task.validate', { taskId: gateTask.taskId })
+  const gateCheck = gateReport.report.checks.find(check => check.id === 'groups-enabled')
+  check('需要未启用分组的工作流被拦下', gateCheck?.status === 'fail', JSON.stringify(gateCheck))
+  check('分组缺口是硬性失败（不能靠勾选绕过）', gateReport.report.hardFail === true)
+  const gateStart = await post('task.start', { taskId: gateTask.taskId })
+  check('分组没开时无法开始', gateStart.ok === false, gateStart.error)
+
+  await post('settings.update', { enabledGroups: ['core', 'search', 'audit', 'experiment'] })
+  const gateReport2 = await post('task.validate', { taskId: gateTask.taskId })
+  check('开启分组后同一任务校验通过',
+    gateReport2.report.checks.find(check => check.id === 'groups-enabled')?.status === 'pass')
+  const emptyGroups = await post('settings.update', { enabledGroups: [] })
+  check('不允许把分组全部关掉', emptyGroups.ok === false, emptyGroups.error)
+  await post('settings.update', { enabledGroups: ['core'] })
+
+  // --- 10. Running tasks are protected from deletion ---------------------
   await post('task.start', { taskId: parent.taskId })
   const blockedDelete = await post('task.delete', { taskIds: [parent.taskId] })
   check('正在执行的任务默认不能删除', blockedDelete.ok === false, blockedDelete.error)
   const forcedDelete = await post('task.delete', { taskIds: [parent.taskId], force: true })
   check('确认后可以强制删除', forcedDelete.ok === true, forcedDelete.error)
 } finally {
-  // Remove everything this run created, children first.
+  // Remove everything this run created. Rows are selected by createdAt so an
+  // assertion that threw mid-way cannot leave the profile dirty.
   const state = await get('/state')
-  const ids = cleanup.tasks.filter(id => state.tasks.some(task => task.id === id))
-  if (ids.length > 0) await post('task.delete', { taskIds: ids, force: true })
-  for (const workflowId of cleanup.workflows) {
+  const mine = state.tasks.filter(task => String(task.createdAt) >= STARTED).map(task => task.id)
+  const leftovers = [...new Set([...mine, ...cleanup.tasks])]
+    .filter(id => state.tasks.some(task => task.id === id))
+  if (leftovers.length > 0) await post('task.delete', { taskIds: leftovers, force: true })
+
+  const workflows = [...new Set([...cleanup.workflows,
+    ...state.workflows.filter(workflow => workflow.builtin !== true && String(workflow.createdAt) >= STARTED).map(workflow => workflow.id)])]
+  for (const workflowId of workflows) {
     const wf = await get('/workflow?id=' + encodeURIComponent(workflowId))
     if (wf.workflow && wf.workflow.builtin !== true && wf.ok !== false) await post('workflow.delete', { workflowId })
   }
   rmSync(folder, { recursive: true, force: true })
+  // Always leave the profile with the documented defaults.
+  await post('settings.update', { uiLanguage: 'zh', outputLanguage: 'zh', enabledGroups: ['core'] })
   const final = await get('/state')
-  console.log(`\ncleanup: tasks=${final.tasks.length} workflows=${final.workflows.length} skills=${final.skills.length}`)
+  console.log(`\ncleanup: tasks=${final.tasks.length} workflows=${final.workflows.filter(workflow => workflow.builtin).length} builtin workflows, skills=${final.skills.length}, groups=${final.settings.enabledGroups.join(',')}`)
 }
 
 console.log(failures === 0 ? '\nE2E OK' : `\nE2E FAILURES ${failures}`)

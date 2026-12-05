@@ -107,7 +107,7 @@ function isDirectory(target) {
  * Deterministic checklist for one workflow.
  * Returns `ok === false` when at least one check fails.
  */
-export function workflowChecklist({ workflow, skillsByKey, caps, folder, t }) {
+export function workflowChecklist({ workflow, skillsByKey, caps, folder, t, enabledGroups }) {
   const checks = []
   const warnings = []
   const skillKeys = Array.isArray(workflow?.skillKeys) ? workflow.skillKeys : []
@@ -129,6 +129,23 @@ export function workflowChecklist({ workflow, skillsByKey, caps, folder, t }) {
     skillKeys.length > 0 && skillKeys.length <= 20 ? 'pass' : 'fail',
     t('h.detail.stepsCount', { count: skillKeys.length }),
   ))
+
+  // Group gate: a workflow that leans on a switched-off group cannot run, and
+  // silently enabling groups for the user is exactly what the design forbids.
+  if (Array.isArray(enabledGroups)) {
+    const enabled = new Set(enabledGroups)
+    const needed = [...new Set(steps.map(skill => skill.category))]
+    const off = needed.filter(category => !enabled.has(category))
+    checks.push(statusOfCheck(
+      'groups-enabled',
+      t('h.check.groupsEnabled'),
+      off.length === 0 ? 'pass' : 'fail',
+      off.length === 0
+        ? t('h.detail.groupsOk')
+        : t('h.detail.groupsOff', { list: off.map(key => t(`h.category.${key}`)).join(', ') }),
+    ))
+    if (off.length > 0) warnings.push(t('h.warn.groupsOff'))
+  }
 
   const duplicates = skillKeys.filter((key, index) => index > 0 && key === skillKeys[index - 1])
   checks.push(statusOfCheck(
