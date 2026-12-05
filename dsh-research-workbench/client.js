@@ -1930,6 +1930,7 @@ window.__ModuleLoader__.load({
       const [outputLanguage, setOutputLanguage] = useState(draft.outputLanguage)
       const [busy, setBusy] = useState(false)
       const [caps, setCaps] = useState(data.capabilities)
+      const [toggleRows, setToggleRows] = useState([])
       const [groups, setGroups] = useState(data.settings.enabledGroups ?? ['core'])
       const dirty = uiLanguage !== settings.uiLanguage
         || outputLanguage !== settings.outputLanguage
@@ -1965,6 +1966,8 @@ window.__ModuleLoader__.load({
         try {
           const result = await apiPost('capabilities.refresh', {})
           setCaps(result.capabilities)
+          const rows = await apiPost('toggles.get', {})
+          setToggleRows(rows.rows ?? [])
           toast(T('toast.capabilitiesRefreshed'))
         } catch (error) {
           toast(String(error.message ?? error), 'error')
@@ -1972,6 +1975,35 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }, [toast])
+
+      // Toggles live on their own endpoint: flipping one must not touch the
+      // language/group draft the user may be editing on this page.
+      const saveToggle = useCallback(async (key, value) => {
+        setBusy(true)
+        try {
+          const result = await apiPost('toggles.update', { changes: { [key]: value } })
+          setToggleRows(result.rows ?? [])
+          toast(T('toast.togglesSaved'))
+          await onSaved(settings.uiLanguage)
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [toast, onSaved, settings.uiLanguage])
+
+      useEffect(() => {
+        let cancelled = false
+        ;(async () => {
+          try {
+            const result = await apiPost('toggles.get', {})
+            if (!cancelled) setToggleRows(result.rows ?? [])
+          } catch {
+            // The rows stay empty; the rest of the page still works.
+          }
+        })()
+        return () => { cancelled = true }
+      }, [])
 
       return h('div', { className: 'rw-col', style: { gap: 12, maxWidth: 900 } },
         h('div', { className: 'rw-card' },
@@ -2059,6 +2091,32 @@ window.__ModuleLoader__.load({
               workflows: data.stats.workflows,
               customWorkflows: data.stats.customWorkflows,
             })))),
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.togglesTitle')),
+          h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('settings.togglesHint')),
+          h('div', { className: 'rw-col', style: { gap: 2 } },
+            toggleRows.map(row => h('div', { key: row.key, className: 'rw-check' },
+              h('label', { className: 'rw-row', style: { gap: 8, cursor: row.canEnable ? 'pointer' : 'not-allowed', minWidth: 240 } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: row.enabled === true,
+                  disabled: busy || (row.canEnable !== true && row.enabled !== true),
+                  onChange: event => saveToggle(row.key, event.target.checked),
+                }),
+                h('span', { className: 'rw-name', style: { fontWeight: 500 } }, row.label),
+                h(Tag, {
+                  tone: row.state === 'ready' ? (row.enabled ? 'ok' : undefined) : (row.state === 'absent' ? 'error' : 'warn'),
+                }, row.state === 'ready'
+                  ? (row.enabled ? T('settings.toggleOn') : T('settings.toggleOff'))
+                  : (row.state === 'absent'
+                    ? T('settings.toggleAbsent')
+                    : (row.state === 'missing' ? T('settings.toggleMissing') : T('settings.toggleNeedsCredential'))))),
+              h('div', { style: { flex: 1 } },
+                h('div', { className: 'rw-hint', style: { lineHeight: '17px' } }, row.hint),
+                row.probeDetail === null ? null : h('div', { className: 'rw-mono rw-hint' }, T('settings.toggleProbe', { detail: row.probeDetail })),
+                row.affects.length === 0
+                  ? null
+                  : h('div', { className: 'rw-hint' }, T('settings.toggleAffects', { list: row.affects.join(', ') }))))))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-row', style: { marginBottom: 8 } },
             h('div', { className: 'rw-section', style: { margin: 0 } }, T('settings.capabilitiesTitle')),

@@ -18,6 +18,14 @@ import {
   writeProjectState,
 } from './project-state.js'
 import {
+  TOGGLES,
+  applyToggleChanges,
+  normalizeToggles,
+  skillAvailability,
+  toggleDefinition,
+  toggleView,
+} from './toggles.js'
+import {
   probeCapabilities,
   resetCapabilityCache,
   workflowChecklist,
@@ -83,11 +91,12 @@ function workflowSignature(workflow) {
 }
 
 export class ResearchService {
-  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged }) {
+  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials }) {
     this.store = store
     this.config = config ?? {}
     this.version = version ?? '0.0.0'
     this.registrationChanged = registrationChanged
+    this.getCredentials = getCredentials
     this.getLlm = getLlm
     this.getDefaultSelection = getDefaultSelection
     this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
@@ -141,6 +150,71 @@ export class ResearchService {
     return out
   }
 
+  // ---------------------------------------------------------------- toggles
+
+  /** Toggle values with defaults filled from the current probe. */
+  toggles() {
+    const probes = this.capabilities()
+    const stored = this.db.settings.toggles ?? null
+    const normalized = normalizeToggles(stored, probes)
+    // A probe toggle cannot stay on after the toolchain disappears.
+    for (const toggle of TOGGLES) {
+      if (toggle.kind !== 'probe' || toggle.capability === null) continue
+      const probe = probes[toggle.capability]
+      if (probe === undefined || probe.ok !== true) normalized[toggle.key] = false
+    }
+    return normalized
+  }
+
+  /** Which credential keys the user has filled; the plugin never reads values. */
+  async filledCredentials() {
+    const result = {}
+    if (typeof this.getCredentials !== 'function') return result
+    const credentials = this.getCredentials()
+    if (credentials === undefined || credentials === null) return result
+    for (const toggle of TOGGLES) {
+      if (toggle.credential === undefined) continue
+      try {
+        const record = typeof credentials.readRecord === 'function'
+          ? await credentials.readRecord(toggle.credential)
+          : undefined
+        result[toggle.credential] = record !== undefined && record !== null
+      } catch {
+        result[toggle.credential] = false
+      }
+    }
+    return result
+  }
+
+  async toggleViewRows() {
+    const probes = this.capabilities()
+    const credentials = await this.filledCredentials()
+    return toggleView(this.toggles(), probes, credentials, makeT(this.uiLanguage()))
+  }
+
+  async updateToggles(changes) {
+    const probes = this.capabilities()
+    const credentials = await this.filledCredentials()
+    const current = this.toggles()
+    const applied = applyToggleChanges(current, changes, { probes, credentials })
+    if (applied.problems.length > 0) {
+      const t = makeT(this.uiLanguage())
+      const first = applied.problems[0]
+      const message = first.code === 'tool-missing'
+        ? t('h.err.toggleToolMissing', { toggle: t(toggleDefinition(first.key)?.labelKey ?? first.key), detail: first.detail ?? '' })
+        : (first.code === 'credential-missing'
+          ? t('h.err.toggleCredentialMissing', { toggle: t(toggleDefinition(first.key)?.labelKey ?? first.key) })
+          : t('h.err.toggleNotProvided', { toggle: t(toggleDefinition(first.key)?.labelKey ?? first.key) }))
+      const error = new Error(message)
+      error.details = applied.problems
+      throw error
+    }
+    this.db.settings.toggles = applied.toggles
+    this.save()
+    this.onRegistrationChanged()
+    return { ok: true, toggles: applied.toggles, rows: await this.toggleViewRows() }
+  }
+
   /** Groups whose skills are offered to the user right now. */
   enabledGroups() {
     const list = this.db.settings.enabledGroups
@@ -186,6 +260,7 @@ export class ResearchService {
       uiLanguageLabel: LANG_LABELS[this.uiLanguage()],
       outputLanguageLabel: OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage(),
       enabledGroups: this.enabledGroups(),
+      toggles: this.toggles(),
       modelRoute: this.db.settings.modelRoute ?? { provider: '', model: '' },
       resolvedRoute: this.resolveRoute(),
     }
@@ -203,9 +278,14 @@ export class ResearchService {
    */
   skillsForRegistration() {
     const enabled = new Set(this.enabledGroups())
+    const toggles = this.toggles()
     const out = []
     for (const skill of this.db.skills) {
       if (!enabled.has(skill.category)) continue
+      // A skill whose toolchain is off is not published: the model must not be
+      // able to pick something that cannot run.
+      const availability = skillAvailability(skill.key, skill.requires, toggles)
+      if (availability.available !== true) continue
       out.push({
         name: skill.key,
         description: String(skill.description ?? '').slice(0, 500),
@@ -228,6 +308,12 @@ export class ResearchService {
     for (const workflow of this.db.workflows) {
       const groups = [...new Set((workflow.skillKeys ?? []).map(key => skillsByKey.get(key)?.category).filter(Boolean))]
       if (groups.some(group => !enabled.has(group))) continue
+      // An entry skill is published only when every step it chains can run.
+      const blocked = (workflow.skillKeys ?? []).some(key => {
+        const step = skillsByKey.get(key)
+        return step !== undefined && skillAvailability(step.key, step.requires, toggles).available !== true
+      })
+      if (blocked) continue
       const name = workflow.builtin === true ? `rh-${workflow.key}` : `rh-wf-${workflow.key}`
       if (taken.has(name)) continue
       taken.add(name)
@@ -489,10 +575,17 @@ export class ResearchService {
       key: skill.key,
       name: skill.name,
       description: skill.description,
-      whenToUse: skill.whenToUse,      category: skill.category,
+      whenToUse: skill.whenToUse,
+      category: skill.category,
       categoryLabel: this.t(`h.category.${skill.category}`),
       enabled: this.enabledGroups().includes(skill.category),
       requires: Array.isArray(skill.requires) ? skill.requires : ['none'],
+      // A skill can be in an enabled group and still be blocked by a toggle.
+      availability: skillAvailability(
+        skill.key,
+        Array.isArray(skill.requires) ? skill.requires : ['none'],
+        this.toggles(),
+      ),
       recommended: skill.recommended === true,
       rLevel: String(skill.rLevel ?? ''),
       builtin: skill.builtin === true,
@@ -963,6 +1056,7 @@ export class ResearchService {
       folder: task.folder,
       t,
       enabledGroups: this.enabledGroups(),
+      toggles: this.toggles(),
     })
     let judge = { used: false, ok: true, risks: [], notes: [], error: null, model: null }
     if (runJudge) {
@@ -1035,7 +1129,7 @@ export class ResearchService {
     const folder = typeof payload.folder === 'string' && payload.folder.trim() !== '' ? payload.folder.trim() : undefined
     const t = makeT(this.uiLanguage())
     const outputLanguage = OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage()
-    const checklist = workflowChecklist({ workflow, skillsByKey, caps, folder, t, enabledGroups: this.enabledGroups() })
+    const checklist = workflowChecklist({ workflow, skillsByKey, caps, folder, t, enabledGroups: this.enabledGroups(), toggles: this.toggles() })
     const prompt = workflowJudgePrompt({ workflow, skillsByKey, caps, folder, t, outputLanguage })
     const judge = await this.runJudge({ system: prompt.system, user: prompt.user, purpose: 'research-workbench/validate-draft' })
     const warnings = [...checklist.warnings]
@@ -1388,7 +1482,7 @@ export class ResearchService {
     const skillsByKey = this.skillsByKey()
     const caps = this.capabilities()
     const outputLanguage = OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage()
-    const workflowcheck = workflowChecklist({ workflow, skillsByKey, caps, folder: child.folder, t, enabledGroups: this.enabledGroups() })
+    const workflowcheck = workflowChecklist({ workflow, skillsByKey, caps, folder: child.folder, t, enabledGroups: this.enabledGroups(), toggles: this.toggles() })
     checks.push(...workflowcheck.checks)
     let judge = { used: false, ok: true, risks: [], notes: [], error: null, model: null }
     {

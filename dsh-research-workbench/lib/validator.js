@@ -17,6 +17,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { statSync } from 'node:fs'
+import { skillAvailability } from './toggles.js'
 
 const PROBE_TIMEOUT_MS = 4000
 
@@ -60,6 +61,7 @@ export function probeCapabilities({ llmAvailable = false } = {}) {
     python: probe('python', ['--version']),
     tex: probe('latexmk', ['-v']),
     lean: probe('lean', ['--version']),
+    matplotlib: probePythonModule('matplotlib'),
     web: { ok: true, detail: 'web_search / web_fetch' },
     llm: llmAvailable ? { ok: true, detail: 'llm service connected' } : { ok: false, detail: 'llm service missing in this profile' },
     filesystem: { ok: true, detail: 'local file system' },
@@ -75,6 +77,27 @@ export function probeCapabilities({ llmAvailable = false } = {}) {
   cache = caps
   cacheAt = now
   return caps
+}
+
+/** Check one Python module through the interpreter that is actually present. */
+function probePythonModule(name) {
+  for (const command of ['python', 'python3']) {
+    try {
+      const result = spawnSync(command, ['-c', `import ${name}, importlib.metadata as m; print(m.version(${JSON.stringify(name)}))`], {
+        timeout: PROBE_TIMEOUT_MS,
+        windowsHide: true,
+        encoding: 'utf8',
+      })
+      if (result.error !== undefined) continue
+      if (result.status === 0) {
+        const version = `${result.stdout ?? ''}`.trim().split(/\r?\n/)[0] ?? ''
+        return { ok: true, detail: `${name} ${version}`.trim() }
+      }
+    } catch {
+      // try the next interpreter
+    }
+  }
+  return { ok: false, detail: `python module ${name} not importable` }
 }
 
 export function resetCapabilityCache() {
@@ -107,12 +130,32 @@ function isDirectory(target) {
  * Deterministic checklist for one workflow.
  * Returns `ok === false` when at least one check fails.
  */
-export function workflowChecklist({ workflow, skillsByKey, caps, folder, t, enabledGroups }) {
+export function workflowChecklist({ workflow, skillsByKey, caps, folder, t, enabledGroups, toggles = null }) {
   const checks = []
   const warnings = []
   const skillKeys = Array.isArray(workflow?.skillKeys) ? workflow.skillKeys : []
   const steps = skillKeys.map(key => skillsByKey.get(key)).filter(Boolean)
   const missing = skillKeys.filter(key => !skillsByKey.has(key))
+
+  // Capability gate: a skill whose toolchain toggle is off cannot run.
+  if (toggles !== null) {
+    const off = []
+    for (const skill of steps) {
+      const availability = skillAvailability(skill.key, skill.requires, toggles)
+      if (availability.available !== true) {
+        for (const reason of availability.reasons) {
+          off.push(t('h.detail.toggleBlocked', { skill: skill.name, toggle: reason.toggle }))
+        }
+      }
+    }
+    checks.push(statusOfCheck(
+      'toggles-on',
+      t('h.check.togglesOn'),
+      off.length === 0 ? 'pass' : 'fail',
+      off.length === 0 ? t('h.detail.togglesOk') : off.join('; '),
+    ))
+    if (off.length > 0) warnings.push(t('h.warn.togglesOff'))
+  }
 
   checks.push(statusOfCheck(
     'steps-exist',

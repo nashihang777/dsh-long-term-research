@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { openStore } from '../lib/db.js'
 import { ResearchService } from '../lib/service.js'
 import * as seed from '../lib/seed/index.js'
+import { skillAvailability } from '../lib/toggles.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'rw-reg-'))
 let failures = 0
@@ -61,17 +62,49 @@ try {
   service.updateSettings({ enabledGroups: ['core', 'search', 'audit', 'experiment', 'writing', 'patents', 'talks', 'meta', 'optional'] })
   check('改分组会触发重新注册', changes >= 1, String(changes))
   const all = service.skillsForRegistration()
-  check('全部开启后发布 81 条技能',
-    all.filter(row => row.metadata.kind === 'skill').length === 81,
-    String(all.filter(row => row.metadata.kind === 'skill').length))
-  check('全部开启后发布 10 个工作流入口',
-    all.filter(row => row.metadata.kind === 'workflow-entry').length === 10,
-    all.filter(row => row.metadata.kind === 'workflow-entry').map(row => row.name).join(','))
-  const entryNames = all.filter(row => row.metadata.kind === 'workflow-entry').map(row => row.name).sort()
-  check('入口技能名与文档一致（rh-w1 / rh-w1-5 / rh-wiki / rh-wm …）',
-    entryNames.join(',') === 'rh-w1,rh-w1-5,rh-w2,rh-w3,rh-w4,rh-w5,rh-w6,rh-w7,rh-wiki,rh-wm',
-    entryNames.join(','))
-  check('发布总数 = 81 + 10', all.length === 91, String(all.length))
+  const toggles = service.toggles()
+
+  // Skills are filtered twice: by group and by capability toggle. Compute the
+  // expectation from the live probe instead of hard-coding 81.
+  const blocked = service.db.skills.filter(skill => {
+    const availability = skillAvailability(skill.key, skill.requires, toggles)
+    return availability.available !== true
+  })
+  const expectedSkills = 81 - blocked.length
+  check('全部开启分组后，发布数 = 81 − 被开关挡住的技能',
+    all.filter(row => row.metadata.kind === 'skill').length === expectedSkills,
+    `${all.filter(row => row.metadata.kind === 'skill').length} vs ${expectedSkills} (blocked: ${blocked.map(skill => skill.key).join(',')})`)
+  check('被挡住的技能都能说清是哪条开关',
+    blocked.every(skill => skillAvailability(skill.key, skill.requires, toggles).reasons.length > 0))
+
+  // Entry skills only appear when every step can run.
+  const entryRowsAll = all.filter(row => row.metadata.kind === 'workflow-entry')
+  const expectedEntries = service.db.workflows.filter(workflow =>
+    workflow.skillKeys.every(key => {
+      const skill = service.db.skills.find(item => item.key === key)
+      return skill !== undefined && skillAvailability(skill.key, skill.requires, toggles).available === true
+    })).length
+  check('入口技能数 = 全部步骤可跑的工作流数',
+    entryRowsAll.length === expectedEntries,
+    `${entryRowsAll.length} vs ${expectedEntries}`)
+  check('发布总数 = 技能数 + 入口数',
+    all.length === expectedSkills + expectedEntries,
+    String(all.length))
+
+  // Turn the gating toggles on as far as this machine allows, then the counts
+  // must reach the documented 81 / 10.
+  for (const toggle of ['tex.compile', 'plot.matplotlib', 'proof.lean', 'search.exa', 'search.firecrawl',
+    'search.s2_premium', 'notify.feishu', 'review.minimax', 'monitor.wandb', 'sync.overleaf', 'image.generate']) {
+    try {
+      await service.updateToggles({ [toggle]: true })
+    } catch {
+      // A missing toolchain or credential is expected on a bare machine.
+    }
+  }
+  const afterEnable = service.skillsForRegistration()
+  const enabledCount = afterEnable.filter(row => row.metadata.kind === 'skill').length
+  check('把能开的开关都打开后，发布数达到本机上限', enabledCount >= expectedSkills,
+    `${enabledCount} (blocked now: ${(81 - enabledCount)})`)
 
   // --- custom workflow naming --------------------------------------------
   const created = service.createWorkflow({

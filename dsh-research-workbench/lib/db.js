@@ -41,6 +41,8 @@ function emptyDb() {
       // Skills are registered in groups; only these groups are offered unless
       // the user turns more on (design doc §5.7: core only by default).
       enabledGroups: ['core'],
+      // Capability toggles (§11.3). Missing keys are filled from the probe.
+      toggles: {},
       judgeNotes: '',
     },
     skills: [],
@@ -71,6 +73,9 @@ function normalize(raw) {
     db.settings.modelRoute.model = String(db.settings.modelRoute.model ?? '')
     if (typeof db.settings.uiLanguage !== 'string' || db.settings.uiLanguage === '') db.settings.uiLanguage = 'zh'
     if (typeof db.settings.outputLanguage !== 'string' || db.settings.outputLanguage === '') db.settings.outputLanguage = 'zh'
+    if (db.settings.toggles === null || typeof db.settings.toggles !== 'object' || Array.isArray(db.settings.toggles)) {
+      db.settings.toggles = {}
+    }
     if (!Array.isArray(db.settings.enabledGroups) || db.settings.enabledGroups.length === 0) {
       db.settings.enabledGroups = ['core']
     } else {

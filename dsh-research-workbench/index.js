@@ -104,6 +104,8 @@ function actionHandler(service) {
       case 'workflow.copy': return service.copyWorkflow(payload.workflowId)
       case 'workflow.restore': return service.restoreWorkflowVersion(payload.workflowId, payload.version)
       case 'capabilities.refresh': return { ok: true, capabilities: service.capabilities({ force: true }) }
+      case 'toggles.update': return service.updateToggles(payload.changes ?? {})
+      case 'toggles.get': return { ok: true, rows: await service.toggleViewRows(), toggles: service.toggles() }
       case 'settings.update': return service.updateSettings(payload)
       case 'settings.get': return { ok: true, settings: service.settingsView() }
       case 'model.route.update': {
@@ -422,6 +424,7 @@ export function apply(ctx, config = {}) {
     config,
     version: VERSION,
     registrationChanged: refreshSkills,
+    getCredentials: () => (typeof ctx.get === 'function' ? ctx.get('credentials') : undefined),
     getLlm: () => (typeof ctx.get === 'function' ? ctx.get('llm') : undefined),
     getDefaultSelection: () => {
       const agentDefaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined

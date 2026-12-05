@@ -230,8 +230,9 @@ try {
   const langTask = await post('task.create', { name: 'Language probe', folder, workflowId: w1.id })
   if (langTask.taskId) cleanup.tasks.push(langTask.taskId)
   const enReport = await post('task.validate', { taskId: langTask.taskId })
-  check('校验报告标签跟随界面语言', enReport.report?.checks?.[0]?.label === 'Every skill in the workflow is installed',
-    enReport.report?.checks?.[0]?.label)
+  const stepsCheck = enReport.report?.checks?.find(item => item.id === 'steps-exist')
+  check('校验报告标签跟随界面语言', stepsCheck?.label === 'Every skill in the workflow is installed',
+    stepsCheck?.label)
   check('报告里带上最终交付语言', enReport.report?.outputLanguage === 'en', enReport.report?.outputLanguage)
 
   const restored = await post('settings.update', { uiLanguage: 'zh', outputLanguage: 'zh' })
@@ -307,7 +308,35 @@ try {
     rmSync(projFolder, { recursive: true, force: true })
   }
 
-  // --- 11. Running tasks are protected from deletion ---------------------
+  // --- 11. Capability toggles -------------------------------------------
+  const toggleState = await get('/state')
+  check('设置里带 14 项能力开关', Object.keys(toggleState.settings.toggles).length === 14,
+    String(Object.keys(toggleState.settings.toggles).length))
+  const toggleRows = await post('toggles.get', {})
+  check('每行都带状态与能否打开',
+    Array.isArray(toggleRows.rows) && toggleRows.rows.length === 14
+    && toggleRows.rows.every(row => typeof row.state === 'string' && typeof row.canEnable === 'boolean'))
+  check('不提供的能力显示 absent',
+    toggleRows.rows.find(row => row.key === 'gpu.remote')?.state === 'absent')
+  check('缺凭据的显示 needs-credential',
+    toggleRows.rows.find(row => row.key === 'search.exa')?.state === 'needs-credential')
+
+  const denyAbsent = await post('toggles.update', { changes: { 'poster.chromium': true } })
+  check('不提供的能力不能打开', denyAbsent.ok === false, denyAbsent.error)
+  const denyCredential = await post('toggles.update', { changes: { 'search.exa': true } })
+  check('缺凭据的开关不能打开', denyCredential.ok === false, denyCredential.error)
+  const denyProbe = await post('toggles.update', { changes: { 'proof.lean': true } })
+  check('缺工具链的开关不能打开', denyProbe.ok === false, denyProbe.error)
+
+  const texOff = await post('toggles.update', { changes: { 'tex.compile': false } })
+  check('关掉 tex.compile 允许', texOff.ok === true && texOff.toggles['tex.compile'] === false)
+  const afterTexOff = await get('/state')
+  check('关掉后依赖 TeX 的技能标记为不可用',
+    afterTexOff.skills.find(skill => skill.key === 'rh-paper-compile')?.availability?.available === false)
+  const texOn = await post('toggles.update', { changes: { 'tex.compile': true } })
+  check('打开 tex.compile 后恢复', texOn.ok === true && texOn.toggles['tex.compile'] === true)
+
+  // --- 12. Running tasks are protected from deletion ---------------------
   await post('task.start', { taskId: parent.taskId })
   const blockedDelete = await post('task.delete', { taskIds: [parent.taskId] })
   check('正在执行的任务默认不能删除', blockedDelete.ok === false, blockedDelete.error)
