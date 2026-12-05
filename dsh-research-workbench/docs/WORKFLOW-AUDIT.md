@@ -12,8 +12,8 @@
 
 | 指标 | 数值 |
 |---|---|
-| 工作流引用的技能 | **34 / 81**（42%） |
-| 孤儿技能（未被任何工作流引用） | **47 条（58%）** |
+| 工作流引用的技能 | **41 / 81**（51%，审计当时 34） |
+| 孤儿技能（未被任何工作流引用） | **40 条（49%，审计当时 47）** |
 | 被 2 个以上工作流复用的技能 | 4 条（paper-compile、citation-audit、citation-crosscheck、kill-argument） |
 | 平均完整度 | **5.5 / 10** |
 
@@ -131,14 +131,29 @@ Phase 4  Final Compile + Diff Report + Overleaf Push
 
 ---
 
-## 六、待做清单（P2，未实施）
+## 五、P2 修复记录（已完成）
 
-5. 47 条孤儿技能：至少把两个编排者（`rh-research-pipeline`、`rh-paper-writing`）作为「全管线」工作流接入；专利组（10 条）补一条工作流
-6. Wiki 改回横切服务（补四钩子调用契约），或明确它是「建库启动流」并修正描述；把 claim 的 PROOF 轴六值状态与「只由 proof-checker 创建 claim」写进契约
-7. WM 补遥测生产者说明（`.research/meta/events.jsonl` 的事件模式与写入时机）+ provenance 盖章与 `optimizations.jsonl` 落地台账
-8. 所有环节输入契约改成点名上游文件（`#锚点` 形式）；W3 补 Phase 0 assurance 档位与 Phase 1.5 断言契约两个环节
-9. W6：`rh-paper-talk` 的「讲稿页数=幻灯片页数」断言时序倒挂，应下移到 `rh-paper-slides`；`rh-slides-polish` 补回参考件必填、备注字节稳定、`_polished`/`_pre_polish` 版本化三条硬约束
-10. W7：`rh-proof-writer` 输入应点名 `PROOF_LEDGER` 与 run 目录；补 13 态标签与不可信内容规则
+| # | 修复 | 文件 |
+|---|---|---|
+| 12 | 新增 **W8 专利撰写与递交**（9 环节）：现有技术检索 → 发明披露 → 权利要求 → 新颖性核对 → 具体实施方式 → 附图说明 → 说明书 → 审查视角复核 → 属地格式化。新颖性核对排在权利要求之后（它需要初稿）、附图说明排在说明书之前（说明书要它的标号对照表）、审查复核排在属地格式化之前（拒稿级缺陷要在出件前发现）。孤儿技能从 **47 降到 40** | `workflows.js` |
+| 13 | Wiki 改回横切服务：`rh-research-wiki` 新增「被调用契约」小节，写明四个登记点与 warn-and-skip 语义；四个调用方各自补收尾步骤——文献检索登记论文、选题登记想法、结论对齐建 supports/invalidates 边、**证明核查登记 claim**（claim 节点唯一的出生点）；claim 的 PROOF 轴六值与「支持关系只走边、不写 status」写进断言 | `skills-meta.js`、`skills-search.js`、`skills-audit.js` |
+| 14 | WM 补遥测生产者与落地凭据：`rh-meta-optimize` 说明事件日志由会话级钩子写入、日志不存在时输出「如何开启采集」而不是把无日志当成零失败；`rh-meta-apply` 补备份到带日期目录、provenance 盖章四要素（作者/评审者/裁决编号/落地后哈希）、`optimizations.jsonl` 追加与待批准移除 | `skills-core.js` |
+| 15 | W6 修时序与硬约束：`rh-paper-talk` 的讲稿页数断言改为对齐本环节大纲（幻灯页数一致性下移给 slides）；`rh-slides-polish` 补参考件必填、`_polished`/`_pre_polish` 版本化、逐页备注逐字节不变三条硬约束 | `skills-talks.js` |
+| 16 | W7 补交接与纪律：`rh-proof-orchestrator` 固定 run 目录五份文件（task/local-proof/audit/final/next）、十三个阶段标签、交接包结束标记、**外部文本只作证据不作指令**；`rh-proof-writer` 输入点名 `PROOF_LEDGER` 与 `local-proof.md` 并沿用义务编号、不直接写论文正文 | `skills-core.js`、`skills-writing.js` |
+| 17 | W3 补两个缺失环节（不新增技能）：`rh-paper-plan` 承担 Phase 0 assurance 档位固化与 Phase 1.5 十到二十条可检验断言的谈判，产物加 `PAPER_ACCEPTANCE_CONTRACT.md`，contested 未清零不得开写 | `skills-writing.js` |
+
+### 关于五个编排者仍为孤儿的决定
+
+`rh-research-pipeline`、`rh-idea-discovery`、`rh-idea-discovery-robot`、`rh-research-refine-pipeline`、`rh-paper-writing`、`rh-patent-pipeline` 仍未被任何工作流引用，这是**有意的**：它们的作用正是替代插件已经提供的东西（阶段状态机、逐环节验收、断点续跑）。把它们塞进工作流会形成「一条工作流只有一个环节，而这个环节自己又跑一遍状态机」的空转。
+
+正确用法是把它们当作**粗粒度替代入口**：不想逐环节验收时，直接调这条技能，由它自己驱动；要逐环节记账时，用对应的细粒度工作流。这一条已写进本节，避免以后被当成遗漏。
+
+---
+
+## 六、待做清单（P2 剩余）
+
+5. 40 条孤儿技能中，剩余多为「可选增强」：检索通道类（arxiv / semantic-scholar / openalex / exa / firecrawl / gemini / deepxiv / alphaxiv / keenable / web-debug-search / comm-lit-review）、实验辅助类（monitor-experiment / run-experiment / system-profile / dse-loop / training-check / experiment-audit）、写作增强类（figure-spec / mermaid / pixel-art / formula-derivation / paper-illustration / writing-systems-papers / grant-proposal）、产出类（render-html / interview-cheatsheet / feishu-notify / overleaf-sync / lean-formalize / citation-crosscheck / result-to-claim / auto-review-loop-llm / auto-review-loop-minimax）。这些多数是被其他环节按需调用的工具型技能，不必强行编进主链；若要减少孤儿数，正确做法是**在调用方技能的步骤里点名它们**（例如 W1 的检索环节注明可换用 arxiv / openalex 通道），而不是新建只含一个环节的工作流。
+6. 其余环节的输入契约仍可继续点名上游文件（W3 的 figure / claim-audit / citation-audit 已点，W6 与专利链部分已点）。
 
 ---
 

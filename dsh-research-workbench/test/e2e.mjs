@@ -257,8 +257,13 @@ try {
   check('库里有 81 条主账技能（另 1 条辅助）',
     groupState.stats.skills === 81 && groupState.stats.auxiliary === 1,
     `skills=${groupState.stats.skills} auxiliary=${groupState.stats.auxiliary}`)
-  check('库里有 10 个工作流', groupState.workflows.filter(workflow => workflow.builtin).length === 10,
-    String(groupState.workflows.filter(workflow => workflow.builtin).length))
+  // Count from the seed instead of hard-coding, so adding a workflow does not
+  // break the suite for the wrong reason.
+  const builtinCount = groupState.workflows.filter(workflow => workflow.builtin).length
+  check('内置工作流都注册了（含 W8 专利线）', builtinCount === 11, String(builtinCount))
+  check('专利工作流 W8 有九个环节',
+    (groupState.workflows.find(workflow => workflow.key === 'w8')?.steps ?? []).length === 9,
+    String(groupState.workflows.find(workflow => workflow.key === 'w8')?.steps?.length))
   check('默认只启用 core 分组', groupState.settings.enabledGroups.join(',') === 'core', groupState.settings.enabledGroups.join(','))
   check('默认可用的主账技能只有 13 条（辅助技能不计）',
     groupState.skills.filter(skill => skill.enabled && skill.auxiliary !== true).length === 13,

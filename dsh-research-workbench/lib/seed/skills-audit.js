@@ -84,7 +84,8 @@ EXPERIMENT_AUDIT.md、疑点台账、判定 json。
 1. 把每条结论拆成可检验的数值命题；
 2. 在结果表中定位支撑数据，记录位置与数值；
 3. 判定 supported、partial 或 unsupported，并写缺口；
-4. 为 partial 与 unsupported 给出补证据方案，不自行补实验。
+4. 为 partial 与 unsupported 给出补证据方案，不自行补实验；
+5. 收尾登记知识库：若存在 research-wiki/，把每条结论登记为 experiment 与 claim 之间的支撑关系（supports 或 invalidates 边），不新建 claim 节点也不改 claim 的 status；知识库不存在时 warn-and-skip。
 
 ## 产物
 CLAIM_MAP.md、支撑矩阵、缺口清单。
@@ -188,7 +189,8 @@ CITATION_AUDIT.json（含 verdict 与计数）、CITATION_AUDIT.md、逐条结�
 2. 逐条判定 closed 或 blocked，closed 须指明依据行号；
 3. 跑反例红队：为 blocked 义务构造最小反例或记录反例失败；
 4. 输出台账与红队记录，禁止静默删除义务；
-5. 写机器可读裁决 PROOF_AUDIT.json：verdict 只取 PASS、WARN、FAIL、NOT_APPLICABLE、BLOCKED、ERROR 之一，附 reason_code、open 义务数、审计时的输入哈希。
+5. 写机器可读裁决 PROOF_AUDIT.json：verdict 只取 PASS、WARN、FAIL、NOT_APPLICABLE、BLOCKED、ERROR 之一，附 reason_code、open 义务数、审计时的输入哈希；
+6. 收尾登记知识库：若存在 research-wiki/，把本次核查的结论登记为 claim（正是 claim 节点唯一的出生点），status 只取 verified / sound-modulo-imports / refuted / unproven / drafted / retracted，实验对结论的支持关系另建 supports / invalidates 边，不写进 status；知识库不存在时 warn-and-skip，不影响审计结论。
 
 ## 产物
 PROOF_AUDIT.json（含 verdict 与 open 义务数）、PROOF_CHECK.md、义务台账、红队记录。

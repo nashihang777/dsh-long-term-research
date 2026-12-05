@@ -15,23 +15,32 @@ export const SKILLS = [
 把零散研究材料沉淀成可检索的长期知识库，让每条结论都能回溯到来源。
 
 ## 输入契约
-待入库材料（论文、想法、实验记录、结论）、来源 URL 或本地路径、知识库根目录 research-wiki/。
+待入库材料（论文、想法、实验记录、结论）、来源 URL 或本地路径、知识库根目录 research-wiki/。也可以由其他技能在收尾时调用本技能完成登记，见下节「被调用契约」。
+
+## 被调用契约
+本技能是横切服务：其他流程不把知识库当终点，而是在自己的收尾步骤里调它登记结果。四个登记点，缺任何一个都会让对应图层永远空着：
+- 文献检索类技能收尾调「登记论文」（rh-research-lit 结尾），写 papers 条目与出处；
+- 选题类技能收尾调「登记想法」（rh-idea-creator 结尾），写 ideas 条目；
+- 结论对齐类技能收尾调「登记实验」（rh-result-to-claim 结尾），写 experiments 条目并建 supports / invalidates 边；
+- 证明核查类技能收尾调「登记结论」（rh-proof-checker 结尾）—— **claim 节点只在这里出生，其他技能一律不得创建 claim**。
+调用方在知识库不存在时一律 warn-and-skip（提示一句后继续自己的主产出），不得因为知识库缺失而让文献检索或证明核查失败。claim 的 PROOF 轴状态只取 verified / sound-modulo-imports / refuted / unproven / drafted / retracted 六值；实验对结论的支持关系只写成 supports 或 invalidates 边，绝不写进 status 字段——两条轴必须分开。
 
 ## 步骤
 1. 按目录约定分类到 papers、ideas、experiments、claims、graph 五处；
 2. 每条写 frontmatter：id、标题、来源、日期，缺来源先补再入库；
 3. 入库前按标题与来源查重，同源条目只追加版本不改原文；
 4. 在 graph 里建边：claim 连到支撑它的 experiment，idea 连到出处论文；
-5. 收尾跑结构 lint，报告孤立节点与缺来源条目。
+5. 收尾跑结构 lint，报告孤立节点与缺来源条目；每次写入都往 log 追加一行作为审计轨迹，log 只增不删。
 
 ## 产物
-条目文件、graph 边表、结构 lint 报告。
+条目文件、graph 边表、log 追加记录、结构 lint 报告。
 
 ## 验收断言
 - 每个条目都有 id、标题、来源、日期四项 frontmatter；
-- 每个 claim 至少连到 1 个 experiment；
 - graph 里没有孤立节点，每个节点至少一条边；
 - 新增条目必须带来源 URL 或本地路径；
+- claim 的 status 只取六值之一，且不含实验支持信息（支持关系只走边）；
+- 每次增删改都在 log 里留一行，log 行数单调不减；
 - lint 报告列出全部缺口，不隐藏。
 
 ## 失败处理

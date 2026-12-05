@@ -123,6 +123,32 @@ export const WORKFLOWS = [
     },
   },
   {
+    key: 'w8',
+    name: 'W8 专利撰写与递交',
+    description: '从技术方案到属地递交件：现有技术检索→发明披露→权利要求→新颖性核对→具体实施方式→附图说明→说明书→审查视角复核→属地格式化。不加实验、不改技术方案。',
+    // Order: the novelty check needs a claims draft, so it sits after drafting;
+    // the figure descriptions produce the numbering table the specification
+    // assembles; the examiner-style review comes before jurisdiction formatting so
+    // a rejection-level defect is found before the filing package is produced.
+    skillKeys: [
+      'rh-prior-art-search',
+      'rh-invention-structuring',
+      'rh-claims-drafting',
+      'rh-patent-novelty-check',
+      'rh-embodiment-description',
+      'rh-figure-description',
+      'rh-specification-writing',
+      'rh-patent-review',
+      'rh-jurisdiction-format',
+    ],
+    requires: ['llm', 'filesystem', 'web'],
+    contracts: {
+      review: '权利要求的新颖性由异族评审承担：每条区别特征都要指出现有技术中的对应公开内容与公开日；同族或同一检索者只写建议、不改变结论。审查视角复核（rh-patent-review）必须复用审查意见表的分档结论，风险为阻断级时不得进入属地格式化。每环节最多 2 轮，超过升级人工。',
+      acceptance: '检索清单不少于 10 件且每条带来源与公开日；发明披露书含必要技术特征清单与术语表；权利要求书含条数与引用关系表、并通过反模式检查；新颖性结论表每条权利要求都有 novel / anticipated / unclear 三值之一；具体实施方式含参数范围表与特征对应表；附图说明与标号对照表双向核对一致；说明书术语一致性检查表无未解决冲突；审查意见表的风险分档为阻断级的条目数为 0；属地递交件包的缺件清单为空。',
+      exit: '九个环节全部 accepted 才结束。出现「阻断级风险未关闭」「标号与附图不一致」「缺件清单非空」任一项即停止，不允许带着已知缺陷递交。检索数量不足下限、或目标属地不在 CN/US/EP 之内时，先停下向用户确认属地与检索范围。',
+    },
+  },
+  {
     key: 'wiki',
     name: 'Research Wiki 知识库维护',
     description: '不是独立流水线，而是横切服务：把论文、想法、实验、结论沉淀成可检索、可校验的结构化知识库，供其他工作流读写。',
