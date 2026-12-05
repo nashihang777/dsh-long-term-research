@@ -153,38 +153,51 @@ const BASE_WORKFLOWS = [
   {
     key: 'survey',
     name: 'W9 自动调研（调研报告）',
-    description: '从调研任务到一份可直接上报的调研报告：调研方案→情况与材料采集→报告成文→批判评审→引用核对。适合政策、行业、专项工作类的调查研究，不是学术论文。',
-    // 调研报告是「情况—分析—观点—建议」的体裁：先定方案（含四条原则的落地做法），
-    // 再采材料（台账要能回溯），再成文（十个有），最后过评审与引用核对。
+    description: '从调研任务到一份可直接上报的调研报告：调研方案→材料采集→报告成文→深度评审→修订收敛→数字对账。适合政策、行业、专项工作类的调查研究，不是学术论文。',
+    // 调研报告是「情况—分析—观点—建议」的体裁。关键结构决定：
+    //   评审（第 4 环）之后必须有修订环节（第 5 环）把 blocking 意见变成改稿，
+    //   否则评审只能产出意见、没人负责改，流程会在成文与评审之间反复而轮次失控；
+    //   数字对账（第 6 环）用台账生成的 DATA_SOURCES.md 而非论文 .bib，
+    //   因为调研报告通常没有 references.bib，它的核查对象是台账条目与正文数字。
     skillKeys: [
       'rh-survey-design',
       'rh-survey-collect',
       'rh-survey-write',
       'rh-research-review',
-      'rh-citation-audit',
+      'rh-doc-revise',
+      'rh-survey-cite',
     ],
     requires: ['llm', 'web', 'filesystem'],
-    // 调研报告允许一次「退回采集」：报告里数字找不到出处时退回第 2 环而不是从头再来。
-    stagePolicy: { maxRounds: 2, maxAttempts: 3, backEdges: [{ from: 3, to: 2, when: '报告中的数字或案例在材料台账里找不到出处' }] },
+    // 回退边：数字对不上台账退回补材料；修订判定材料够但分析不到位时退回到成文重写。
+    stagePolicy: {
+      maxRounds: 2,
+      maxAttempts: 3,
+      backEdges: [
+        { from: 6, to: 2, when: '正文数字在材料台账里找不到出处，需要补采集' },
+        { from: 5, to: 3, when: '材料够但分析不到位、观点立不住或建议不可执行，需要重写成文' },
+      ],
+    },
     contracts: {
-      review: '评审由异族模型执行，只按调研报告的标准判事：情况是否实在、分析是否见规律、观点是否立得住、建议是否可执行、比较是否到位。同族评审只写建议不改变阶段状态。评审意见分 blocking / important / minor 三档，blocking 必须指明是哪一段、哪一条建议、缺什么依据。',
-      // 逐环节判据：每个环节都由它自己的验收断言判 accepted，不再只有成文环节有标准。
+      review: '评审由异族模型执行，只按调研报告的标准判事：情况是否实在、分析是否见规律、观点是否立得住、建议是否可执行、比较是否到位。同族评审只写建议不改变阶段状态。评审意见分 blocking / important / minor 三档，blocking 必须指明是哪一段、哪一条建议、缺什么依据。评审本身只出意见与分档，改稿由第 5 环修订环节负责；blocking 未闭环时第 4 环不得 accepted。',
+      // 逐环节判据：每个环节都由它自己的验收断言判 accepted。
       acceptance: [
         '第 1 环「调研方案与提纲」判据：调研目标逐条编号且编号稳定；四条原则各自的落地做法可检查、四条齐全；每个分节都写了要回答的问题与证据清单，空节数为零；调研设想被标为待验证而非结论。四项全过才 accepted，判定记录落 verdicts/01-rh-survey-design.json。',
-        '第 2 环「情况与材料采集」判据：材料台账每条带来源名称与取回时间；提纲每个问题至少一条材料或已列入证据缺口；数据表每列标注口径与单位，口径不明的单列；案例每条含主体、地点、时间；台账里没有「据了解」「相关人士称」这类无法回溯的来源。五项全过才 accepted，记录落 verdicts/02-rh-survey-collect.json。',
+        '第 2 环「情况与材料采集」判据：材料台账每条带来源名称与取回时间、且每条有编号（编号是第 6 环对账的前提）；提纲每个问题至少一条材料或已列入证据缺口；数据表每列标注口径与单位，口径不明的单列；案例每条含主体、地点、时间；台账里没有「据了解」「相关人士称」这类无法回溯的来源。五项全过才 accepted，记录落 verdicts/02-rh-survey-collect.json。',
         '第 3 环「报告成文」判据：采用十个有标准，且每个数字能在台账找到出处、每条建议对应目标编号并含实施主体/依据/成本/失败风险、至少一处横向或纵向比较、至少一张承载核心信息的图表并标口径与时间、无无信息量过渡句。全过才 accepted，记录落 verdicts/03-rh-survey-write.json。',
-        '第 4 环「批判评审」判据：评审记录含 reviewer 与 verdict，意见分三档且每条 blocking 都指明位置与缺失依据；存在未回应的 blocking 项时不得 accepted。记录落 verdicts/04-rh-research-review.json。',
-        '第 5 环「引用核对」判据：报告中每条外部文献或数据源都有 pass / minor / fail 结论并附 DOI 或稳定 URL；任一 fail 未裁决时不得 accepted。记录落 verdicts/05-rh-citation-audit.json。',
+        '第 4 环「深度批判评审」判据：评审记录含 reviewer 与 verdict，意见分三档且每条 blocking 都指明位置与缺失依据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 5 环的判据。记录落 verdicts/04-rh-research-review.json。',
+        '第 5 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确的 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评记录含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。全过才 accepted，记录落 verdicts/05-rh-survey-revise.json。',
+        '第 6 环「数字对账」判据：台账每条都进入 DATA_SOURCES.md 且带编号，漏项数为零；正文每个数字在对账表中恰好一行；判定只取 ok / mismatch / missing 并写明依据条目编号；SURVEY_CITE_AUDIT.json 的三值计数与对账表相加一致，且记录的报告哈希可用于判断此后是否被改动。全过才 accepted，记录落 verdicts/06-rh-survey-cite.json。',
       ].join(''),
-      exit: '五个环节全部 accepted 才结束。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处、有建议缺实施主体或成本、调研目标编号与结论对不上、引用核对存在未裁决的 fail、或四类原则有一条未被落到提纲上。材料不足时用显式回退而不是靠形容词凑：调用 reopen 把第 3 环退回第 2 环并写明缺哪些材料（计入第 2 环 attempts），补齐后重新推进；带出处争议属于引用问题，不要用回退绕过，走第 5 环的 fail-closed。',
+      exit: '六个环节全部 accepted 才结束。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处（第 6 环判 missing）、建议缺实施主体或成本、调研目标编号与结论对不上、第 5 环仍有未闭环 blocking、或四类原则有一条未被落到提纲上。两类回退分别对应两类问题，不要混用：材料不够（数字无出处、案例缺主体）用 reopen 退回第 2 环补采集；材料够但分析不到位、观点立不住、建议不可执行，用 reopen 退回第 3 环重写成文（两者都计入 attempts）。第 5 环轮次由 reviewRounds 计数，到 maxRounds 仍不收敛必须 escalate 交人工，不得自行开新轮；带出处争议属于对账问题，不要用回退绕过，走第 6 环的 fail-closed。',
     },
   },
   {
     key: 'litreview',
     name: 'W10 自动文献综述',
-    description: '从综述主题到一篇可投的文献综述：范围与检索式→多源检索去重→归纳脉络→成文与引言规范→引用双盲核对→批判评审。产出是文献综述，不是原创论文。',
+    description: '从综述主题到一篇可投的文献综述：范围与检索式→多源检索去重→归纳脉络→成文与引言规范→引用双盲核对→批判评审→修订收敛。产出是文献综述，不是原创论文。',
     // 综述的成败在范围与归纳：先定可复现的检索式与可判定的纳排标准，再用去重后的
     // 证据表做归纳，最后成文——引言按五条规范写，引用必须全部可核实。
+    // 评审之后必须有修订环节，否则 blocking 意见没人负责变成改稿。
     skillKeys: [
       'rh-review-scope',
       'rh-research-lit',
@@ -192,12 +205,22 @@ const BASE_WORKFLOWS = [
       'rh-review-write',
       'rh-citation-crosscheck',
       'rh-research-review',
+      'rh-doc-revise',
     ],
     requires: ['llm', 'web', 'filesystem'],
-    // 综述允许两条回退：归纳发现文献不够退回检索；成文发现缺证据退回归纳。
-    stagePolicy: { maxRounds: 2, maxAttempts: 3, backEdges: [{ from: 3, to: 2, when: '归纳时发现某维度文献不足，需要补检索' }, { from: 4, to: 3, when: '成文时发现某判断缺归纳依据' }] },
+    // 综述允许两条回退：归纳发现文献不够退回检索；成文发现缺证据退回归纳；
+    // 修订判定需要重写正文时退回成文。
+    stagePolicy: {
+      maxRounds: 2,
+      maxAttempts: 3,
+      backEdges: [
+        { from: 3, to: 2, when: '归纳时发现某维度文献不足，需要补检索' },
+        { from: 4, to: 3, when: '成文时发现某判断缺归纳依据' },
+        { from: 7, to: 4, when: 'blocking 涉及章节结构或论证顺序，无法靠定点修订解决' },
+      ],
+    },
     contracts: {
-      review: '评审由异族模型执行，按综述标准判事：范围与检索式是否可复现、纳排标准是否可判定、归纳是否区分了共识与分歧、引言是否守规矩、引用是否可核实。意见分 blocking / important / minor，blocking 必须指明是哪一节、缺哪类证据。',
+      review: '评审由异族模型执行，按综述标准判事：范围与检索式是否可复现、纳排标准是否可判定、归纳是否区分了共识与分歧、引言是否守规矩、引用是否可核实。意见分 blocking / important / minor，blocking 必须指明是哪一节、缺哪类证据。第 6 环评审本身只出意见与分档，改稿由第 7 环修订环节负责；blocking 未闭环时第 7 环不得 accepted。',
       // 逐环节判据：每个环节都由自己的验收断言判 accepted。
       acceptance: [
         '第 1 环「综述范围与检索式」判据：检索式可在指定数据库原样复现且含时间窗与同义词；纳排标准每条能对着题名摘要判真假；分类维度 3 到 4 个并给出名称；预期贡献写成一句且能指出与已有综述的差别。记录落 verdicts/01-rh-review-scope.json。',
@@ -205,9 +228,10 @@ const BASE_WORKFLOWS = [
         '第 3 环「归纳与脉络」判据：每条文献至少落在一个分类维度；共识条目至少挂三篇独立文献（不足者已降级表述）；每个分歧给出双方代表文献与可能来源差异；每个空白区分「没人做」与「没做成」；每个维度有一句可被反驳的判断句。记录落 verdicts/03-rh-review-synthesize.json。',
         '第 4 环「综述成文」判据：引言遵守五条规范（不得出现首创/首次/填补空白/领先水平等自我评语，不得出现才疏学浅/恳请指正等客套话，不与摘要雷同）；每个结论句都挂引文编号；小节标题沿用第 1 环的分类维度名。记录落 verdicts/04-rh-review-write.json。',
         '第 5 环「引文双盲核对」判据：给出三值裁决且无未裁决 MISMATCH；每条引用信息完整或已标待补。任一未裁决项即不得 accepted。记录落 verdicts/05-rh-citation-crosscheck.json。',
-        '第 6 环「批判评审」判据：评审记录含 reviewer 与 verdict、意见分三档、每条 blocking 指明位置与缺失证据；存在未回应的 blocking 项时不得 accepted。记录落 verdicts/06-rh-research-review.json。',
+        '第 6 环「批判评审」判据：评审记录含 reviewer 与 verdict、意见分三档、每条 blocking 指明位置与缺失证据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 7 环的判据。记录落 verdicts/06-rh-research-review.json。',
+        '第 7 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。记录落 verdicts/07-rh-doc-revise.json。',
       ].join(''),
-      exit: '六个环节全部 accepted 才结束。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、或存在编造文献与数据的迹象。文献不够时用显式回退：调用 reopen 把第 3 环退回第 2 环补检索（计入 attempts），缺归纳依据时把第 4 环退回第 3 环；引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
+      exit: '七个环节全部 accepted 才结束。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、第 7 环仍有未闭环 blocking、或存在编造文献与数据的迹象。三类回退分别对应三类问题：文献不够用 reopen 退回第 2 环补检索；缺归纳依据退回第 3 环；blocking 涉及章节结构或论证顺序时退回第 4 环重写（都计入 attempts）。修订轮次由 reviewRounds 计数，到 maxRounds 仍不收敛必须 escalate，不得自行开新轮。引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
     },
   },
   {

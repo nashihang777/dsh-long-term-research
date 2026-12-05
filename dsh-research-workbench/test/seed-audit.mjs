@@ -58,9 +58,12 @@ let total = 0
 
 for (const group of GROUPS) {
   const file = join(seedDir, `skills-${group}.js`)
-  // A group may be split across a base file and an `-extra` file; both are audited
-  // the same way, so adding skills does not mean editing one fat module.
-  const extraFile = join(seedDir, `skills-${group}-extra.js`)
+  // A group may be split across the base file plus any number of suffixed files
+  // (`-extra`, `-extra2`, …). All are audited the same way, so adding skills does
+  // not mean editing one fat module.
+  const extraFiles = (await import('node:fs')).readdirSync(seedDir)
+    .filter(name => new RegExp(`^skills-${group}-extra\\d*\\.js$`).test(name))
+    .sort()
   let mod
   try {
     mod = await import(`file://${file.replace(/\\/g, '/')}`)
@@ -69,12 +72,13 @@ for (const group of GROUPS) {
     continue
   }
   const list = [...(mod.SKILLS ?? [])]
-  if (existsSync(extraFile)) {
+  for (const extraName of extraFiles) {
+    const extraFile = join(seedDir, extraName)
     try {
       const extra = await import(`file://${extraFile.replace(/\\/g, '/')}`)
       list.push(...(extra.SKILLS ?? []))
     } catch (error) {
-      problems.push(`${group}-extra: cannot import (${error.message})`)
+      problems.push(`${extraName}: cannot import (${error.message})`)
     }
   }
   if (!Array.isArray(mod.SKILLS)) { problems.push(`${group}: SKILLS is not an array`); continue }

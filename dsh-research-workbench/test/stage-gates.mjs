@@ -53,6 +53,21 @@ for (const key of ['survey', 'litreview']) {
   check(`${key} 的回退边预算与契约一致`,
     Array.isArray(workflow.stagePolicy.backEdges) && workflow.stagePolicy.backEdges.length >= 1,
     JSON.stringify(workflow.stagePolicy.backEdges))
+  // A review that produces blocking findings needs someone responsible for turning
+  // them into edits; without a revise stage the flow either deadlocks or loops.
+  const reviewAt = workflow.skillKeys.indexOf('rh-research-review')
+  const reviseAt = workflow.skillKeys.indexOf('rh-doc-revise')
+  check(`${key} 在评审之后有修订环节`, reviseAt > reviewAt && reviseAt !== -1,
+    `评审@${reviewAt} 修订@${reviseAt}`)
+  // The audit target must be the survey's own material ledger, not a paper .bib.
+  if (key === 'survey') {
+    check('W9 的数字对账用的是台账对账技能而不是论文引文技能',
+      workflow.skillKeys.includes('rh-survey-cite')
+      && !workflow.skillKeys.includes('rh-citation-audit'),
+      workflow.skillKeys.join(','))
+    check('W9 的采集环节要求台账有编号（对账的前提）',
+      /编号/.test(workflow.contracts.acceptance))
+  }
 }
 
 // --- 2. the service enforces rounds, reopen and escalation ---------------
