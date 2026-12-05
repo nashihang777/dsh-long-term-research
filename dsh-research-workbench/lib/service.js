@@ -15,6 +15,7 @@ import {
   appendGateLog,
   appendProjectEvent,
   loadProjectRun,
+  projectStateSummary,
   writeProjectState,
 } from './project-state.js'
 import {
@@ -376,6 +377,83 @@ export class ResearchService {
     try {
       this.registrationChanged?.()
     } catch { /* a listener must not break a mutation */ }
+  }
+
+  // ------------------------------------------------------------ status panel
+
+  /**
+   * Everything the status panel shows, computed from live state.
+   *
+   * The point of the panel per the design doc is that nothing on it is invented:
+   * the reconciliation table is derived from the same records the registry
+   * publishes, and the per-task block is read back from the project folder.
+   */
+  statusPanel() {
+    const t = makeT(this.uiLanguage())
+    const toggles = this.toggles()
+    const enabledGroups = new Set(this.enabledGroups())
+    const probes = this.capabilities()
+
+    // --- 81-row reconciliation ------------------------------------------
+    const rows = this.db.skills.map(skill => {
+      const availability = skillAvailability(skill.key, skill.requires, toggles)
+      return {
+        key: skill.key,
+        name: skill.name,
+        category: skill.category,
+        categoryLabel: t(`h.category.${skill.category}`),
+        rLevel: String(skill.rLevel ?? ''),
+        recommended: skill.recommended === true,
+        builtin: skill.builtin === true,
+        groupEnabled: enabledGroups.has(skill.category),
+        available: availability.available === true,
+        blockedBy: availability.reasons.map(reason => reason.toggle),
+      }
+    })
+    const byLevel = { R1: 0, R2: 0, R3: 0, R4: 0, unrated: 0 }
+    for (const row of rows) byLevel[row.rLevel in byLevel ? row.rLevel : 'unrated'] += 1
+    const byGroup = {}
+    for (const row of rows) byGroup[row.category] = (byGroup[row.category] ?? 0) + 1
+
+    const published = this.skillsForRegistration()
+    const publishedSkills = published.filter(row => row.metadata.kind === 'skill')
+    const publishedEntries = published.filter(row => row.metadata.kind === 'workflow-entry')
+
+    // --- per-task project state -----------------------------------------
+    const tasks = (this.db.tasks ?? []).map(task => ({
+      id: task.id,
+      name: task.name,
+      status: task.status,
+      folder: task.folder,
+      project: projectStateSummary(task.folder),
+    }))
+
+    return {
+      ok: true,
+      at: nowIso(),
+      counts: {
+        skills: rows.length,
+        publishedSkills: publishedSkills.length,
+        publishedEntries: publishedEntries.length,
+        workflows: (this.db.workflows ?? []).length,
+        tasks: (this.db.tasks ?? []).length,
+      },
+      byLevel,
+      byGroup,
+      groups: this.groupView(),
+      toggles: TOGGLES.map(toggle => ({
+        key: toggle.key,
+        enabled: toggles[toggle.key] === true,
+        state: toggle.kind === 'absent'
+          ? 'absent'
+          : (toggle.capability !== null && probes[toggle.capability]?.ok !== true
+            ? 'missing'
+            : (toggle.credential !== undefined ? 'opt-in' : 'ready')),
+      })),
+      rows,
+      entries: publishedEntries.map(row => ({ name: row.name, workflowKey: row.metadata.workflowKey })),
+      tasks,
+    }
   }
 
   // ------------------------------------------------------------ project files

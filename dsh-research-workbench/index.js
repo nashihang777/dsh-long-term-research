@@ -477,6 +477,10 @@ export function apply(ctx, config = {}) {
               sendJson(response, 200, service.snapshot())
               return
             }
+            if (route === 'status') {
+              sendJson(response, 200, service.statusPanel())
+              return
+            }
             if (route === 'locale') {
               const lang = normalizeLang(url.searchParams.get('lang') ?? service.uiLanguage())
               sendJson(response, 200, { ok: true, lang, dictionary: dictionary(lang) })

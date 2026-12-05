@@ -16,7 +16,7 @@
  * durable, human-readable record. `loadProjectRun` lets a task be adopted from a
  * folder when the database does not have it.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const RESEARCH_DIR = '.research'
@@ -201,4 +201,61 @@ export function loadProjectRun(folder) {
 /** Whether a folder already holds a run (used to warn before overwriting). */
 export function projectHasRun(folder) {
   return loadProjectRun(folder) !== null
+}
+
+/** The last `limit` lines of one append-only file, or an empty array. */
+export function readJsonLines(folder, name, limit = 20) {
+  if (typeof folder !== 'string' || folder.trim() === '') return []
+  const file = join(folder, RESEARCH_DIR, name)
+  if (!existsSync(file)) return []
+  try {
+    const lines = readFileSync(file, 'utf8').split('\n').filter(line => line.trim() !== '')
+    const tail = lines.slice(-limit)
+    return tail.map(line => {
+      try {
+        return JSON.parse(line)
+      } catch {
+        return { raw: line }
+      }
+    })
+  } catch {
+    return []
+  }
+}
+
+/** A compact view of what a project's `.research/` directory currently holds. */
+export function projectStateSummary(folder) {
+  const dir = typeof folder === 'string' ? join(folder, RESEARCH_DIR) : null
+  if (dir === null || !existsSync(dir)) return { present: false, dir, files: [], gateLog: [], events: 0 }
+  const files = []
+  for (const name of ['run.json', 'capabilities.json', 'gate.log.jsonl', join('traces', 'events.jsonl')]) {
+    const path = join(dir, name)
+    if (!existsSync(path)) continue
+    try {
+      files.push({ name, bytes: statSync(path).size, at: statSync(path).mtime.toISOString() })
+    } catch {
+      // A file that vanished between the checks is simply not reported.
+    }
+  }
+  let verdictFiles = 0
+  try {
+    verdictFiles = readdirSync(join(dir, 'verdicts')).filter(name => name.endsWith('.json')).length
+  } catch {
+    verdictFiles = 0
+  }
+  const events = (() => {
+    try {
+      return readFileSync(join(dir, 'traces', 'events.jsonl'), 'utf8').split('\n').filter(line => line.trim() !== '').length
+    } catch {
+      return 0
+    }
+  })()
+  return {
+    present: true,
+    dir,
+    files,
+    verdicts: verdictFiles,
+    events,
+    gateLog: readJsonLines(folder, 'gate.log.jsonl', 10),
+  }
 }

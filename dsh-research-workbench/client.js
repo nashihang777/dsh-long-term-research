@@ -2137,6 +2137,188 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rw-hint', style: { lineHeight: '20px', marginTop: 6 } }, T('settings.localeScopeHint'))))
     }
 
+    // ------------------------------------------------------------------- status
+
+    // ------------------------------------------------------------------- status
+
+    /** One row of the reconciliation table. */
+    function SkillRow({ row }) {
+      return h('tr', null,
+        h('td', null,
+          h('div', { className: 'rw-row', style: { gap: 6 } },
+            h('span', { className: 'rw-name', style: { fontWeight: 500 } }, row.name),
+            row.builtin === true ? null : h(Tag, null, T('common.custom'))),
+          h('div', { className: 'rw-mono rw-hint' }, row.key)),
+        h('td', null, h(Tag, null, row.categoryLabel)),
+        h('td', { className: 'rw-mono rw-hint' }, row.rLevel === '' ? '—' : row.rLevel),
+        h('td', { className: 'rw-hint' }, row.recommended === true ? '★' : ''),
+        h('td', null, h(Tag, { tone: row.groupEnabled === true ? 'ok' : 'warn' },
+          row.groupEnabled === true ? T('status.on') : T('status.off'))),
+        h('td', null, h(Tag, {
+          tone: row.available === true ? 'ok' : 'warn',
+          title: row.blockedBy.length === 0 ? undefined : row.blockedBy.join(', '),
+        }, row.available === true ? T('status.availableYes') : T('status.availableNo'))))
+    }
+
+    /** One project block: which files exist and the last few gate decisions. */
+    function ProjectCard({ task, onOpenTask }) {
+      const project = task.project
+      const files = project.files.map(file => file.name).join('、')
+      const head = h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap' } },
+        h('span', { className: 'rw-name' }, task.name),
+        h(Tag, { tone: STATUS_TONE[task.status] }, taskStatus(task.status)),
+        h('div', { className: 'rw-spacer' }),
+        h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onOpenTask(task.id) }, T('table.enter')))
+      if (project.present !== true) {
+        return h('div', { className: 'rw-card', style: { padding: '8px 10px' } },
+          head,
+          h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginTop: 6 } },
+            T('status.projectMissing', { folder: task.folder })))
+      }
+      const gate = project.gateLog.slice(-5).reverse().map((entry, index) => h('div', {
+        key: index,
+        className: 'rw-mono rw-hint',
+      }, gateLine(entry)))
+      return h('div', { className: 'rw-card', style: { padding: '8px 10px' } },
+        head,
+        h('div', { className: 'rw-col', style: { gap: 4, marginTop: 6 } },
+          h('div', { className: 'rw-hint' }, T('status.projectFiles', {
+            files,
+            verdicts: project.verdicts,
+            events: project.events,
+          })),
+          h('div', { className: 'rw-mono rw-hint', style: { wordBreak: 'break-all' } }, project.dir),
+          project.gateLog.length === 0 ? null : h('div', { className: 'rw-col', style: { gap: 2, marginTop: 2 } },
+            h('div', { className: 'rw-hint' }, T('status.gateTail')),
+            gate)))
+    }
+
+    /** The P5 status panel: reconciliation table plus per-project evidence. */
+    function StatusView({ data, onRefresh, onOpenTask }) {
+      const [panel, setPanel] = useState(null)
+      const [error, setError] = useState(null)
+      const [level, setLevel] = useState('all')
+
+      const load = useCallback(async () => {
+        try {
+          const result = await apiGet('/status')
+          setPanel(result)
+          setError(null)
+        } catch (err) {
+          setError(String(err.message ?? err))
+        }
+      }, [])
+
+      useEffect(() => { load() }, [load])
+
+      if (error !== null) {
+        return h('div', { className: 'rw-col' },
+          h('div', { className: 'rw-banner', 'data-tone': 'error' }, error),
+          h(Btn, { onClick: load }, T('common.refresh')))
+      }
+      if (panel === null) return h(Spinner)
+
+      const rows = level === 'all' ? panel.rows : panel.rows.filter(row => row.rLevel === level)
+      const levels = ['all', 'R1', 'R2', 'R3', 'R4'].map(tag => h(Btn, {
+        key: tag,
+        size: 'sm',
+        kind: level === tag ? 'primary' : 'default',
+        onClick: () => setLevel(tag),
+      }, tag === 'all' ? T('status.all') : tag))
+
+      const reconcile = h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('status.reconcileTitle')),
+        h('div', { className: 'rw-kv' },
+          h('span', { className: 'rw-label' }, T('status.totalSkills')),
+          h('span', null, T('status.totalSkillsValue', {
+            total: panel.counts.skills,
+            published: panel.counts.publishedSkills,
+            blocked: panel.counts.skills - panel.counts.publishedSkills,
+          })),
+          h('span', { className: 'rw-label' }, T('status.byLevel')),
+          h('span', { className: 'rw-mono' }, 'R1 ' + panel.byLevel.R1 + ' · R2 ' + panel.byLevel.R2 + ' · R3 ' + panel.byLevel.R3 + ' · R4 ' + panel.byLevel.R4),
+          h('span', { className: 'rw-label' }, T('status.workflows')),
+          h('span', null, T('status.workflowsValue', { total: panel.counts.workflows, entries: panel.counts.publishedEntries })),
+          h('span', { className: 'rw-label' }, T('status.groups')),
+          h('span', null, panel.groups.filter(group => group.enabled).map(group => group.label).join('、') || T('common.none')),
+          h('span', { className: 'rw-label' }, T('status.toggles')),
+          h('span', null, T('status.togglesValue', {
+            on: panel.toggles.filter(toggle => toggle.enabled).length,
+            total: panel.toggles.length,
+            absent: panel.toggles.filter(toggle => toggle.state === 'absent').length,
+          }))))
+
+      const table = h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-row', style: { marginBottom: 8, flexWrap: 'wrap' } },
+          h('div', { className: 'rw-section', style: { margin: 0 } }, T('status.tableTitle')),
+          h('div', { className: 'rw-spacer' }),
+          levels),
+        h('table', { className: 'rw-table' },
+          h('thead', null, h('tr', null,
+            h('th', { style: { width: '30%' } }, T('table.skill')),
+            h('th', { style: { width: 120 } }, T('table.category')),
+            h('th', { style: { width: 64 } }, T('status.level')),
+            h('th', { style: { width: 70 } }, T('status.recommended')),
+            h('th', { style: { width: 92 } }, T('status.group')),
+            h('th', { style: { width: 92 } }, T('status.available')))),
+          h('tbody', null, rows.map(row => h(SkillRow, { key: row.key, row })))))
+
+      const entries = h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('status.entriesTitle')),
+        panel.entries.length === 0
+          ? h('div', { className: 'rw-hint' }, T('status.entriesNone'))
+          : h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+            panel.entries.map(entry => h(Tag, { key: entry.name, tone: 'brand' }, entry.name))))
+
+      const projects = h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('status.projectsTitle')),
+        panel.tasks.length === 0
+          ? h('div', { className: 'rw-hint' }, T('status.projectsNone'))
+          : h('div', { className: 'rw-col', style: { gap: 8 } },
+            panel.tasks.map(task => h(ProjectCard, { key: task.id, task, onOpenTask }))))
+
+      const toolbar = h('div', { className: 'rw-toolbar' },
+        h('span', { className: 'rw-hint' }, T('status.snapshotAt', { at: fmtTime(panel.at) })),
+        h('div', { className: 'rw-spacer' }),
+        h(Btn, { kind: 'ghost', onClick: () => { load(); onRefresh() } }, T('common.refresh')))
+
+      return h('div', { className: 'rw-col', style: { gap: 12 } }, toolbar, reconcile, table, entries, projects)
+    }
+
+
+    function gateLine(entry) {
+      const mark = entry.ok === true ? ' ✓' : (entry.ok === false ? ' ✗' : '')
+      const stage = entry.stageIndex === undefined ? '' : ` · #${entry.stageIndex}`
+      return `${fmtTime(entry.at)} · ${entry.action}${mark}${stage}`
+    }
+
+    function ProjectCard({ task, onOpenTask }) {
+      const project = task.project
+      return h('div', { className: 'rw-card', style: { padding: '8px 10px' } },
+        h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap' } },
+          h('span', { className: 'rw-name' }, task.name),
+          h(Tag, { tone: STATUS_TONE[task.status] }, taskStatus(task.status)),
+          h('div', { className: 'rw-spacer' }),
+          h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onOpenTask(task.id) }, T('table.enter'))),
+        project.present !== true
+          ? h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginTop: 6 } },
+            T('status.projectMissing', { folder: task.folder }))
+          : h('div', { className: 'rw-col', style: { gap: 4, marginTop: 6 } },
+            h('div', { className: 'rw-hint' }, T('status.projectFiles', {
+              files: project.files.map(file => file.name).join('、'),
+              verdicts: project.verdicts,
+              events: project.events,
+            })),
+            h('div', { className: 'rw-mono rw-hint', style: { wordBreak: 'break-all' } }, project.dir),
+            project.gateLog.length === 0 ? null : h('div', { className: 'rw-col', style: { gap: 2, marginTop: 2 } },
+              h('div', { className: 'rw-hint' }, T('status.gateTail')),
+              project.gateLog.slice(-5).reverse().map((entry, index) => h('div', {
+                key: index,
+                className: 'rw-mono rw-hint',
+              }, gateLine(entry))))
+          ))
+    }
+
     // ------------------------------------------------------------------------ app
 
     function App(props) {
@@ -2238,6 +2420,7 @@ window.__ModuleLoader__.load({
         ['tasks', T('nav.tasks')],
         ['skills', T('nav.skills')],
         ['workflows', T('nav.workflows')],
+        ['status', T('nav.status')],
         ['settings', T('nav.settings')],
       ]
 
@@ -2277,7 +2460,9 @@ window.__ModuleLoader__.load({
                 ? h(SkillsView, { data, toast, onRefresh: refresh, key: `skills-${lang}` })
                 : (section === 'workflows'
                   ? h(WorkflowsView, { data, toast, onRefresh: refresh, key: `workflows-${lang}` })
-                  : h(SettingsView, { data, toast, onSaved: applyLanguage, dirtyRef: settingsDirty, key: `settings-${lang}` }))))),
+                  : (section === 'status'
+                    ? h(StatusView, { data, onRefresh: refresh, onOpenTask: setTaskId, key: `status-${lang}` })
+                    : h(SettingsView, { data, toast, onSaved: applyLanguage, dirtyRef: settingsDirty, key: `settings-${lang}` })))))),
         h(Toast, { toast: toastState }))
     }
 

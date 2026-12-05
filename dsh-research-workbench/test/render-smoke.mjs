@@ -171,6 +171,7 @@ const views = [
   ['tasks', data],
   ['skills', data],
   ['workflows', data],
+  ['status', data],
   ['settings', data],
 ]
 
