@@ -37,7 +37,10 @@ try {
   const coreOnly = service.skillsForRegistration()
   const skillRows = coreOnly.filter(row => row.metadata.kind === 'skill')
   const entryRows = coreOnly.filter(row => row.metadata.kind === 'workflow-entry')
-  check('默认只发布 core 分组（13 条）', skillRows.length === 13, String(skillRows.length))
+  const auxiliaryCount = service.db.skills.filter(skill => skill.auxiliary === true).length
+  check('默认只发布 core 分组的 13 条主账技能（+1 条辅助）',
+    skillRows.length === 13 + auxiliaryCount,
+    `${skillRows.length} (auxiliary ${auxiliaryCount})`)
   check('只发布分组齐全的工作流入口（仅 W M）',
     entryRows.length === 1 && entryRows[0].name === 'rh-wm',
     entryRows.map(row => row.name).join(','))
@@ -65,13 +68,15 @@ try {
   const toggles = service.toggles()
 
   // Skills are filtered twice: by group and by capability toggle. Compute the
-  // expectation from the live probe instead of hard-coding 81.
-  const blocked = service.db.skills.filter(skill => {
+  // expectation from the live probe instead of hard-coding 81; auxiliary skills
+  // are always publishable and sit outside the ledger.
+  const countedForPublish = service.db.skills.filter(skill => skill.auxiliary !== true)
+  const blocked = countedForPublish.filter(skill => {
     const availability = skillAvailability(skill.key, skill.requires, toggles)
     return availability.available !== true
   })
-  const expectedSkills = 81 - blocked.length
-  check('全部开启分组后，发布数 = 81 − 被开关挡住的技能',
+  const expectedSkills = countedForPublish.length - blocked.length + auxiliaryCount
+  check('全部开启分组后，发布数 = 主账 − 被开关挡住 + 辅助',
     all.filter(row => row.metadata.kind === 'skill').length === expectedSkills,
     `${all.filter(row => row.metadata.kind === 'skill').length} vs ${expectedSkills} (blocked: ${blocked.map(skill => skill.key).join(',')})`)
   check('被挡住的技能都能说清是哪条开关',
@@ -122,7 +127,7 @@ try {
   // --- a group turned off again removes its skills ------------------------
   service.updateSettings({ enabledGroups: ['core'] })
   const back = service.skillsForRegistration()
-  check('关掉分组后对应技能不再发布', back.filter(row => row.metadata.kind === 'skill').length === 13,
+  check('关掉分组后对应技能不再发布', back.filter(row => row.metadata.kind === 'skill').length === 13 + auxiliaryCount,
     String(back.filter(row => row.metadata.kind === 'skill').length))
 } finally {
   service.save?.()

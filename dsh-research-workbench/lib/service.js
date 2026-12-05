@@ -229,7 +229,8 @@ export class ResearchService {
   groupView() {
     const t = makeT(this.uiLanguage())
     const counts = new Map()
-    for (const skill of this.db.skills) counts.set(skill.category, (counts.get(skill.category) ?? 0) + 1)
+    const counted = this.db.skills.filter(skill => skill.auxiliary !== true)
+    for (const skill of counted) counts.set(skill.category, (counts.get(skill.category) ?? 0) + 1)
     const enabled = new Set(this.enabledGroups())
     return CATEGORY_KEYS.map(key => ({
       key,
@@ -302,6 +303,7 @@ export class ResearchService {
           rLevel: String(skill.rLevel ?? ''),
           recommended: skill.recommended === true,
           builtin: skill.builtin === true,
+          auxiliary: skill.auxiliary === true,
         },
       })
     }
@@ -396,7 +398,11 @@ export class ResearchService {
     const probes = this.capabilities()
 
     // --- 81-row reconciliation ------------------------------------------
-    const rows = this.db.skills.map(skill => {
+    // The reconciliation covers the 81 counted skills; auxiliary rows are listed
+    // separately so `81 = 27+36+9+9` stays checkable.
+    const countedSkills = this.db.skills.filter(skill => skill.auxiliary !== true)
+    const auxiliarySkills = this.db.skills.filter(skill => skill.auxiliary === true)
+    const rows = countedSkills.map(skill => {
       const availability = skillAvailability(skill.key, skill.requires, toggles)
       return {
         key: skill.key,
@@ -434,6 +440,7 @@ export class ResearchService {
       at: nowIso(),
       counts: {
         skills: rows.length,
+        auxiliary: auxiliarySkills.length,
         publishedSkills: publishedSkills.length,
         publishedEntries: publishedEntries.length,
         workflows: (this.db.workflows ?? []).length,
@@ -442,6 +449,12 @@ export class ResearchService {
       byLevel,
       byGroup,
       groups: this.groupView(),
+      auxiliaryRows: auxiliarySkills.map(skill => ({
+        key: skill.key,
+        name: skill.name,
+        categoryLabel: t(`h.category.${skill.category}`),
+        published: publishedSkills.some(row => row.name === skill.key),
+      })),
       toggles: TOGGLES.map(toggle => ({
         key: toggle.key,
         enabled: toggles[toggle.key] === true,
@@ -749,6 +762,7 @@ export class ResearchService {
       ),
       recommended: skill.recommended === true,
       rLevel: String(skill.rLevel ?? ''),
+      auxiliary: skill.auxiliary === true,
       builtin: skill.builtin === true,
       content: withContent ? String(skill.content ?? '') : undefined,
       version: current?.version ?? 1,
@@ -866,7 +880,10 @@ export class ResearchService {
       stats: {
         tasks: tasks.length,
         forks: tasks.filter(task => task.parentId !== null).length,
-        skills: skills.length,
+        // `skills` counts the 81-skill ledger only; auxiliary rules are reported
+        // separately so the documented total stays exact.
+        skills: skills.filter(skill => skill.auxiliary !== true).length,
+        auxiliary: skills.filter(skill => skill.auxiliary === true).length,
         customSkills: skills.filter(skill => !skill.builtin).length,
         workflows: workflows.length,
         customWorkflows: workflows.filter(workflow => !workflow.builtin).length,

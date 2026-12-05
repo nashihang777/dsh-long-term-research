@@ -242,12 +242,15 @@ try {
 
   // --- 9. Group gate: workflows that need off groups are blocked ---------
   const groupState = await get('/state')
-  check('库里有 81 条技能', groupState.skills.length === 81, String(groupState.skills.length))
+  check('库里有 81 条主账技能（另 1 条辅助）',
+    groupState.stats.skills === 81 && groupState.stats.auxiliary === 1,
+    `skills= auxiliary=`)
   check('库里有 10 个工作流', groupState.workflows.filter(workflow => workflow.builtin).length === 10,
     String(groupState.workflows.filter(workflow => workflow.builtin).length))
   check('默认只启用 core 分组', groupState.settings.enabledGroups.join(',') === 'core', groupState.settings.enabledGroups.join(','))
-  check('默认可用的技能只有 13 条', groupState.skills.filter(skill => skill.enabled).length === 13,
-    String(groupState.skills.filter(skill => skill.enabled).length))
+  check('默认可用的主账技能只有 13 条（辅助技能不计）',
+    groupState.skills.filter(skill => skill.enabled && skill.auxiliary !== true).length === 13,
+    String(groupState.skills.filter(skill => skill.enabled && skill.auxiliary !== true).length))
   check('分组计数与 SPEC 一致',
     groupState.groups.map(group => `${group.key}:${group.count}`).join(',') === 'core:13,search:15,audit:10,experiment:9,writing:14,patents:10,talks:3,meta:6,optional:1',
     groupState.groups.map(group => `${group.key}:${group.count}`).join(','))

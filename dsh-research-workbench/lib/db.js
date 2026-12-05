@@ -104,6 +104,8 @@ function seedSkill(seed) {
     requires: asArray(seed.requires),
     recommended: seed.recommended === true,
     rLevel: String(seed.rLevel ?? ''),
+    // Auxiliary skills are published but excluded from the 81-skill ledger.
+    auxiliary: seed.auxiliary === true,
     builtin: true,
     content: seed.content,
     createdAt: at,
@@ -145,7 +147,8 @@ function seedWorkflow(seed) {
 
 /** Keep built-in rows in sync with the package, never touching user rows. */
 function applySeeds(db, seed) {
-  const skills = asArray(seed?.BUILTIN_SKILLS)
+  // Auxiliary skills are seeded the same way but stay out of the 81-skill ledger.
+  const skills = [...asArray(seed?.BUILTIN_SKILLS), ...asArray(seed?.AUXILIARY_SKILLS)]
   const workflows = asArray(seed?.BUILTIN_WORKFLOWS)
   const byKey = new Map(db.skills.map(skill => [skill.key, skill]))
   for (const entry of skills) {
@@ -162,6 +165,7 @@ function applySeeds(db, seed) {
     existing.requires = asArray(entry.requires)
     existing.recommended = entry.recommended === true
     existing.rLevel = String(entry.rLevel ?? '')
+    existing.auxiliary = entry.auxiliary === true
     existing.content = entry.content
     const current = existing.versions[existing.versions.length - 1]
     if (current === undefined || current.content !== entry.content) {

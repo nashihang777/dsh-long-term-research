@@ -14,6 +14,7 @@ import { SKILLS as PATENTS } from './skills-patents.js'
 import { SKILLS as TALKS } from './skills-talks.js'
 import { SKILLS as META } from './skills-meta.js'
 import { SKILLS as OPTIONAL } from './skills-optional.js'
+import { SKILLS as CONTRACTS } from './skills-contracts.js'
 import { WORKFLOWS } from './workflows.js'
 
 /** Group keys in display order, with the expected member count. */
@@ -74,6 +75,14 @@ function assemble() {
 }
 
 export const BUILTIN_SKILLS = assemble()
+
+/**
+ * Auxiliary skills live outside the 81 (design doc §5.10).
+ *
+ * `rh-contracts` only carries the three cross-cutting rules, so it is published
+ * like any other skill but never counted in the reconciliation table.
+ */
+export const AUXILIARY_SKILLS = CONTRACTS
 
 export const BUILTIN_WORKFLOWS = WORKFLOWS
 

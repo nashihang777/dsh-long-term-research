@@ -3,7 +3,8 @@
 十个脚本，只有最后两个需要 DSH 正在运行：
 
 ```powershell
-# 1. 种子审计：81 条技能必须与 lib/seed/SPEC.md 逐条对齐（key/分组/依赖/★/R 级），
+# 1. 种子审计：81 条主账技能必须与 lib/seed/SPEC.md 逐条对齐（key/分组/依赖/★/R 级；
+#    辅助技能 rh-contracts 不在主账内），
 #    正文字节数、六节结构、3–6 条可判定断言，缺一即失败
 node test/seed-audit.mjs
 

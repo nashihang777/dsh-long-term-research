@@ -135,3 +135,11 @@
 | key | requires | rLevel | 一句话职责 |
 |---|---|:--:|---|
 | lean-formalize | lean filesystem | R4 | 数学命题形式化为 Lean 并核验（默认关） |
+
+## 辅助技能（不计入 81）
+
+| key | requires | rLevel | 一句话职责 |
+|---|---|:--:|---|
+| contracts | none | R2 | 三条通用规则：验收断言怎么写、双轴参数怎么定、交付语言怎么取 |
+
+`rh-contracts` 会被发布给模型，但不进入 81 行对账，也不算任何分组：它不承担一次完整任务，只是被其他技能引用的规则集。seed-audit 只审计上面 81 条，辅助技能由 `test/status-panel.mjs` 单独核对。

@@ -2305,10 +2305,11 @@ window.__ModuleLoader__.load({
         h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('status.reconcileTitle')),
         h('div', { className: 'rw-kv' },
           h('span', { className: 'rw-label' }, T('status.totalSkills')),
-          h('span', null, T('status.totalSkillsValue', {
+          h('span', null, T('status.totalSkillsValue2', {
             total: panel.counts.skills,
             published: panel.counts.publishedSkills,
-            blocked: panel.counts.skills - panel.counts.publishedSkills,
+            blocked: panel.counts.skills - panel.counts.publishedSkills + panel.counts.auxiliary,
+            auxiliary: panel.counts.auxiliary,
           })),
           h('span', { className: 'rw-label' }, T('status.byLevel')),
           h('span', { className: 'rw-mono' }, 'R1 ' + panel.byLevel.R1 + ' · R2 ' + panel.byLevel.R2 + ' · R3 ' + panel.byLevel.R3 + ' · R4 ' + panel.byLevel.R4),
@@ -2345,6 +2346,20 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
             panel.entries.map(entry => h(Tag, { key: entry.name, tone: 'brand' }, entry.name))))
 
+      const auxiliary = panel.auxiliaryRows.length === 0 ? null : h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('status.auxiliaryTitle')),
+        h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('status.auxiliaryHint')),
+        h('div', { className: 'rw-col', style: { gap: 4 } },
+          panel.auxiliaryRows.map(row => h('div', { key: row.key, className: 'rw-check' },
+            h(Dot, { status: row.published ? 'pass' : 'warn' }),
+            h('div', null,
+              h('div', { className: 'rw-row', style: { gap: 6 } },
+                h('span', { className: 'rw-name', style: { fontWeight: 500 } }, row.name),
+                h(Tag, null, row.categoryLabel),
+                h(Tag, { tone: row.published ? 'ok' : 'warn' },
+                  row.published ? T('status.availableYes') : T('status.availableNo'))),
+              h('div', { className: 'rw-mono rw-hint' }, row.key))))))
+
       const projects = h('div', { className: 'rw-card' },
         h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('status.projectsTitle')),
         panel.tasks.length === 0
@@ -2357,7 +2372,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'rw-spacer' }),
         h(Btn, { kind: 'ghost', onClick: () => { load(); onRefresh() } }, T('common.refresh')))
 
-      return h('div', { className: 'rw-col', style: { gap: 12 } }, toolbar, reconcile, table, entries, projects)
+      return h('div', { className: 'rw-col', style: { gap: 12 } }, toolbar, reconcile, table, entries, auxiliary, projects)
     }
 
 

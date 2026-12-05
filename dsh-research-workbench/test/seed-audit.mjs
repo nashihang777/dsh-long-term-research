@@ -18,6 +18,9 @@ let currentGroup = null
 for (const line of spec.split('\n')) {
   const heading = /^## (core|search|audit|experiment|writing|patents|talks|meta|optional)（(\d+)）/.exec(line)
   if (heading !== null) { currentGroup = { key: heading[1], count: Number(heading[2]) }; continue }
+  // Any other section (such as the auxiliary-skills table) ends the current group,
+  // so its rows are never attributed to the group above it.
+  if (/^## /.test(line)) { currentGroup = null; continue }
   if (currentGroup === null) continue
   if (!line.startsWith('|')) continue
   const cells = line.split('|').map(cell => cell.trim())

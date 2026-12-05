@@ -32,8 +32,18 @@ try {
   const panel = service.statusPanel()
 
   // --- totals and the R-level split -------------------------------------
-  check('技能总数就是库里的条数', panel.counts.skills === service.db.skills.length,
-    String(panel.counts.skills))
+  const countedSkills = service.db.skills.filter(skill => skill.auxiliary !== true)
+  const auxiliarySkills = service.db.skills.filter(skill => skill.auxiliary === true)
+  check('技能总数只算主账，不含辅助技能',
+    panel.counts.skills === countedSkills.length && panel.counts.skills === 81,
+    `${panel.counts.skills} vs ${countedSkills.length}`)
+  check('辅助技能单独计数', panel.counts.auxiliary === auxiliarySkills.length,
+    String(panel.counts.auxiliary))
+  check('辅助技能不进入对账表',
+    panel.rows.every(row => !auxiliarySkills.some(skill => skill.key === row.key)))
+  check('辅助技能在单独列表里',
+    panel.auxiliaryRows.some(row => row.key === 'rh-contracts'),
+    JSON.stringify(panel.auxiliaryRows))
   check('R 级分布与 SPEC 一致（27/36/9/9）',
     panel.byLevel.R1 === 27 && panel.byLevel.R2 === 36 && panel.byLevel.R3 === 9 && panel.byLevel.R4 === 9,
     JSON.stringify(panel.byLevel))
