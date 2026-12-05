@@ -1,0 +1,393 @@
+/**
+ * Host half of the research workbench.
+ *
+ * - one local JSON database under the DSH profile (never uploaded)
+ * - one loopback-only HTTP API for the full-page Client workbench
+ * - one agent tool that drives the same operations (create a task, advance a
+ *   stage, fork from a stage, run the pre-flight validation)
+ *
+ * The validating "sub-agent" is one isolated model call without tools
+ * (lib/validator.js); deterministic checks run in the Host and never depend on
+ * a model, so a machine without a configured route still gets real answers.
+ */
+import { homedir } from 'node:os'
+import { isAbsolute, join } from 'node:path'
+import { openStore } from './lib/db.js'
+import { ResearchService } from './lib/service.js'
+import { dictionary, normalizeLang } from './lib/i18n.js'
+import * as seed from './lib/seed.js'
+
+export const inject = ['tools']
+
+const VERSION = '0.1.0'
+
+function resolveDataDir(config) {
+  if (typeof config?.dataDir === 'string' && config.dataDir.trim() !== '' && isAbsolute(config.dataDir.trim())) {
+    return config.dataDir.trim()
+  }
+  const profileDir = process.env.DSH_PROFILE_DIR
+    || join(homedir(), '.dsh', 'profiles', process.env.DSH_PROFILE || 'desktop')
+  return join(profileDir, 'dsh-research-workbench')
+}
+
+function sameOrigin(request) {
+  const origin = request.headers.origin
+  if (typeof origin !== 'string' || origin === '') return true
+  const host = request.headers.host
+  try { return new URL(origin).host === host } catch { return false }
+}
+
+function isLoopbackRequest(request) {
+  const address = request.socket?.remoteAddress ?? ''
+  return address === ''
+    || address === '::1'
+    || address === '127.0.0.1'
+    || address.startsWith('127.')
+    || address === '::ffff:127.0.0.1'
+    || address.endsWith('::1')
+}
+
+function sendJson(response, status, body) {
+  const text = JSON.stringify(body)
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(text),
+  })
+  response.end(text)
+}
+
+async function readJsonBody(request, limit = 2 * 1024 * 1024) {
+  let size = 0
+  const chunks = []
+  for await (const chunk of request) {
+    size += chunk.length
+    if (size > limit) throw new Error(service.t('h.err.bodyTooLarge'))
+    chunks.push(chunk)
+  }
+  if (chunks.length === 0) return {}
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+function actionHandler(service) {
+  return async (type, payload = {}) => {
+    switch (type) {
+      case 'task.create': return service.createTask(payload)
+      case 'task.delete': return service.deleteTasks(payload.taskIds, { force: payload.force === true })
+      case 'task.deleteImpact': return service.deletionImpact(payload.taskIds)
+      case 'task.snapshot.update': return service.updateTaskSnapshot(payload.taskId, payload)
+      case 'task.start': return service.startTask(payload.taskId)
+      case 'task.acknowledge': return service.acknowledgeRisks(payload.taskId)
+      case 'task.stage.complete': return service.completeStage(payload.taskId, payload)
+      case 'task.validate': {
+        const task = service.findTask(payload.taskId)
+        return service.validateTaskPreflight(task)
+      }
+      case 'task.fork': return service.forkTask(payload.taskId, payload)
+      case 'workflow.validate': return service.validateWorkflowDraft(payload)
+      case 'skill.create': return service.createSkill(payload)
+      case 'skill.update': return service.updateSkill(payload)
+      case 'skill.delete': return service.deleteSkill(payload.skillId)
+      case 'skill.copy': return service.copySkill(payload.skillId)
+      case 'skill.restore': return service.restoreSkillVersion(payload.skillId, payload.version)
+      case 'workflow.create': return service.createWorkflow(payload)
+      case 'workflow.update': return service.updateWorkflow(payload)
+      case 'workflow.delete': return service.deleteWorkflow(payload.workflowId)
+      case 'workflow.copy': return service.copyWorkflow(payload.workflowId)
+      case 'workflow.restore': return service.restoreWorkflowVersion(payload.workflowId, payload.version)
+      case 'capabilities.refresh': return { ok: true, capabilities: service.capabilities({ force: true }) }
+      case 'settings.update': return service.updateSettings(payload)
+      case 'settings.get': return { ok: true, settings: service.settingsView() }
+      case 'model.route.update': {
+        const provider = String(payload?.modelRoute?.provider ?? '')
+        const model = String(payload?.modelRoute?.model ?? '')
+        service.db.settings.modelRoute = { provider, model }
+        service.save()
+        return { ok: true, settings: service.settingsView() }
+      }
+      default: throw new Error(service.t('h.err.unknownAction', { action: type }))
+    }
+  }
+}
+
+function toolDefinition(service) {
+  return {
+    name: 'research_workbench',
+    description: [
+      'Drive the local research workbench: research tasks (each one runs a workflow of skills stage by stage), forks of a task from a finished stage, the skill library and the workflow library.',
+      'Typical flow: research_workbench { action: "list_workflows" } → { action: "create_task", name, folder, workflowId } → { action: "validate_task", taskId } → show the user the checks and warnings, wait for confirmation → { action: "start_task", taskId } → run the first stage yourself → { action: "complete_stage", taskId, index: 1, summary, artifacts } → continue until the task completes.',
+      'A fork inherits every finished stage and its evidence from the parent task; after a fork the returned report tells you whether skipping those stages is justified. All task, skill and workflow data stays in the local database; only the validation call sends workflow text to the configured model route.',
+      'The user picks the interface language and the language for the final tables and reports in the Settings page; GET /state reports both as settings.uiLanguage and settings.outputLanguage, and you must write tables, reports and deliverables in settings.outputLanguage.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
+            'complete_stage', 'validate_task', 'acknowledge_task_risks', 'fork_task',
+            'list_skills', 'list_workflows', 'validate_workflow',
+          ],
+          description: 'Operation to perform.',
+        },
+        taskId: { type: 'string', description: 'Research task id.' },
+        name: { type: 'string', description: 'For create_task: task name.' },
+        folder: { type: 'string', description: 'For create_task: absolute research folder.' },
+        workflowId: { type: 'string', description: 'For create_task / validate_workflow: workflow id from list_workflows.' },
+        skillKeys: { type: 'array', items: { type: 'string' }, description: 'For a custom workflow: ordered skill keys.' },
+        contracts: {
+          type: 'object',
+          description: 'For a custom workflow: { review, acceptance, exit } contract text.',
+          properties: {
+            review: { type: 'string' },
+            acceptance: { type: 'string' },
+            exit: { type: 'string' },
+          },
+        },
+        index: { type: 'number', description: 'For complete_stage: stage index (1-based).' },
+        summary: { type: 'string', description: 'For complete_stage: what this stage produced.' },
+        artifacts: {
+          type: 'array',
+          items: { type: 'object', properties: { path: { type: 'string' }, note: { type: 'string' } } },
+          description: 'For complete_stage: absolute paths of produced files.',
+        },
+        failed: { type: 'boolean', description: 'For complete_stage: mark the stage failed instead of done.' },
+        stageIndex: { type: 'number', description: 'For fork_task: inherit stages 1..stageIndex.' },
+      },
+      required: ['action'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { ok: { type: 'boolean' }, summary: { type: 'string' } },
+      },
+      render: (_args, value) => [{ type: 'text', text: String(value?.summary ?? service.t('h.tool.done')) }],
+    },
+    async execute(args) {
+      const action = String(args?.action ?? '')
+      if (action === 'overview') {
+        const snapshot = service.snapshot()
+        return {
+          ok: true,
+          summary: service.t('h.tool.overview', { tasks: snapshot.stats.tasks, forks: snapshot.stats.forks, skills: snapshot.stats.skills, workflows: snapshot.stats.workflows }),
+          tasks: snapshot.tasks,
+          stats: snapshot.stats,
+        }
+      }
+      if (action === 'list_tasks') {
+        const snapshot = service.snapshot()
+        return {
+          ok: true,
+          summary: snapshot.tasks.length === 0
+            ? service.t('h.tool.noTasks')
+            : snapshot.tasks.map(task => service.t('h.tool.taskLine', { name: task.name, workflow: task.workflowName, done: task.progress.done, total: task.progress.total })).join(service.t('h.tool.join')),
+          tasks: snapshot.tasks,
+        }
+      }
+      if (action === 'list_skills') {
+        const snapshot = service.snapshot()
+        return { ok: true, summary: service.t('h.tool.skills', { total: snapshot.stats.skills, custom: snapshot.stats.customSkills }), skills: snapshot.skills }
+      }
+      if (action === 'list_workflows') {
+        const snapshot = service.snapshot()
+        return { ok: true, summary: service.t('h.tool.workflows', { total: snapshot.stats.workflows, custom: snapshot.stats.customWorkflows }), workflows: snapshot.workflows }
+      }
+      if (action === 'get_task') {
+        const detail = service.detail(String(args?.taskId ?? ''))
+        return {
+          ok: true,
+          summary: service.t('h.tool.taskDetail', { name: detail.task.name, done: detail.task.progress.done, total: detail.task.progress.total, status: detail.task.status }),
+          task: detail.task,
+        }
+      }
+      if (action === 'create_task') {
+        const result = service.createTask({
+          name: args?.name,
+          folder: args?.folder,
+          workflowId: args?.workflowId,
+          skillKeys: args?.skillKeys,
+          contracts: args?.contracts,
+        })
+        return { ok: true, taskId: result.taskId, summary: service.t('h.tool.created', { taskId: result.taskId }), task: result.task }
+      }
+      if (action === 'validate_task') {
+        const task = service.findTask(String(args?.taskId ?? ''))
+        const result = await service.validateTaskPreflight(task)
+        const report = result.report
+        return {
+          ok: true,
+          report,
+          summary: report.ok
+            ? service.t('h.tool.validatedOk', { checks: report.checks.length, warnings: report.warnings.length })
+            : (report.hardFail === true
+              ? service.t('h.tool.validatedHardFail', { list: report.checks.filter(check => check.status === 'fail').map(check => check.label).join(service.t('h.tool.join')) })
+              : service.t('h.tool.validatedJudgeFail')),
+        }
+      }
+      if (action === 'acknowledge_task_risks') {
+        const result = service.acknowledgeRisks(String(args?.taskId ?? ''))
+        return { ok: true, summary: service.t('h.tool.acknowledged'), task: result.task }
+      }
+      if (action === 'start_task') {
+        const result = service.startTask(String(args?.taskId ?? ''))
+        return { ok: true, summary: `任务已开始，当前环节「${result.task.activeStage?.title ?? ''}」。`, task: result.task }
+      }
+      if (action === 'complete_stage') {
+        const result = service.completeStage(String(args?.taskId ?? ''), {
+          index: args?.index,
+          summary: args?.summary,
+          artifacts: args?.artifacts,
+          failed: args?.failed,
+        })
+        return {
+          ok: true,
+          summary: result.task.status === 'completed'
+            ? service.t('h.tool.completed')
+            : service.t('h.tool.stageAdvanced', { title: result.task.activeStage?.title ?? '' }),
+          task: result.task,
+        }
+      }
+      if (action === 'fork_task') {
+        const result = await service.forkTask(String(args?.taskId ?? ''), { stageIndex: args?.stageIndex })
+        if (result.created !== true) {
+          return {
+            ok: true,
+            created: false,
+            report: result.report,
+            summary: service.t('h.tool.forkRefused', {
+              list: result.report.checks.filter(check => check.status === 'fail').map(check => check.label).join(service.t('h.tool.join')),
+            }),
+          }
+        }
+        return {
+          ok: true,
+          created: true,
+          taskId: result.taskId,
+          report: result.report,
+          summary: service.t('h.tool.forked', {
+            taskId: result.taskId,
+            state: result.report.ok ? service.t('h.tool.forkStateOk') : service.t('h.tool.forkStateRisk'),
+            warnings: result.report.warnings.length,
+          }),
+        }
+      }
+      if (action === 'validate_workflow') {
+        const result = await service.validateWorkflowDraft({
+          workflowId: args?.workflowId,
+          skillKeys: args?.skillKeys,
+          contracts: args?.contracts,
+          folder: args?.folder,
+        })
+        return {
+          ok: true,
+          report: result.report,
+          summary: result.report.ok ? service.t('h.tool.draftOk') : service.t('h.tool.draftFail'),
+        }
+      }
+      throw new Error(service.t('h.err.unknownAction', { action }))
+    },
+  }
+}
+
+export function apply(ctx, config = {}) {
+  const dataDir = resolveDataDir(config)
+  const store = openStore(dataDir, seed)
+  const service = new ResearchService({
+    store,
+    config,
+    version: VERSION,
+    getLlm: () => (typeof ctx.get === 'function' ? ctx.get('llm') : undefined),
+    getDefaultSelection: () => {
+      const agentDefaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined
+      try { return agentDefaultModel?.currentSelection?.() } catch { return undefined }
+    },
+  })
+
+  const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
+  if (webServer !== undefined && typeof webServer.register === 'function') {
+    const handleAction = actionHandler(service)
+    ctx.effect(() => webServer.register({
+      kind: 'prefix',
+      path: '/dsh-research-workbench',
+      // The workbench holds private local research data: loopback peers only,
+      // same-origin mutations, no CORS headers.
+      auth: 'anonymous',
+      handler: async (request, response) => {
+        const url = new URL(request.url ?? '/', 'http://localhost')
+        const prefix = '/dsh-research-workbench/api/'
+        if (!url.pathname.startsWith(prefix)) {
+          sendJson(response, 404, { ok: false, error: service.t('h.err.notFound') })
+          return
+        }
+        if (!['GET', 'HEAD', 'POST'].includes(request.method ?? 'GET')) {
+          response.writeHead(405, { allow: 'GET, HEAD, POST' })
+          response.end()
+          return
+        }
+        if (!isLoopbackRequest(request)) {
+          sendJson(response, 403, { ok: false, error: service.t('h.err.localOnly') })
+          return
+        }
+        if (request.method === 'POST' && !sameOrigin(request)) {
+          sendJson(response, 403, { ok: false, error: service.t('h.err.untrustedOrigin') })
+          return
+        }
+        const route = url.pathname.slice(prefix.length)
+        try {
+          if (request.method === 'GET' || request.method === 'HEAD') {
+            if (route === 'health') {
+              sendJson(response, 200, { ok: true, version: VERSION, runtime: 'local' })
+              return
+            }
+            if (route === 'state') {
+              sendJson(response, 200, service.snapshot())
+              return
+            }
+            if (route === 'locale') {
+              const lang = normalizeLang(url.searchParams.get('lang') ?? service.uiLanguage())
+              sendJson(response, 200, { ok: true, lang, dictionary: dictionary(lang) })
+              return
+            }
+            if (route === 'task') {
+              sendJson(response, 200, service.detail(url.searchParams.get('id') ?? ''))
+              return
+            }
+            if (route === 'skill') {
+              sendJson(response, 200, service.skillDetail(url.searchParams.get('id') ?? ''))
+              return
+            }
+            if (route === 'workflow') {
+              sendJson(response, 200, service.workflowDetail(url.searchParams.get('id') ?? ''))
+              return
+            }
+            if (route === 'dir') {
+              sendJson(response, 200, service.listDirectory(url.searchParams.get('path') ?? ''))
+              return
+            }
+            sendJson(response, 404, { ok: false, error: service.t('h.err.notFound') })
+            return
+          }
+          if (route === 'action') {
+            const body = await readJsonBody(request)
+            const result = await handleAction(String(body?.type ?? ''), body?.payload ?? {})
+            sendJson(response, 200, result)
+            return
+          }
+          sendJson(response, 404, { ok: false, error: service.t('h.err.notFound') })
+        } catch (error) {
+          sendJson(response, 400, {
+            ok: false,
+            error: String(error?.message ?? error),
+            details: Array.isArray(error?.details) ? error.details : undefined,
+          })
+        }
+      },
+    }), 'research workbench: local API')
+  } else {
+    ctx.logger?.warn?.('research-workbench: webServer service unavailable; the Client page cannot reach the local API')
+  }
+
+  ctx.effect(() => ctx.tools.register(toolDefinition(service)), 'research workbench: research_workbench tool')
+  ctx.logger?.info?.(`research-workbench ${VERSION} ready at ${dataDir}`)
+}

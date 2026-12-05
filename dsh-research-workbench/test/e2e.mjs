@@ -1,0 +1,180 @@
+/**
+ * End-to-end checks for the workbench API.
+ *
+ * Runs against the live plugin's loopback API, uses a scratch folder and removes
+ * every task, workflow and skill it creates, so the profile database ends the run
+ * exactly as it started.
+ */
+const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
+const FOLDER_ROOT = 'F:\\trae_solo_data\\dsh-long-term-research'
+
+import { mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+
+const folder = join(FOLDER_ROOT, 'rw-e2e-scratch')
+mkdirSync(folder, { recursive: true })
+
+async function post(type, payload) {
+  const response = await fetch(`${API}/action`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type, payload: payload ?? {} }),
+  })
+  const body = await response.json().catch(() => ({}))
+  return { status: response.status, ...body }
+}
+
+async function get(query) {
+  const response = await fetch(`${API}${query}`)
+  return response.json()
+}
+
+let failures = 0
+function check(label, condition, detail) {
+  if (condition) {
+    console.log(`PASS  ${label}`)
+  } else {
+    failures += 1
+    console.log(`FAIL  ${label}${detail === undefined ? '' : ` — ${detail}`}`)
+  }
+}
+
+const cleanup = { tasks: [], workflows: [], skills: [] }
+
+try {
+  const state = await get('/state')
+  const skills = state.skills
+  const keyA = skills[0].key
+  const keyB = skills[1].key
+  const w1 = state.workflows.find(item => item.key === 'w1')
+
+  // --- 1. Chinese names must not collide on the derived workflow key --------
+  const first = await post('task.create', { name: '组合甲', folder, skillKeys: [keyA, keyB], workflowName: '我的组合' })
+  const second = await post('task.create', { name: '组合乙', folder, skillKeys: [keyA, keyB], workflowName: '我的组合' })
+  if (first.taskId) cleanup.tasks.push(first.taskId)
+  if (second.taskId) cleanup.tasks.push(second.taskId)
+  check('第一个中文名组合任务创建成功', first.ok === true, first.error)
+  check('第二个同名组合任务也能创建（key 自动去重）', second.ok === true, second.error)
+  if (first.task?.workflowId) cleanup.workflows.push(first.task.workflowId)
+  if (second.task?.workflowId) cleanup.workflows.push(second.task.workflowId)
+
+  const afterCreate = await get('/state')
+  const customs = afterCreate.workflows.filter(item => !item.builtin)
+  check('两个自定义工作流 key 互不相同', new Set(customs.map(item => item.key)).size === customs.length,
+    customs.map(item => item.key).join(','))
+
+  // --- 2. Saving a built-in workflow forks a new one instead of editing it --
+  const forked = await post('workflow.update', { workflowId: w1.id, skillKeys: w1.skillKeys, contracts: w1.contracts })
+  check('默认工作流另存为新工作流', forked.created === true && typeof forked.workflowId === 'string', forked.error)
+  if (forked.workflowId) cleanup.workflows.push(forked.workflowId)
+  const copied = await post('workflow.copy', { workflowId: w1.id })
+  check('默认工作流可以复制（W1 的 key 是 w1，旧版会撞名）', copied.ok === true && typeof copied.workflowId === 'string', copied.error)
+  if (copied.workflowId) cleanup.workflows.push(copied.workflowId)
+  const stillThere = await get('/workflow?id=' + encodeURIComponent(w1.id))
+  check('默认工作流本身未被改动', stillThere.workflow?.skillKeys?.length === w1.skillKeys.length)
+
+  // --- 3. Batch delete reports the full blast radius first -----------------
+  const impact = await post('task.deleteImpact', { taskIds: [first.taskId] })
+  check('删除影响面包含自身', impact.total === 1 && impact.children === 0, JSON.stringify(impact))
+  check('删除影响面列出任务名', Array.isArray(impact.names) && impact.names.length === 1)
+
+  // --- 4. A fork without evidence is refused, not half-created ------------
+  const parent = await post('task.create', {
+    name: '分叉父任务',
+    folder,
+    skillKeys: [keyA, keyB],
+    contracts: { review: '异族评审 score>=6 才过', acceptance: '证据表不少于 15 条带来源', exit: '两步 accepted 结束，2 轮不过停轮' },
+  })
+  if (parent.taskId) cleanup.tasks.push(parent.taskId)
+  if (parent.task?.workflowId) cleanup.workflows.push(parent.task.workflowId)
+  const fork = await post('task.fork', { taskId: parent.taskId, stageIndex: 1 })
+  check('前一个环节没做完时分叉被拒', fork.created === false && fork.taskId === null, JSON.stringify(fork.report?.checks?.filter(c => c.status === 'fail')?.map(c => c.label)))
+  const afterFork = await get('/state')
+  check('被拒的分叉没有留下孤儿任务', afterFork.tasks.filter(task => task.parentId === parent.taskId).length === 0,
+    `${afterFork.tasks.filter(task => task.parentId !== null).length} forks exist`)
+
+  // --- 5. Finishing a stage, then forking for real ------------------------
+  const parentReport = await post('task.validate', { taskId: parent.taskId })
+  // The judge may legitimately raise blocking risks for a bare two-skill chain
+  // (no audit step). Warnings are the user's call, so acknowledge when needed
+  // and verify that the start is refused until that acknowledgement lands.
+  if (parentReport.report.ok !== true) {
+    const refused = await post('task.start', { taskId: parent.taskId })
+    check('有阻断风险时未确认不能开始', refused.ok === false, refused.error)
+    await post('task.acknowledge', { taskId: parent.taskId })
+  }
+  const started = await post('task.start', { taskId: parent.taskId })
+  check('确认后可以开始', started.ok === true, started.error)
+  await post('task.stage.complete', { taskId: parent.taskId, index: 1, summary: '产出 16 条证据', artifacts: [{ path: join(folder, 'evidence.md') }] })
+  const realFork = await post('task.fork', { taskId: parent.taskId, stageIndex: 1 })
+  check('完成的环节可以分叉', realFork.created === true && typeof realFork.taskId === 'string', realFork.error)
+  if (realFork.taskId) cleanup.tasks.push(realFork.taskId)
+  check('分叉任务继承 1 个环节', realFork.task?.stages?.filter(stage => stage.inherited === true).length === 1)
+  check('分叉任务从第 2 个环节继续', realFork.task?.stages?.[1]?.status === 'pending')
+
+  // --- 6. Contract editing clears the old pre-flight (draft task) ---------
+  const draft = await post('task.create', {
+    name: '契约编辑测试',
+    folder,
+    skillKeys: [keyA, keyB],
+    contracts: { review: '', acceptance: '', exit: '' },
+  })
+  if (draft.taskId) cleanup.tasks.push(draft.taskId)
+  if (draft.task?.workflowId) cleanup.workflows.push(draft.task.workflowId)
+  await post('task.validate', { taskId: draft.taskId })
+  const edited = await post('task.snapshot.update', {
+    taskId: draft.taskId,
+    contracts: { review: '改过的评审规则', acceptance: '改过的契约', exit: '改过的结束条件' },
+  })
+  check('可以编辑任务的工作流契约', edited.ok === true, edited.error)
+  check('编辑后旧的校验结果被清空', edited.task?.preflight === null)
+  const restartWithoutValidate = await post('task.start', { taskId: draft.taskId })
+  check('改契约后必须重新校验才能开始', restartWithoutValidate.ok === false, restartWithoutValidate.error)
+
+  // --- 8. Settings switch both languages and the report follows -----------
+  const before = await get('/state')
+  check('默认界面语言为中文', before.settings.uiLanguage === 'zh')
+  check('语言选项包含中英双语', before.languages.map(item => item.code).sort().join(',') === 'en,zh')
+  const switched = await post('settings.update', { uiLanguage: 'en', outputLanguage: 'en' })
+  check('可以切换到英文界面', switched.ok === true && switched.settings.uiLanguage === 'en', switched.error)
+  const enState = await get('/state')
+  check('英文界面下类别标签也变英文', enState.categoryLabels.core === 'Core orchestration', enState.categoryLabels.core)
+  const enDict = await get('/locale?lang=en')
+  check('英文词典可取到', enDict.ok === true && enDict.dictionary['nav.settings'] === 'Settings')
+  const zhDict = await get('/locale?lang=zh')
+  check('中文词典可取到', zhDict.ok === true && zhDict.dictionary['nav.settings'] === '设置')
+
+  const langTask = await post('task.create', { name: 'Language probe', folder, workflowId: w1.id })
+  if (langTask.taskId) cleanup.tasks.push(langTask.taskId)
+  const enReport = await post('task.validate', { taskId: langTask.taskId })
+  check('校验报告标签跟随界面语言', enReport.report?.checks?.[0]?.label === 'Every skill in the workflow is installed',
+    enReport.report?.checks?.[0]?.label)
+  check('报告里带上最终交付语言', enReport.report?.outputLanguage === 'en', enReport.report?.outputLanguage)
+
+  const restored = await post('settings.update', { uiLanguage: 'zh', outputLanguage: 'zh' })
+  check('可以切回中文', restored.ok === true && restored.settings.uiLanguage === 'zh')
+  const backState = await get('/state')
+  check('切回后报告语言同步', backState.settings.outputLanguage === 'zh')
+
+  // --- 9. Running tasks are protected from deletion ----------------------
+  await post('task.start', { taskId: parent.taskId })
+  const blockedDelete = await post('task.delete', { taskIds: [parent.taskId] })
+  check('正在执行的任务默认不能删除', blockedDelete.ok === false, blockedDelete.error)
+  const forcedDelete = await post('task.delete', { taskIds: [parent.taskId], force: true })
+  check('确认后可以强制删除', forcedDelete.ok === true, forcedDelete.error)
+} finally {
+  // Remove everything this run created, children first.
+  const state = await get('/state')
+  const ids = cleanup.tasks.filter(id => state.tasks.some(task => task.id === id))
+  if (ids.length > 0) await post('task.delete', { taskIds: ids, force: true })
+  for (const workflowId of cleanup.workflows) {
+    const wf = await get('/workflow?id=' + encodeURIComponent(workflowId))
+    if (wf.workflow && wf.workflow.builtin !== true && wf.ok !== false) await post('workflow.delete', { workflowId })
+  }
+  rmSync(folder, { recursive: true, force: true })
+  const final = await get('/state')
+  console.log(`\ncleanup: tasks=${final.tasks.length} workflows=${final.workflows.length} skills=${final.skills.length}`)
+}
+
+console.log(failures === 0 ? '\nE2E OK' : `\nE2E FAILURES ${failures}`)
+process.exit(failures === 0 ? 0 : 1)

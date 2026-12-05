@@ -1,0 +1,40 @@
+{
+  "name": "@local/dsh-research-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "本地研究任务工作台：研究任务与分叉、技能库、工作流编排、启动前组件与契约校验。数据只留在本机 DSH profile。",
+  "license": "MIT",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "research",
+    "workflow",
+    "local-first"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "locale/*.json",
+    "docs",
+    "test",
+    "icon.svg",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

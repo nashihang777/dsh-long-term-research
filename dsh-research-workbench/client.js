@@ -1,0 +1,1997 @@
+/**
+ * Client half of the research workbench.
+ *
+ * One full-page main-column panel reached from a single icon in the global left
+ * rail. Every visible string comes from the shared dictionary in `locale/`
+ * (fetched over the local API), so the Settings page can switch the interface
+ * language without a rebuild; the dictionary is also what the Host uses for its
+ * validation labels and errors.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-research-workbench',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useMemo, useRef, useCallback } = React
+
+    const NS = 'researchWorkbench'
+    const PANEL_ID = 'research'
+    const API = '/dsh-research-workbench/api'
+
+    // ------------------------------------------------------------------- i18n
+
+    // Filled from the local API at startup and whenever the language changes.
+    let DICT = {}
+    let FALLBACK = null
+
+    function fill(text, params) {
+      if (params === undefined || params === null) return text
+      let out = text
+      for (const [name, value] of Object.entries(params)) out = out.split(`{${name}}`).join(String(value))
+      return out
+    }
+
+    function T(key, params) {
+      const value = DICT[key] ?? (FALLBACK === null ? undefined : FALLBACK[key])
+      if (typeof value === 'string') return fill(value, params)
+      return key
+    }
+
+    async function loadDictionary(lang) {
+      try {
+        const response = await fetch(`${API}/locale?lang=${encodeURIComponent(lang)}`)
+        const body = await response.json()
+        if (body.ok !== true) return false
+        DICT = body.dictionary ?? {}
+        if (FALLBACK === null && lang !== 'zh') {
+          // Fetch Chinese once as the fallback layer so a missing English key
+          // degrades to readable Chinese instead of a raw key.
+          try {
+            const zh = await (await fetch(`${API}/locale?lang=zh`)).json()
+            if (zh.ok === true) FALLBACK = zh.dictionary ?? {}
+          } catch { /* no fallback available */ }
+        }
+        return true
+      } catch {
+        // Report the failure instead of pretending the language changed.
+        return false
+      }
+    }
+
+    // The Settings draft lives outside the component so switching tabs does not
+    // silently throw away an unsaved language choice.
+    let SETTINGS_DRAFT = null
+
+    // -------------------------------------------------------------------- data
+
+    async function apiGet(query) {
+      const response = await fetch(`${API}${query}`, { headers: { accept: 'application/json' } })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok || body.ok === false) throw new Error(body.error || T('common.requestFailed', { status: response.status }))
+      return body
+    }
+
+    async function apiPost(type, payload) {
+      const response = await fetch(`${API}/action`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type, payload: payload ?? {} }),
+      })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok || body.ok === false) throw new Error(body.error || T('common.requestFailed', { status: response.status }))
+      return body
+    }
+
+    const STATUS_TONE = { draft: 'idle', running: 'brand', completed: 'ok', failed: 'error' }
+
+    function taskStatus(key) { return T(`task.status.${key}`) }
+    function stageStatus(key) { return T(`stage.status.${key}`) }
+
+    /** Local wall-clock time; the Host stores UTC, so never slice the ISO text. */
+    function fmtTime(iso) {
+      if (typeof iso !== 'string' || iso === '') return ''
+      const date = new Date(iso)
+      if (Number.isNaN(date.getTime())) return String(iso).slice(0, 16).replace('T', ' ')
+      const pad = value => String(value).padStart(2, '0')
+      return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+    }
+
+    // ------------------------------------------------------------------ styles
+
+    const CSS = `
+      .rw-root { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font-size: 13px; }
+      .rw-header { display: flex; align-items: flex-start; gap: 12px; padding: 16px 20px 10px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+      .rw-title { font-size: 16px; font-weight: 600; line-height: 22px; }
+      .rw-subtitle { font-size: 12px; color: var(--dsw-alias-label-secondary); margin-top: 2px; }
+      .rw-spacer { flex: 1; }
+      .rw-tabs { display: flex; gap: 6px; padding: 10px 20px 0; flex-wrap: wrap; }
+      .rw-tab { border: 1px solid transparent; background: transparent; color: var(--dsw-alias-label-secondary); padding: 5px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+      .rw-tab[data-active="1"] { background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l1); font-weight: 600; }
+      .rw-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 28px; }
+      .rw-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+      .rw-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); padding: 5px 11px; border-radius: 8px; font-size: 13px; cursor: pointer; line-height: 18px; }
+      .rw-btn:hover:not(:disabled) { border-color: var(--dsw-alias-brand-primary); }
+      .rw-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .rw-btn[data-kind="primary"] { background: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
+      .rw-btn[data-kind="danger"] { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-border-l1); }
+      .rw-btn[data-kind="ghost"] { background: transparent; border-color: transparent; color: var(--dsw-alias-label-secondary); }
+      .rw-btn[data-size="sm"] { padding: 2px 8px; font-size: 12px; line-height: 16px; border-radius: 6px; }
+      .rw-card { border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); border-radius: 10px; padding: 12px 14px; }
+      .rw-card + .rw-card { margin-top: 10px; }
+      .rw-section { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); margin: 16px 0 8px; letter-spacing: 0.02em; }
+      .rw-section:first-child { margin-top: 0; }
+      .rw-input, .rw-textarea, .rw-select { width: 100%; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); border-radius: 8px; padding: 6px 9px; font-size: 13px; font-family: inherit; }
+      .rw-textarea { min-height: 84px; resize: vertical; line-height: 19px; }
+      .rw-textarea[data-mono="1"] { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+      .rw-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+      .rw-label { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+      .rw-hint { font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: 0.85; }
+      .rw-tag { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px; border: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); white-space: nowrap; }
+      .rw-tag[data-tone="brand"] { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); background: transparent; }
+      .rw-tag[data-tone="ok"] { color: var(--dsw-alias-state-success-primary); border-color: var(--dsw-alias-state-success-primary); background: transparent; }
+      .rw-tag[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary); border-color: var(--dsw-alias-state-warn-primary); background: transparent; }
+      .rw-tag[data-tone="error"] { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); background: transparent; }
+      .rw-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+      .rw-table td, .rw-table th { overflow-wrap: anywhere; }
+      .rw-cell-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .rw-table th { text-align: left; font-weight: 500; font-size: 12px; color: var(--dsw-alias-label-secondary); padding: 6px 8px; border-bottom: 1px solid var(--dsw-alias-border-l1); white-space: nowrap; }
+      .rw-table td { padding: 8px; border-bottom: 1px solid var(--dsw-alias-border-l1); vertical-align: middle; }
+      .rw-table tr[data-clickable="1"] { cursor: pointer; }
+      .rw-table tr[data-clickable="1"]:hover { background: var(--dsw-alias-bg-layer-1); }
+      .rw-name { font-weight: 600; }
+      .rw-muted { color: var(--dsw-alias-label-secondary); }
+      .rw-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+      .rw-progress { height: 5px; border-radius: 3px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; min-width: 72px; }
+      .rw-progress > i { display: block; height: 100%; background: var(--dsw-alias-brand-primary); }
+      .rw-row { display: flex; align-items: center; gap: 8px; }
+      .rw-col { display: flex; flex-direction: column; gap: 8px; }
+      .rw-grid { display: grid; gap: 10px; }
+      .rw-modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.35); display: flex; align-items: center; justify-content: center; z-index: 60; padding: 24px; }
+      .rw-modal { background: var(--dsw-alias-bg-overlay); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; box-shadow: 0 24px 60px rgba(0,0,0,0.28); display: flex; flex-direction: column; max-height: calc(100vh - 64px); width: min(880px, calc(100vw - 48px)); }
+      .rw-modal-head { padding: 14px 18px 10px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+      .rw-modal-body { padding: 14px 18px; overflow: auto; }
+      .rw-modal-foot { padding: 10px 18px 14px; border-top: 1px solid var(--dsw-alias-border-l1); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+      .rw-stage-rail { display: flex; gap: 0; overflow-x: auto; padding: 4px 2px 10px; }
+      .rw-stage { position: relative; min-width: 190px; max-width: 210px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); border-radius: 10px; padding: 10px 12px; margin-right: 26px; cursor: pointer; }
+      .rw-stage:after { content: ""; position: absolute; right: -26px; top: 26px; width: 26px; height: 1px; background: var(--dsw-alias-border-l2); }
+      .rw-stage:last-child:after { display: none; }
+      .rw-stage[data-active="1"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary) inset; }
+      .rw-stage[data-status="done"] { border-color: var(--dsw-alias-state-success-primary); }
+      .rw-stage[data-status="failed"] { border-color: var(--dsw-alias-state-error-primary); }
+      .rw-stage[data-status="running"] { border-color: var(--dsw-alias-brand-primary); }
+      .rw-stage-idx { font-size: 11px; color: var(--dsw-alias-label-secondary); }
+      .rw-flow-canvas { position: relative; border: 1px dashed var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); overflow: auto; padding: 8px; }
+      .rw-flow-card { position: absolute; width: 232px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); border-radius: 10px; padding: 8px 10px; cursor: pointer; }
+      .rw-flow-card[data-active="1"] { border-color: var(--dsw-alias-brand-primary); }
+      .rw-banner { border-radius: 9px; padding: 9px 11px; font-size: 12.5px; line-height: 19px; border: 1px solid; }
+      .rw-banner[data-tone="ok"] { color: var(--dsw-alias-state-success-primary); border-color: var(--dsw-alias-state-success-primary); background: transparent; }
+      .rw-banner[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary); border-color: var(--dsw-alias-state-warn-primary); background: transparent; }
+      .rw-banner[data-tone="error"] { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); background: transparent; }
+      .rw-banner[data-tone="info"] { color: var(--dsw-alias-label-secondary); border-color: var(--dsw-alias-border-l1); }
+      .rw-check { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed var(--dsw-alias-border-l1); }
+      .rw-check:last-child { border-bottom: none; }
+      .rw-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; flex: none; }
+      .rw-dot[data-s="pass"] { background: var(--dsw-alias-state-success-primary); }
+      .rw-dot[data-s="warn"] { background: var(--dsw-alias-state-warn-primary); }
+      .rw-dot[data-s="fail"] { background: var(--dsw-alias-state-error-primary); }
+      .rw-empty { border: 1px dashed var(--dsw-alias-border-l1); border-radius: 12px; padding: 34px 20px; text-align: center; color: var(--dsw-alias-label-secondary); }
+      .rw-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); border-radius: 8px; padding: 3px 8px; font-size: 12px; cursor: pointer; }
+      .rw-chip[data-on="1"] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+      .rw-scroll { max-height: 240px; overflow: auto; }
+      .rw-toast { position: fixed; right: 24px; bottom: 24px; z-index: 80; border-radius: 10px; padding: 9px 13px; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); background: var(--dsw-alias-bg-overlay); border: 1px solid var(--dsw-alias-border-l2); max-width: 420px; }
+      .rw-toast[data-tone="error"] { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
+      .rw-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+      .rw-kv { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 8px 12px; align-items: start; }
+      .rw-kv > .rw-label { padding-top: 3px; }
+      @media (max-width: 980px) { .rw-split { grid-template-columns: minmax(0, 1fr); } .rw-kv { grid-template-columns: minmax(0, 1fr); } }
+    `
+
+    // ---------------------------------------------------------------- primitives
+
+    function Style() {
+      return h('style', { dangerouslySetInnerHTML: { __html: CSS } })
+    }
+
+    function Btn({ children, onClick, kind, size, disabled, title, type }) {
+      return h('button', {
+        className: 'rw-btn',
+        type: type ?? 'button',
+        'data-kind': kind,
+        'data-size': size,
+        disabled: disabled === true,
+        title,
+        onClick: disabled === true ? undefined : onClick,
+      }, children)
+    }
+
+    function Tag({ children, tone, title }) {
+      return h('span', { className: 'rw-tag', 'data-tone': tone, title }, children)
+    }
+
+    function Dot({ status }) {
+      return h('span', { className: 'rw-dot', 'data-s': status })
+    }
+
+    function Progress({ done, total }) {
+      const ratio = total <= 0 ? 0 : Math.max(0, Math.min(100, Math.round((done / total) * 100)))
+      return h('span', { className: 'rw-progress', style: { width: 86 }, title: `${done}/${total}` },
+        h('i', { style: { width: `${ratio}%` } }))
+    }
+
+    function Field({ label, hint, children, id }) {
+      return h('div', { className: 'rw-field' },
+        label === undefined ? null : h('span', { className: 'rw-label', id }, label),
+        children,
+        hint === undefined ? null : h('span', { className: 'rw-hint' }, hint))
+    }
+
+    function Modal({ title, subtitle, children, footer, onClose, width }) {
+      const onKeyDown = useCallback(event => {
+        if (event.key === 'Escape') onClose()
+      }, [onClose])
+      useEffect(() => {
+        document.addEventListener('keydown', onKeyDown)
+        return () => document.removeEventListener('keydown', onKeyDown)
+      }, [onKeyDown])
+      return h('div', {
+        className: 'rw-modal-backdrop',
+        role: 'presentation',
+        onMouseDown: event => { if (event.target === event.currentTarget) onClose() },
+      },
+      h('div', { className: 'rw-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': typeof title === 'string' ? title : undefined, style: width === undefined ? undefined : { width } },
+        h('div', { className: 'rw-modal-head' },
+          h('div', { className: 'rw-title' }, title),
+          subtitle === undefined ? null : h('div', { className: 'rw-subtitle' }, subtitle)),
+        h('div', { className: 'rw-modal-body' }, children),
+        footer === undefined ? null : h('div', { className: 'rw-modal-foot' }, footer)))
+    }
+
+    function Empty({ title, hint, action }) {
+      return h('div', { className: 'rw-empty' },
+        h('div', { className: 'rw-name', style: { marginBottom: 4 } }, title),
+        hint === undefined ? null : h('div', null, hint),
+        action === undefined ? null : h('div', { style: { marginTop: 12, display: 'flex', justifyContent: 'center' } }, action))
+    }
+
+    function Spinner() {
+      return h('span', { className: 'rw-hint' }, T('common.loading'))
+    }
+
+    function Toast({ toast }) {
+      if (toast === null) return null
+      return h('div', { className: 'rw-toast', 'data-tone': toast.tone, role: 'status', 'aria-live': 'polite' }, toast.text)
+    }
+
+    // ------------------------------------------------------------------ task tree
+
+    function buildTree(tasks) {
+      const byId = new Map(tasks.map(task => [task.id, task]))
+      const childrenOf = new Map()
+      const roots = []
+      for (const task of tasks) {
+        if (task.parentId !== null && task.parentId !== undefined && byId.has(task.parentId)) {
+          const list = childrenOf.get(task.parentId) ?? []
+          list.push(task)
+          childrenOf.set(task.parentId, list)
+        } else {
+          roots.push(task)
+        }
+      }
+      return { byId, childrenOf, roots }
+    }
+
+    function flattenTree(tree, id, depth, out) {
+      out.push({ task: tree.byId.get(id), depth })
+      for (const child of tree.childrenOf.get(id) ?? []) flattenTree(tree, child.id, depth + 1, out)
+      return out
+    }
+
+    function layoutTree(tree) {
+      const positions = new Map()
+      let leaf = 0
+      const place = (id, depth) => {
+        const children = tree.childrenOf.get(id) ?? []
+        let y
+        if (children.length === 0) {
+          y = leaf
+          leaf += 1
+        } else {
+          const ys = children.map(child => place(child.id, depth + 1))
+          y = (Math.min(...ys) + Math.max(...ys)) / 2
+        }
+        positions.set(id, { x: depth, y })
+        return y
+      }
+      for (const root of tree.roots) place(root.id, 0)
+      return { positions, rows: Math.max(1, leaf) }
+    }
+
+    function TaskFlow({ tasks, activeId, onOpen, selectable, selected, onToggleSelect }) {
+      const tree = useMemo(() => buildTree(tasks), [tasks])
+      const layout = useMemo(() => layoutTree(tree), [tree])
+      const cardWidth = 232
+      const cardHeight = 84
+      const gapX = 268
+      const gapY = 100
+      const nodes = [...layout.positions.entries()]
+      const width = Math.max(320, (Math.max(0, ...nodes.map(([, p]) => p.x)) + 1) * gapX + 16)
+      const height = Math.max(140, layout.rows * gapY + 16)
+      const edges = []
+      for (const [id, pos] of nodes) {
+        for (const child of tree.childrenOf.get(id) ?? []) {
+          const childPos = layout.positions.get(child.id)
+          if (childPos === undefined) continue
+          const x1 = pos.x * gapX + cardWidth + 4
+          const y1 = pos.y * gapY + cardHeight / 2 + 8
+          const x2 = childPos.x * gapX + 8
+          const y2 = childPos.y * gapY + cardHeight / 2 + 8
+          const mid = (x1 + x2) / 2
+          edges.push({ id: `${id}-${child.id}`, d: `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}` })
+        }
+      }
+      return h('div', { className: 'rw-flow-canvas', style: { width: '100%', minHeight: height + 16 } },
+        h('div', { style: { position: 'relative', width, height } },
+          h('svg', { width, height, style: { position: 'absolute', inset: 0, pointerEvents: 'none' } },
+            edges.map(edge => h('path', {
+              key: edge.id,
+              d: edge.d,
+              fill: 'none',
+              stroke: 'var(--dsw-alias-border-l2)',
+              strokeWidth: 1.3,
+              markerEnd: 'url(#rw-arrow)',
+            })),
+            h('defs', null, h('marker', {
+              id: 'rw-arrow', viewBox: '0 0 8 8', refX: 6, refY: 4,
+              markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
+            }, h('path', { d: 'M 0 0 L 8 4 L 0 8 z', fill: 'var(--dsw-alias-border-l2)' }))),
+          nodes.map(([id, pos]) => {
+            const task = tree.byId.get(id)
+            if (task === undefined) return null
+            return h('div', {
+              key: id,
+              className: 'rw-flow-card',
+              'data-active': id === activeId ? '1' : '0',
+              style: { left: pos.x * gapX + 8, top: pos.y * gapY + 8, height: cardHeight - 16 },
+              onClick: () => onOpen(task.id),
+              title: `${task.name}\n${task.workflowName}\n${task.folder}`,
+            },
+            h('div', { className: 'rw-row', style: { gap: 6 } },
+              selectable === true
+                ? h('input', {
+                  type: 'checkbox',
+                  'aria-label': T('a11y.selectTask', { name: task.name }),
+                  checked: selected !== undefined && selected.has(id),
+                  onChange: event => { event.stopPropagation(); onToggleSelect(id) },
+                  onClick: event => event.stopPropagation(),
+                })
+                : null,
+              h('span', { className: 'rw-name rw-cell-clip' }, task.name),
+              task.parentId === null ? null : h(Tag, { tone: 'brand' }, T('task.forkTag', { index: task.forkStage ?? '' }))),
+            h('div', { className: 'rw-hint rw-cell-clip', style: { margin: '4px 0 6px' } }, task.workflowName),
+            h('div', { className: 'rw-row', style: { gap: 6 } },
+              h(Progress, { done: task.progress.done, total: task.progress.total }),
+              h('span', { className: 'rw-hint' }, `${task.progress.done}/${task.progress.total}`),
+              h(Tag, { tone: STATUS_TONE[task.status] }, taskStatus(task.status))))
+          }))))
+    }
+
+    function TaskTable({ tasks, activeId, onOpen, selected, onToggleSelect, onToggleAll, onPreview }) {
+      const tree = useMemo(() => buildTree(tasks), [tasks])
+      const rows = useMemo(() => {
+        const out = []
+        for (const root of tree.roots) flattenTree(tree, root.id, 0, out)
+        return out
+      }, [tree])
+      const allSelected = tasks.length > 0 && selected.size === tasks.length
+      return h('table', { className: 'rw-table' },
+        h('thead', null, h('tr', null,
+          h('th', { style: { width: 34 } }, h('input', { type: 'checkbox', 'aria-label': T('a11y.selectAll'), checked: allSelected, onChange: onToggleAll })),
+          h('th', null, T('table.task')),
+          h('th', null, T('table.workflow')),
+          h('th', null, T('table.folder')),
+          h('th', { style: { width: 120 } }, T('table.progress')),
+          h('th', { style: { width: 88 } }, T('table.status')),
+          h('th', { style: { width: 130 } }, T('table.updated')),
+          h('th', { style: { width: 132 } }, T('table.actions')))),
+        h('tbody', null, rows.map(({ task, depth }) => h('tr', {
+          key: task.id,
+          'data-clickable': '1',
+          style: { background: task.id === activeId ? 'var(--dsw-alias-bg-layer-1)' : undefined },
+          onClick: () => onOpen(task.id),
+        },
+        h('td', { onClick: event => event.stopPropagation() },
+          h('input', {
+            type: 'checkbox',
+            'aria-label': T('a11y.selectTask', { name: task.name }),
+            checked: selected.has(task.id),
+            onChange: () => onToggleSelect(task.id),
+          })),
+        h('td', null,
+          h('div', { className: 'rw-row', style: { gap: 6, paddingLeft: depth * 18 } },
+            depth > 0 ? h('span', { className: 'rw-muted', 'aria-hidden': true }, '↳') : null,
+            h('span', { className: 'rw-name rw-cell-clip', title: task.name }, task.name),
+            task.parentId === null ? null : h(Tag, { tone: 'brand' }, T('task.inheritTag', { index: task.forkStage ?? '' })),
+            task.status === 'running' && task.activeStage !== null ? h(Tag, null, T('task.currentTag', { title: task.activeStage.title })) : null)),
+        h('td', { className: 'rw-muted rw-cell-clip', title: task.workflowName }, task.workflowName),
+        h('td', { className: 'rw-mono rw-muted rw-cell-clip', title: task.folder }, task.folder),
+        h('td', null, h('div', { className: 'rw-row', style: { gap: 6 } }, h(Progress, { done: task.progress.done, total: task.progress.total }), h('span', { className: 'rw-hint' }, `${task.progress.done}/${task.progress.total}`))),
+        h('td', null, h(Tag, { tone: STATUS_TONE[task.status] }, taskStatus(task.status))),
+        h('td', { className: 'rw-hint' }, fmtTime(task.updatedAt)),
+        h('td', { onClick: event => event.stopPropagation() },
+          h('div', { className: 'rw-row', style: { gap: 4 } },
+            h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onPreview(task) }, T('table.preview')),
+            h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onOpen(task.id) }, T('table.enter'))))))))
+    }
+
+    // -------------------------------------------------------------------- report
+
+    function ContractBlock({ contracts }) {
+      const rows = [
+        ['review', contracts?.review],
+        ['acceptance', contracts?.acceptance],
+        ['exit', contracts?.exit],
+      ]
+      const items = rows.map(([key, value]) => {
+        const text = String(value ?? '')
+        const empty = text.trim() === ''
+        return h('div', { key, className: 'rw-card', style: { padding: '8px 10px' } },
+          h('div', { className: 'rw-label' }, T(`contracts.${key}`)),
+          h('div', {
+            style: {
+              lineHeight: '19px',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              maxHeight: 160,
+              overflow: 'auto',
+              color: empty ? 'var(--dsw-alias-state-warn-primary)' : undefined,
+            },
+          }, empty ? T('report.contractEmpty') : text))
+      })
+      return h('div', { className: 'rw-col', style: { gap: 6 } }, items)
+    }
+
+    function PreflightIntro({ detail, data, confirmed, onToggle, onRun, busy, report }) {
+      const skillsByKey = new Map(data.skills.map(skill => [skill.key, skill]))
+      const needs = new Map()
+      for (const stage of detail.stages) {
+        const skill = skillsByKey.get(stage.skillKey)
+        for (const need of (skill?.requires ?? ['none'])) {
+          if (need === 'none') continue
+          const list = needs.get(need) ?? []
+          list.push(skill?.name ?? stage.skillKey)
+          needs.set(need, list)
+        }
+      }
+      const caps = data.capabilities ?? {}
+      return h('div', { className: 'rw-col', style: { gap: 8 } },
+        h('div', { className: 'rw-hint' }, report === null ? T('preflight.intro') : T('preflight.introAgain')),
+        h('div', { className: 'rw-label' }, T('preflight.components', { count: detail.stages.length })),
+        h('div', { className: 'rw-card', style: { padding: '8px 10px' } },
+          detail.stages.map(stage => h('div', { key: stage.id, className: 'rw-row', style: { gap: 6, padding: '2px 0' } },
+            h('span', { className: 'rw-stage-idx', style: { width: 20 } }, `${stage.index}`),
+            h('span', { className: 'rw-name', style: { fontWeight: 500 } }, stage.title),
+            h('span', { className: 'rw-hint' }, stage.skillKey)))),
+        h('div', { className: 'rw-label' }, T('preflight.tools')),
+        needs.size === 0
+          ? h('div', { className: 'rw-hint' }, T('preflight.noTools'))
+          : h('div', { className: 'rw-col', style: { gap: 4 } },
+            [...needs.entries()].map(([need, users]) => {
+              const cap = caps[need]
+              const ok = cap?.ok === true
+              return h('div', { key: need, className: 'rw-row', style: { gap: 6 } },
+                h(Dot, { status: ok ? 'pass' : 'fail' }),
+                h('span', { className: 'rw-name', style: { fontWeight: 500 } }, need),
+                h('span', { className: 'rw-hint' }, ok ? (cap?.detail ?? T('preflight.available')) : T('preflight.unavailable', { detail: cap?.detail ?? T('preflight.notProbed') })),
+                h('span', { className: 'rw-hint' }, `（${[...new Set(users)].join('、')}）`))
+            })),
+        h('div', { className: 'rw-banner', 'data-tone': 'info' }, T('preflight.outputLanguage', { lang: data.settings.outputLanguageLabel })),
+        report === null
+          ? h('label', {
+            className: 'rw-card',
+            style: { display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer', padding: '9px 11px' },
+          },
+          h('input', { type: 'checkbox', checked: confirmed, onChange: event => onToggle(event.target.checked), style: { marginTop: 3 } }),
+          h('span', null, T('preflight.confirmCheck')))
+          : null,
+        h('div', { className: 'rw-row', style: { justifyContent: 'flex-end' } },
+          h(Btn, {
+            kind: 'primary',
+            disabled: busy || (report === null && confirmed !== true),
+            onClick: onRun,
+            title: report === null && confirmed !== true ? T('preflight.confirmFirst') : undefined,
+          }, busy ? T('preflight.running') : (report === null ? T('preflight.run') : T('preflight.rerun')))))
+    }
+
+    function ReportView({ report, busy, onConfirm, confirmText, confirmDisabled, extra, onAcknowledge, acknowledged }) {
+      const [ack, setAck] = useState(acknowledged === true)
+      if (report === null || report === undefined) return null
+      const fails = report.checks.filter(check => check.status === 'fail')
+      const warns = report.checks.filter(check => check.status === 'warn')
+      const contractsWeak = report.checks.some(check => check.id.startsWith('contracts-') && check.status !== 'pass')
+      const judgeFails = (report.judge?.risks ?? []).filter(risk => risk.level === 'fail')
+      const needsAck = judgeFails.length > 0 && fails.length === 0
+      const canConfirm = confirmDisabled !== true && fails.length === 0 && (needsAck === false || ack === true)
+      // The acknowledgement must reach the Host BEFORE the start call: sending
+      // both at once lets start win the race and report “you never confirmed”.
+      const confirm = useCallback(async () => {
+        if (needsAck === true && onAcknowledge !== undefined) {
+          const done = await onAcknowledge()
+          if (done === false) return
+        }
+        await onConfirm()
+      }, [needsAck, onAcknowledge, onConfirm])
+      const sorted = [...report.checks].sort((a, b) => {
+        const rank = { fail: 0, warn: 1, pass: 2 }
+        return (rank[a.status] ?? 3) - (rank[b.status] ?? 3)
+      })
+      return h('div', { className: 'rw-col', style: { gap: 10 } },
+        h('div', { className: 'rw-banner', 'data-tone': report.ok ? 'ok' : (fails.length > 0 ? 'error' : 'warn') },
+          fails.length > 0
+            ? T('report.failed', { list: fails.map(check => check.label).join('、') })
+            : (report.ok
+              ? T('report.passed', { checks: report.checks.length, warns: warns.length })
+              : T('report.judgeBlocked', { count: judgeFails.length }))),
+        contractsWeak
+          ? h('div', { className: 'rw-banner', 'data-tone': 'warn' }, T('report.contractWarning'))
+          : null,
+        h('div', { className: 'rw-section' }, T('report.contractsTitle')),
+        h(ContractBlock, { contracts: report.contracts }),
+        h('div', { className: 'rw-section' }, T('report.checksTitle', { count: report.checks.length })),
+        h('div', null, sorted.map(check => h('div', { key: check.id, className: 'rw-check' },
+          h(Dot, { status: check.status }),
+          h('div', null,
+            h('div', { className: 'rw-row', style: { gap: 6 } },
+              h('span', { className: 'rw-name', style: { fontWeight: 500 } }, check.label),
+              h(Tag, { tone: check.status === 'pass' ? 'ok' : (check.status === 'fail' ? 'error' : 'warn') }, T(`check.status.${check.status}`))),
+            h('div', { className: 'rw-hint', style: { marginTop: 2, whiteSpace: 'pre-wrap' } }, check.detail))))),
+        h('div', { className: 'rw-section' }, T('report.judgeTitle')),
+        report.judge?.used === true
+          ? h('div', { className: 'rw-card', style: { padding: '8px 10px' } },
+            h('div', { className: 'rw-hint' }, T('report.judgeMeta', { model: report.judge.model ?? '—', count: report.judge.risks.length })),
+            report.judge.risks.length === 0
+              ? h('div', { className: 'rw-hint', style: { marginTop: 4 } }, T('report.judgeClean'))
+              : h('div', { className: 'rw-col', style: { gap: 4, marginTop: 4 } },
+                report.judge.risks.map((risk, index) => h('div', { key: index },
+                  h('span', { className: 'rw-tag', 'data-tone': risk.level === 'fail' ? 'error' : 'warn' }, T(`risk.level.${risk.level}`)),
+                  ' ',
+                  h('span', { style: { fontWeight: 500 } }, risk.title),
+                  h('span', { className: 'rw-hint' }, `—— ${risk.detail}`)))))
+          : h('div', { className: 'rw-banner', 'data-tone': 'info' },
+            T('report.judgeSkipped', { reason: report.judge?.error ?? T('report.judgeNoRoute') })),
+        report.warnings.length === 0 ? null : h(React.Fragment, null,
+          h('div', { className: 'rw-section' }, T('report.warningsTitle')),
+          h('div', { className: 'rw-col', style: { gap: 4 } },
+            report.warnings.map((warning, index) => h('div', { key: index, className: 'rw-hint' }, `· ${warning}`)))),
+        extra ?? null,
+        needsAck
+          ? h('label', { className: 'rw-banner', style: { display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer' }, 'data-tone': 'warn' },
+            h('input', { type: 'checkbox', checked: ack, onChange: event => setAck(event.target.checked), style: { marginTop: 3 } }),
+            h('span', null, T('report.ackCheckbox')))
+          : null,
+        h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', marginTop: 4 } },
+          onConfirm === undefined ? null : h(Btn, {
+            kind: 'primary',
+            disabled: busy === true || canConfirm !== true,
+            onClick: confirm,
+            title: fails.length > 0 ? T('report.blockedTitle') : (needsAck && !ack ? T('report.ackFirst') : undefined),
+          }, confirmText ?? T('report.confirmDefault'))))
+    }
+
+    // ------------------------------------------------------------------ tasks view
+
+    function DeleteDialog({ impact, onCancel, onConfirm, busy }) {
+      const [force, setForce] = useState(false)
+      const blocked = impact.running > 0 && force !== true
+      // Built from separate entries instead of ICU select syntax: the client
+      // substituter only fills `{name}` placeholders, so ICU text would reach
+      // the user verbatim.
+      const extras = []
+      if (impact.children > 0) extras.push(T('delete.summaryChildren', { children: impact.children }))
+      if (impact.running > 0) extras.push(T('delete.summaryRunning', { running: impact.running }))
+      return h(Modal, {
+        title: T('delete.title'),
+        subtitle: T('delete.subtitle'),
+        onClose: onCancel,
+        width: 'min(640px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onCancel }, T('common.cancel')),
+          h(Btn, { kind: 'danger', disabled: busy || blocked, onClick: () => onConfirm(force) }, busy ? T('common.deleting') : T('delete.confirm', { total: impact.total }))),
+      },
+      h('div', { className: 'rw-col', style: { gap: 10 } },
+        h('div', { className: 'rw-banner', 'data-tone': impact.running > 0 ? 'error' : 'warn' },
+          T('delete.summary', { total: impact.total }),
+          extras.length === 0 ? null : ` ${extras.join(T('delete.summaryJoin'))}。`),
+        h('div', { className: 'rw-card', style: { padding: '6px 10px', maxHeight: 220, overflow: 'auto' } },
+          impact.names.map(item => h('div', { key: item.id, className: 'rw-row', style: { gap: 6, padding: '2px 0' } },
+            h('span', { className: 'rw-hint', 'aria-hidden': true }, item.isChild ? '↳' : '•'),
+            h('span', { className: item.isChild ? 'rw-hint' : 'rw-name', style: { fontWeight: item.isChild ? 400 : 500 } }, item.name),
+            h(Tag, { tone: STATUS_TONE[item.status] }, taskStatus(item.status))))),
+        impact.running > 0
+          ? h('label', { className: 'rw-row', style: { gap: 8, cursor: 'pointer' } },
+            h('input', { type: 'checkbox', checked: force, onChange: event => setForce(event.target.checked) }),
+            h('span', null, T('delete.forceCheck')))
+          : h('div', { className: 'rw-hint' }, T('delete.hint'))))
+    }
+
+    function TasksView({ data, onOpen, onRefresh, toast, mode, setMode, selected, setSelected }) {
+      const [busy, setBusy] = useState(false)
+      const [wizard, setWizard] = useState(false)
+      const [preview, setPreview] = useState(null)
+      const [pendingDelete, setPendingDelete] = useState(null)
+
+      const tasks = data.tasks
+      const toggle = useCallback(id => {
+        setSelected(prev => {
+          const next = new Set(prev)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          return next
+        })
+      }, [setSelected])
+      const toggleAll = useCallback(() => {
+        setSelected(prev => (prev.size === tasks.length ? new Set() : new Set(tasks.map(task => task.id))))
+      }, [tasks, setSelected])
+
+      const removeSelected = useCallback(async () => {
+        if (selected.size === 0) return
+        setBusy(true)
+        try {
+          const impact = await apiPost('task.deleteImpact', { taskIds: [...selected] })
+          setPendingDelete({ ids: [...selected], impact })
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [selected, toast])
+
+      return h(React.Fragment, null,
+        h('div', { className: 'rw-toolbar' },
+          h(Btn, { kind: 'primary', onClick: () => setWizard(true) }, T('tasks.new')),
+          h('div', { className: 'rw-row', style: { gap: 4 } },
+            h(Btn, { size: 'sm', kind: mode === 'list' ? 'primary' : 'default', onClick: () => setMode('list') }, T('tasks.list')),
+            h(Btn, { size: 'sm', kind: mode === 'flow' ? 'primary' : 'default', onClick: () => setMode('flow') }, T('tasks.flow'))),
+          h('span', { className: 'rw-hint' }, T('tasks.summary', { total: data.stats.tasks, forks: data.stats.forks })),
+          h('div', { className: 'rw-spacer' }),
+          selected.size === 0 ? null : h(Btn, { kind: 'danger', disabled: busy, onClick: removeSelected }, T('tasks.deleteSelected', { count: selected.size })),
+          h(Btn, { kind: 'ghost', onClick: onRefresh }, T('common.refresh'))),
+        tasks.length === 0
+          ? h(Empty, {
+            title: T('tasks.emptyTitle'),
+            hint: T('tasks.emptyHint'),
+            action: h(Btn, { kind: 'primary', onClick: () => setWizard(true) }, T('tasks.new')),
+          })
+          : (mode === 'list'
+            ? h(TaskTable, {
+              tasks,
+              activeId: null,
+              onOpen: id => onOpen(id),
+              selected,
+              onToggleSelect: toggle,
+              onToggleAll: toggleAll,
+              onPreview: setPreview,
+            })
+            : h(TaskFlow, {
+              tasks,
+              activeId: null,
+              onOpen: id => onOpen(id),
+              selectable: true,
+              selected,
+              onToggleSelect: toggle,
+            })),
+        wizard ? h(CreateTaskWizard, {
+          data,
+          onClose: () => setWizard(false),
+          onCreated: taskId => { setWizard(false); onRefresh(); onOpen(taskId) },
+          toast,
+        }) : null,
+        preview === null ? null : h(Modal, {
+          title: preview.name,
+          subtitle: `${preview.workflowName} · ${taskStatus(preview.status)}`,
+          onClose: () => setPreview(null),
+          footer: h(React.Fragment, null,
+            h(Btn, { onClick: () => setPreview(null) }, T('common.close')),
+            h(Btn, {
+              kind: 'primary',
+              onClick: () => { const id = preview.id; setPreview(null); onOpen(id) },
+            }, T('table.enter'))),
+        }, h('div', { className: 'rw-col' },
+          h(Field, { label: T('preview.folder') }, h('div', { className: 'rw-mono' }, preview.folder)),
+          h(Field, { label: T('preview.workflow') }, h('div', null, preview.workflowName)),
+          h(Field, { label: T('preview.progress') }, h('div', null, T('preview.progressValue', { done: preview.progress.done, total: preview.progress.total, artifacts: preview.progress.artifacts }))),
+          h(Field, { label: T('preview.activeStage') }, h('div', null, preview.activeStage === null ? T('preview.noActiveStage') : preview.activeStage.title)),
+          preview.parentId === null ? null : h(Field, { label: T('preview.forkFrom') }, h('div', null, T('preview.forkValue', { index: preview.forkStage ?? 0 }))),
+          h(Field, { label: T('preview.times') }, h('div', { className: 'rw-hint' }, `${fmtTime(preview.createdAt)} / ${fmtTime(preview.updatedAt)}`)),
+          h(Field, { label: T('preview.validation') },
+            h('div', null, preview.lastValidation === null
+              ? T('preview.neverValidated')
+              : T('preview.validatedAt', { result: preview.lastValidation.ok ? T('preview.passed') : T('preview.failed'), at: fmtTime(preview.lastValidation.at) }))))),
+        pendingDelete === null ? null : h(DeleteDialog, {
+          impact: pendingDelete.impact,
+          busy,
+          onCancel: () => setPendingDelete(null),
+          onConfirm: async force => {
+            setBusy(true)
+            try {
+              const result = await apiPost('task.delete', { taskIds: pendingDelete.ids, force })
+              toast(T('toast.deleted', { count: result.deleted }))
+              setSelected(new Set())
+              setPendingDelete(null)
+              onRefresh()
+            } catch (error) {
+              toast(String(error.message ?? error), 'error')
+            } finally {
+              setBusy(false)
+            }
+          },
+        }))
+    }
+
+    // -------------------------------------------------------------------- wizard
+
+    function DirPicker({ value, onChange, onClose }) {
+      const [path, setPath] = useState(value ?? '')
+      const [listing, setListing] = useState(null)
+      const [error, setError] = useState(null)
+      const [busy, setBusy] = useState(false)
+
+      const load = useCallback(async target => {
+        setBusy(true)
+        setError(null)
+        try {
+          const result = await apiGet(`/dir?path=${encodeURIComponent(target ?? '')}`)
+          setListing(result)
+          if (result.path !== '') setPath(result.path)
+        } catch (err) {
+          setError(String(err.message ?? err))
+        } finally {
+          setBusy(false)
+        }
+      }, [])
+
+      useEffect(() => { load(value ?? '') }, [load, value])
+
+      return h(Modal, {
+        title: T('dir.title'),
+        subtitle: T('dir.subtitle'),
+        onClose,
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onClose }, T('common.cancel')),
+          h(Btn, {
+            kind: 'primary',
+            disabled: path.trim() === '' || busy,
+            onClick: () => { onChange(path.trim()); onClose() },
+          }, T('dir.use'))),
+      },
+      h('div', { className: 'rw-col' },
+        h('div', { className: 'rw-row' },
+          h('input', { className: 'rw-input rw-mono', value: path, onChange: event => setPath(event.target.value), placeholder: T('dir.placeholder') }),
+          h(Btn, { onClick: () => load(path) }, T('dir.open')),
+          h(Btn, { onClick: () => load('') }, T('dir.drives'))),
+        error === null ? null : h('div', { className: 'rw-banner', 'data-tone': 'error' }, error),
+        busy ? h(Spinner) : null,
+        listing === null ? null : h('div', { className: 'rw-card', style: { padding: '6px 8px' } },
+          h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, listing.path === '' ? T('dir.chooseDrive') : listing.path),
+          h('div', { className: 'rw-scroll' },
+            listing.parent === null ? null : h('div', { className: 'rw-chip', style: { margin: 3 }, onClick: () => load(listing.parent) }, T('dir.parent')),
+            listing.dirs.map(dir => h('div', {
+              key: dir.path,
+              className: 'rw-chip',
+              style: { margin: 3, display: 'inline-flex' },
+              onClick: () => load(dir.path),
+            }, dir.name))))))
+    }
+
+    function SkillChainBuilder({ skills, value, onChange, categories }) {
+      const [category, setCategory] = useState('all')
+      const byKey = useMemo(() => new Map(skills.map(skill => [skill.key, skill])), [skills])
+      const filtered = skills.filter(skill => category === 'all' || skill.category === category)
+      const move = (index, delta) => {
+        const next = value.slice()
+        const target = index + delta
+        if (target < 0 || target >= next.length) return
+        const temp = next[index]
+        next[index] = next[target]
+        next[target] = temp
+        onChange(next)
+      }
+      return h('div', { className: 'rw-split' },
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-row', style: { marginBottom: 6 } },
+            h('span', { className: 'rw-label' }, T('chain.available')),
+            h('div', { className: 'rw-spacer' }),
+            h('select', { className: 'rw-select', style: { width: 150 }, value: category, onChange: event => setCategory(event.target.value) },
+              h('option', { value: 'all' }, T('chain.allCategories')),
+              Object.entries(categories ?? {}).map(([key, label]) => h('option', { key, value: key }, label)))),
+          h('div', { className: 'rw-scroll' },
+            filtered.map(skill => h('div', {
+              key: skill.key,
+              className: 'rw-check',
+              style: { cursor: 'pointer' },
+              onClick: () => onChange([...value, skill.key]),
+            },
+            h('div', null,
+              h('div', { className: 'rw-row', style: { gap: 6 } },
+                h('span', { className: 'rw-name', style: { fontWeight: 500 } }, skill.name),
+                skill.recommended === true ? h(Tag, { tone: 'brand' }, T('skill.recommendedShort')) : null,
+                h(Tag, null, skill.categoryLabel ?? skill.category)),
+              h('div', { className: 'rw-hint', style: { marginTop: 2 } }, skill.description)))))),
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-row', style: { marginBottom: 6 } },
+            h('span', { className: 'rw-label' }, T('chain.order', { count: value.length })),
+            h('div', { className: 'rw-spacer' }),
+            h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onChange([]) }, T('chain.clear'))),
+          value.length === 0
+            ? h('div', { className: 'rw-hint' }, T('chain.empty'))
+            : value.map((key, index) => {
+              const skill = byKey.get(key)
+              return h('div', { key: `${key}-${index}`, className: 'rw-check' },
+                h('span', { className: 'rw-stage-idx', style: { width: 20 } }, `${index + 1}`),
+                h('div', { style: { flex: 1 } },
+                  h('div', { className: 'rw-name', style: { fontWeight: 500 } }, skill?.name ?? key),
+                  h('div', { className: 'rw-hint' }, `${skill?.categoryLabel ?? skill?.category ?? ''} · ${(skill?.requires ?? ['none']).join(' / ')}`)),
+                h(Btn, { size: 'sm', kind: 'ghost', title: T('chain.up'), onClick: () => move(index, -1) }, '↑'),
+                h(Btn, { size: 'sm', kind: 'ghost', title: T('chain.down'), onClick: () => move(index, 1) }, '↓'),
+                h(Btn, { size: 'sm', kind: 'ghost', title: T('chain.remove'), onClick: () => onChange(value.filter((_, i) => i !== index)) }, '✕'))
+            })))
+    }
+
+    const BLANK_SKILL = {
+      key: '', name: '', description: '', whenToUse: '', category: 'core',
+      requires: ['none'], content: '# \n',
+    }
+
+    function CreateTaskWizard({ data, onClose, onCreated, toast }) {
+      const categories = data.categoryLabels ?? {}
+      const [step, setStep] = useState(0)
+      const [name, setName] = useState('')
+      const [folder, setFolder] = useState('')
+      const [picking, setPicking] = useState(false)
+      const [mode, setMode] = useState('builtin')
+      const [workflowId, setWorkflowId] = useState(data.workflows.find(workflow => workflow.builtin)?.id ?? data.workflows[0]?.id ?? '')
+      const [skillKeys, setSkillKeys] = useState([])
+      const [wlName, setWlName] = useState('')
+      const [saveAs, setSaveAs] = useState(true)
+      const [contracts, setContracts] = useState({ review: '', acceptance: '', exit: '' })
+      const [busy, setBusy] = useState(false)
+
+      const chosen = data.workflows.find(workflow => workflow.id === workflowId)
+      const ready = name.trim() !== '' && folder.trim() !== ''
+      const canGoNext = step === 0 ? ready : (step === 1 ? (mode === 'builtin' ? chosen !== undefined : skillKeys.length > 0) : true)
+
+      const submit = useCallback(async () => {
+        setBusy(true)
+        try {
+          const payload = mode === 'builtin'
+            ? { name: name.trim(), folder: folder.trim(), workflowId }
+            : {
+              name: name.trim(),
+              folder: folder.trim(),
+              skillKeys,
+              workflowName: wlName.trim() || T('wizard.defaultComboName', { name: name.trim() }),
+              contracts,
+              saveWorkflow: saveAs,
+            }
+          const result = await apiPost('task.create', payload)
+          toast(T('toast.taskCreated'))
+          onCreated(result.taskId)
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [name, folder, mode, workflowId, skillKeys, wlName, contracts, saveAs, toast, onCreated])
+
+      return h(Modal, {
+        title: T('wizard.title'),
+        subtitle: T('wizard.subtitle'),
+        onClose,
+        width: 'min(920px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          step === 0 ? null : h(Btn, { onClick: () => setStep(step - 1), disabled: busy }, T('wizard.prev')),
+          step < 2
+            ? h(Btn, { kind: 'primary', disabled: !canGoNext, onClick: () => setStep(step + 1) }, T('wizard.next'))
+            : h(Btn, { kind: 'primary', disabled: busy || !canGoNext, onClick: submit }, busy ? T('common.creating') : T('wizard.create'))),
+      },
+      h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 12, flexWrap: 'wrap' } },
+        ['basic', 'workflow', 'review'].map((label, index) => h(Tag, { key: label, tone: index === step ? 'brand' : undefined }, `${index + 1} ${T(`wizard.step.${label}`)}`))),
+      step === 0 ? h('div', null,
+        h(Field, { label: T('wizard.name') }, h('input', { className: 'rw-input', value: name, onChange: event => setName(event.target.value), placeholder: T('wizard.namePlaceholder') })),
+        h(Field, { label: T('wizard.folder'), hint: T('wizard.folderHint') },
+          h('div', { className: 'rw-row' },
+            h('input', { className: 'rw-input rw-mono', value: folder, onChange: event => setFolder(event.target.value), placeholder: T('dir.placeholder') }),
+            h(Btn, { onClick: () => setPicking(true) }, T('wizard.browse')))),
+        picking ? h(DirPicker, { value: folder, onChange: setFolder, onClose: () => setPicking(false) }) : null) : null,
+      step === 1 ? h('div', null,
+        h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 8 } },
+          h(Btn, { size: 'sm', kind: mode === 'builtin' ? 'primary' : 'default', onClick: () => setMode('builtin') }, T('wizard.useWorkflow')),
+          h(Btn, { size: 'sm', kind: mode === 'custom' ? 'primary' : 'default', onClick: () => setMode('custom') }, T('wizard.compose'))),
+        mode === 'builtin'
+          ? h('div', { className: 'rw-grid', style: { gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' } },
+            data.workflows.map(workflow => h('div', {
+              key: workflow.id,
+              className: 'rw-card',
+              style: {
+                cursor: 'pointer',
+                borderColor: workflow.id === workflowId ? 'var(--dsw-alias-brand-primary)' : undefined,
+                boxShadow: workflow.id === workflowId ? '0 0 0 1px var(--dsw-alias-brand-primary) inset' : undefined,
+              },
+              onClick: () => setWorkflowId(workflow.id),
+            },
+            h('div', { className: 'rw-row', style: { gap: 6 } },
+              h('span', { className: 'rw-name' }, workflow.name),
+              workflow.builtin ? h(Tag, { tone: 'brand' }, T('workflow.builtin')) : h(Tag, null, T('common.custom'))),
+            h('div', { className: 'rw-hint', style: { margin: '5px 0 7px', lineHeight: '18px', minHeight: 36 } }, workflow.description || T('common.noDescription')),
+            h('div', { className: 'rw-hint' }, T('wizard.stepsSummary', { count: workflow.steps.length, chain: workflow.steps.map(step => step.title).join(' → ') })))))
+          : h('div', null,
+            h(SkillChainBuilder, { skills: data.skills, value: skillKeys, onChange: setSkillKeys, categories }),
+            h('div', { className: 'rw-row', style: { marginTop: 10 } },
+              h('input', { className: 'rw-input', value: wlName, onChange: event => setWlName(event.target.value), placeholder: T('wizard.comboName') }),
+              h('label', { className: 'rw-row', style: { gap: 6, whiteSpace: 'nowrap' } },
+                h('input', { type: 'checkbox', checked: saveAs, onChange: event => setSaveAs(event.target.checked) }),
+                h('span', { className: 'rw-hint' }, T('wizard.saveAs'))))),
+        h('div', { className: 'rw-section' }, T('wizard.contractsTitle')),
+        h(Field, { label: T('contracts.reviewHint') },
+          h('textarea', { className: 'rw-textarea', value: contracts.review, onChange: event => setContracts({ ...contracts, review: event.target.value }), placeholder: T('wizard.reviewPlaceholder') })),
+        h(Field, { label: T('contracts.acceptanceHint') },
+          h('textarea', { className: 'rw-textarea', value: contracts.acceptance, onChange: event => setContracts({ ...contracts, acceptance: event.target.value }), placeholder: T('wizard.acceptancePlaceholder') })),
+        h(Field, { label: T('contracts.exitHint') },
+          h('textarea', { className: 'rw-textarea', value: contracts.exit, onChange: event => setContracts({ ...contracts, exit: event.target.value }), placeholder: T('wizard.exitPlaceholder') }))) : null,
+      step === 2 ? h('div', { className: 'rw-col' },
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-label' }, T('wizard.summaryTask')),
+          h('div', { className: 'rw-name', style: { fontSize: 15 } }, name.trim() || T('common.untitled')),
+          h('div', { className: 'rw-mono rw-muted', style: { marginTop: 4, wordBreak: 'break-all' } }, folder || T('wizard.noFolder'))),
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-label' }, T('wizard.summaryWorkflow')),
+          h('div', { className: 'rw-name' }, mode === 'builtin' ? (chosen?.name ?? '—') : (wlName.trim() || T('wizard.defaultComboName', { name: name.trim() }))),
+          h('div', { className: 'rw-hint', style: { marginTop: 4 } },
+            (mode === 'builtin' ? (chosen?.steps ?? []).map(step => step.title) : skillKeys.map(key => data.skills.find(skill => skill.key === key)?.name ?? key)).join(' → ')),
+          mode === 'custom' ? h('div', { className: 'rw-hint', style: { marginTop: 4 } }, saveAs ? T('wizard.savedHint') : T('wizard.notSavedHint')) : null),
+        h('div', { className: 'rw-banner', 'data-tone': 'warn' }, T('wizard.warning'))) : null)
+    }
+
+    // -------------------------------------------------------------------- detail
+
+    function StageCard({ stage, active, onSelect, onFork }) {
+      return h('div', {
+        className: 'rw-stage',
+        'data-active': active ? '1' : '0',
+        'data-status': stage.status,
+        onClick: () => onSelect(stage.index),
+      },
+      h('div', { className: 'rw-row', style: { gap: 6 } },
+        h('span', { className: 'rw-stage-idx' }, T('stage.index', { index: stage.index })),
+        h('div', { className: 'rw-spacer' }),
+        stage.inherited === true ? h(Tag, { tone: 'brand' }, T('stage.inherited')) : null,
+        h(Tag, { tone: stage.status === 'done' ? 'ok' : (stage.status === 'failed' ? 'error' : (stage.status === 'running' ? 'brand' : undefined)) }, stageStatus(stage.status))),
+      h('div', { className: 'rw-name rw-cell-clip', style: { margin: '6px 0 3px' } }, stage.title),
+      h('div', { className: 'rw-hint', style: { minHeight: 17 } }, T('stage.artifacts', { count: stage.artifacts.length })),
+      h('div', { className: 'rw-row', style: { marginTop: 6 } },
+        stage.status === 'done' ? h(Btn, {
+          size: 'sm',
+          kind: 'ghost',
+          onClick: event => { event.stopPropagation(); onFork(stage.index) },
+        }, T('stage.fork')) : null))
+    }
+
+    function ContractEditor({ detail, onSave, busy }) {
+      const [open, setOpen] = useState(false)
+      const [draft, setDraft] = useState(null)
+      const locked = detail.status === 'running' || detail.status === 'completed'
+      useEffect(() => { setDraft(null) }, [detail.preflight?.at])
+      if (locked) return null
+      const current = draft ?? detail.preflight?.contracts ?? { review: '', acceptance: '', exit: '' }
+      return h('div', { className: 'rw-card', style: { marginTop: 10 } },
+        h('div', { className: 'rw-row', style: { marginBottom: open ? 8 : 0 } },
+          h('div', { style: { flex: 1 } },
+            h('div', { className: 'rw-label' }, T('contractEditor.title')),
+            h('div', { className: 'rw-hint' }, T('contractEditor.hint'))),
+          h(Btn, { size: 'sm', onClick: () => setOpen(!open) }, open ? T('contractEditor.collapse') : T('contractEditor.edit'))),
+        open
+          ? h('div', { className: 'rw-col', style: { gap: 8 } },
+            h(Field, { label: T('contracts.reviewHint') },
+              h('textarea', { className: 'rw-textarea', value: current.review, onChange: event => setDraft({ ...current, review: event.target.value }), placeholder: T('wizard.reviewPlaceholder') })),
+            h(Field, { label: T('contracts.acceptanceHint') },
+              h('textarea', { className: 'rw-textarea', value: current.acceptance, onChange: event => setDraft({ ...current, acceptance: event.target.value }), placeholder: T('wizard.acceptancePlaceholder') })),
+            h(Field, { label: T('contracts.exitHint') },
+              h('textarea', { className: 'rw-textarea', value: current.exit, onChange: event => setDraft({ ...current, exit: event.target.value }), placeholder: T('wizard.exitPlaceholder') })),
+            h('div', { className: 'rw-row', style: { justifyContent: 'flex-end' } },
+              h(Btn, { size: 'sm', onClick: () => { setDraft(null); setOpen(false) } }, T('common.cancel')),
+              h(Btn, { size: 'sm', kind: 'primary', disabled: busy === true || draft === null, onClick: () => onSave(current) }, T('contractEditor.save'))))
+          : null)
+    }
+
+    function FamilyGraph({ tasks, activeId, onOpen }) {
+      if (tasks.length <= 1) return h('div', { className: 'rw-hint' }, T('family.none'))
+      return h(TaskFlow, { tasks, activeId, onOpen })
+    }
+
+    function TaskDetail({ taskId, data, onBack, onRefresh, toast }) {
+      const [detail, setDetail] = useState(null)
+      const [error, setError] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [report, setReport] = useState(null)
+      const [selected, setSelected] = useState(1)
+      const [summary, setSummary] = useState('')
+      const [artifacts, setArtifacts] = useState([{ path: '', note: '' }])
+      const [forkAt, setForkAt] = useState(null)
+      const [confirmed, setConfirmed] = useState(false)
+      const [acknowledged, setAcknowledged] = useState(false)
+
+      const load = useCallback(async () => {
+        try {
+          const result = await apiGet(`/task?id=${encodeURIComponent(taskId)}`)
+          setDetail(result.task)
+          setError(null)
+          setReport(result.task.preflight ?? null)
+          setAcknowledged(result.task.preflight?.acknowledged === true)
+        } catch (err) {
+          setError(String(err.message ?? err))
+        }
+      }, [taskId])
+
+      useEffect(() => { load() }, [load])
+      useEffect(() => {
+        const timer = setInterval(() => { load() }, 6000)
+        return () => clearInterval(timer)
+      }, [load])
+
+      const family = useMemo(() => {
+        if (detail === null) return []
+        return data.tasks.filter(task => task.rootId === detail.rootId)
+      }, [data.tasks, detail])
+
+      const stage = detail?.stages.find(item => item.index === selected) ?? detail?.stages[0] ?? null
+
+      const act = useCallback(async (type, payload, message) => {
+        setBusy(true)
+        try {
+          const result = await apiPost(type, payload)
+          if (message !== undefined) toast(message)
+          await load()
+          onRefresh()
+          return result
+        } catch (err) {
+          toast(String(err.message ?? err), 'error')
+          return null
+        } finally {
+          setBusy(false)
+        }
+      }, [load, onRefresh, toast])
+
+      const runValidation = useCallback(async () => {
+        setBusy(true)
+        try {
+          const result = await apiPost('task.validate', { taskId })
+          setReport(result.report)
+          setAcknowledged(false)
+          await load()
+          toast(result.report.ok ? T('toast.validationPassed') : T('toast.validationFailed'))
+        } catch (err) {
+          toast(String(err.message ?? err), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [taskId, load, toast])
+
+      const completeStage = useCallback(async () => {
+        if (stage === null) return
+        const list = artifacts.filter(item => item.path.trim() !== '')
+        const result = await act('task.stage.complete', {
+          taskId,
+          index: stage.index,
+          summary: summary.trim(),
+          artifacts: list,
+        }, T('toast.stageCompleted'))
+        if (result !== null) {
+          setSummary('')
+          setArtifacts([{ path: '', note: '' }])
+          setSelected(Math.min(detail.stages.length, stage.index + 1))
+        }
+      }, [act, taskId, stage, summary, artifacts, detail])
+
+      if (error !== null) {
+        return h('div', null,
+          h('div', { className: 'rw-banner', 'data-tone': 'error' }, error),
+          h(Btn, { onClick: onBack }, T('common.back')))
+      }
+      if (detail === null) return h(Spinner)
+
+      const fails = report?.checks?.filter(check => check.status === 'fail') ?? []
+      const canStart = (detail.status === 'draft' || detail.status === 'failed') && report !== null && fails.length === 0
+
+      return h(React.Fragment, null,
+        h('div', { className: 'rw-toolbar' },
+          h(Btn, { kind: 'ghost', onClick: onBack }, `← ${T('common.back')}`),
+          h('div', null,
+            h('div', { className: 'rw-title' }, detail.name),
+            h('div', { className: 'rw-subtitle' }, `${detail.workflowName} · ${detail.folder}`)),
+          h('div', { className: 'rw-spacer' }),
+          h(Tag, { tone: STATUS_TONE[detail.status] }, taskStatus(detail.status)),
+          detail.inheritedFrom === null ? null : h(Tag, { tone: 'brand' }, T('taskDetail.inheritedTag', { index: detail.inheritedFrom.stageIndex })),
+          h(Btn, { onClick: () => { load(); onRefresh() } }, T('common.refresh'))),
+        h('div', { className: 'rw-section' }, T('taskDetail.stagesTitle')),
+        h('div', { className: 'rw-stage-rail' },
+          detail.stages.map(item => h(StageCard, {
+            key: item.id,
+            stage: item,
+            active: stage !== null && item.index === stage.index,
+            onSelect: setSelected,
+            onFork: index => setForkAt(index),
+          }))),
+        h('div', { className: 'rw-split' },
+          h('div', { className: 'rw-card' },
+            stage === null ? h(Empty, { title: T('taskDetail.noStages') }) : h('div', { className: 'rw-col' },
+              h('div', { className: 'rw-row', style: { flexWrap: 'wrap' } },
+                h('span', { className: 'rw-name' }, T('taskDetail.stageTitle', { index: stage.index, title: stage.title })),
+                h(Tag, null, stage.skillKey),
+                h(Tag, { tone: stage.status === 'done' ? 'ok' : (stage.status === 'running' ? 'brand' : undefined) }, stageStatus(stage.status))),
+              stage.gate === '' ? null : h('div', { className: 'rw-hint' }, T('taskDetail.gate', { gate: stage.gate })),
+              detail.status === 'running' && stage.status === 'running'
+                ? h(React.Fragment, null,
+                  h(Field, { label: T('taskDetail.summaryLabel') },
+                    h('textarea', { className: 'rw-textarea', value: summary, onChange: event => setSummary(event.target.value), placeholder: T('taskDetail.summaryPlaceholder') })),
+                  h(Field, { label: T('taskDetail.artifactsLabel') },
+                    h('div', { className: 'rw-col', style: { gap: 6 } },
+                      artifacts.map((item, index) => h('div', { key: index, className: 'rw-row' },
+                        h('input', {
+                          className: 'rw-input rw-mono',
+                          value: item.path,
+                          placeholder: T('taskDetail.artifactPlaceholder'),
+                          onChange: event => {
+                            const next = artifacts.slice()
+                            next[index] = { ...next[index], path: event.target.value }
+                            setArtifacts(next)
+                          },
+                        }),
+                        h(Btn, { size: 'sm', kind: 'ghost', title: T('chain.remove'), onClick: () => setArtifacts(artifacts.filter((_, i) => i !== index)) }, '✕'))),
+                      h(Btn, { size: 'sm', onClick: () => setArtifacts([...artifacts, { path: '', note: '' }]) }, T('taskDetail.addArtifact')))),
+                  h('div', { className: 'rw-row' },
+                    h(Btn, { kind: 'primary', disabled: busy, onClick: completeStage }, T('taskDetail.completeStage')),
+                    h(Btn, { kind: 'danger', disabled: busy, onClick: () => act('task.stage.complete', { taskId, index: stage.index, summary: summary.trim(), failed: true }, T('toast.stageFailed')) }, T('taskDetail.failStage'))))
+                : h('div', { className: 'rw-col' },
+                  h(Field, { label: T('taskDetail.summaryTitle') }, h('div', { style: { whiteSpace: 'pre-wrap', lineHeight: '20px' } }, stage.summary === '' ? T('common.none') : stage.summary)),
+                  h(Field, { label: T('taskDetail.artifactsTitle') },
+                    stage.artifacts.length === 0
+                      ? h('div', { className: 'rw-hint' }, T('taskDetail.noArtifacts'))
+                      : h('div', { className: 'rw-col', style: { gap: 4 } },
+                        stage.artifacts.map(artifact => h('div', { key: artifact.id, className: 'rw-mono', style: { wordBreak: 'break-all' } }, artifact.path)))),
+                  stage.status === 'done'
+                    ? h('div', null, h(Btn, { size: 'sm', onClick: () => setForkAt(stage.index) }, T('taskDetail.forkHere')))
+                    : null))),
+          h('div', { className: 'rw-card' },
+            h('div', { className: 'rw-row', style: { marginBottom: 6 } },
+              h('span', { className: 'rw-label' }, T('preflight.title')),
+              h('div', { className: 'rw-spacer' }),
+              h('span', { className: 'rw-hint' }, detail.status === 'draft' ? T('preflight.twoSteps') : '')),
+            h(PreflightIntro, { detail, data, confirmed, onToggle: setConfirmed, onRun: runValidation, busy, report }),
+            report === null
+              ? null
+              : h(ReportView, {
+                report,
+                busy,
+                acknowledged,
+                confirmText: detail.status === 'failed' ? T('taskDetail.resume') : T('report.confirmDefault'),
+                confirmDisabled: !canStart,
+                onAcknowledge: async () => {
+                  try {
+                    await apiPost('task.acknowledge', { taskId })
+                    setAcknowledged(true)
+                    toast(T('toast.acknowledged'))
+                    return true
+                  } catch (error) {
+                    toast(String(error.message ?? error), 'error')
+                    return false
+                  }
+                },
+                onConfirm: () => act('task.start', { taskId }, T('toast.started')),
+                extra: (detail.status === 'completed' || detail.status === 'running')
+                  ? h('div', { className: 'rw-banner', 'data-tone': 'info' },
+                    detail.status === 'completed' ? T('taskDetail.completedNote') : T('taskDetail.runningNote', { title: detail.activeStage?.title ?? '' }))
+                  : null,
+              }))),
+        h(ContractEditor, {
+          detail,
+          busy,
+          onSave: async contracts => {
+            setBusy(true)
+            try {
+              await apiPost('task.snapshot.update', { taskId, contracts })
+              toast(T('toast.contractsSaved'))
+              await load()
+              onRefresh()
+              await runValidation()
+            } catch (error) {
+              toast(String(error.message ?? error), 'error')
+            } finally {
+              setBusy(false)
+            }
+          },
+        }),
+        h('div', { className: 'rw-section' }, T('taskDetail.familyTitle', { count: family.length })),
+        h('div', { className: 'rw-card', style: { padding: 8 } },
+          h(FamilyGraph, {
+            tasks: family,
+            activeId: detail.id,
+            onOpen: id => {
+              if (id !== detail.id) window.dispatchEvent(new CustomEvent('rw-open-task', { detail: id }))
+            },
+          })),
+        h('div', { className: 'rw-section' }, T('taskDetail.eventsTitle')),
+        h('div', { className: 'rw-card', style: { maxHeight: 180, overflow: 'auto' } },
+          (detail.events ?? []).length === 0
+            ? h('div', { className: 'rw-hint' }, T('taskDetail.noEvents'))
+            : (detail.events ?? []).slice(-30).reverse().map((event, index) => h('div', { key: index, className: 'rw-row', style: { gap: 8, padding: '3px 0' } },
+              h('span', { className: 'rw-hint rw-mono' }, fmtTime(event.at)),
+              h('span', null, event.text)))),
+        forkAt === null ? null : h(ForkDialog, {
+          taskId,
+          detail,
+          stageIndex: forkAt,
+          onClose: () => setForkAt(null),
+          onCreated: childId => { setForkAt(null); onRefresh(); window.dispatchEvent(new CustomEvent('rw-open-task', { detail: childId })) },
+          toast,
+        }))
+    }
+
+    function ForkDialog({ taskId, detail, stageIndex, onClose, onCreated, toast }) {
+      const [phase, setPhase] = useState('confirm')
+      const [report, setReport] = useState(null)
+      const [childId, setChildId] = useState(null)
+      const [created, setCreated] = useState(false)
+      const [busy, setBusy] = useState(false)
+
+      const run = useCallback(async () => {
+        setBusy(true)
+        try {
+          const result = await apiPost('task.fork', { taskId, stageIndex })
+          setReport(result.report)
+          setCreated(result.created === true)
+          setChildId(result.taskId ?? null)
+          setPhase('report')
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [taskId, stageIndex, toast])
+
+      const startChild = useCallback(async () => {
+        if (childId === null) return
+        setBusy(true)
+        try {
+          await apiPost('task.start', { taskId: childId })
+          toast(T('toast.forkStarted'))
+          onCreated(childId)
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [childId, toast, onCreated])
+
+      const discard = useCallback(async () => {
+        if (childId === null) { onClose(); return }
+        setBusy(true)
+        try {
+          await apiPost('task.delete', { taskIds: [childId], force: true })
+          toast(T('toast.forkDiscarded'))
+          onClose()
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [childId, toast, onClose])
+
+      // Nothing was created, so the only sensible action is to go back and fix
+      // the parent (an unfinished or evidence-less stage cannot be inherited).
+      if (phase === 'report' && created !== true) {
+        const fails = report.checks.filter(check => check.status === 'fail')
+        return h(Modal, {
+          title: T('fork.refusedTitle'),
+          subtitle: T('fork.refusedSubtitle', { index: stageIndex }),
+          onClose,
+          width: 'min(720px, calc(100vw - 48px))',
+          footer: h(Btn, { onClick: onClose }, T('fork.backToTask')),
+        },
+        h('div', { className: 'rw-col', style: { gap: 10 } },
+          h('div', { className: 'rw-banner', 'data-tone': 'error' }, T('fork.refusedBody', { list: fails.map(check => check.label).join('、') })),
+          h(ReportView, { report, busy }),
+          h('div', { className: 'rw-hint' }, T('fork.refusedHint'))))
+      }
+
+      return h(Modal, {
+        title: T('fork.title', { index: stageIndex }),
+        subtitle: T('fork.subtitle'),
+        onClose,
+        width: 'min(760px, calc(100vw - 48px))',
+        footer: phase === 'confirm'
+          ? h(React.Fragment, null,
+            h(Btn, { onClick: onClose }, T('common.cancel')),
+            h(Btn, { kind: 'primary', disabled: busy, onClick: run }, busy ? T('fork.running') : T('fork.run')))
+          : h(React.Fragment, null,
+            h(Btn, { kind: 'danger', disabled: busy, onClick: discard }, T('fork.discard')),
+            h(Btn, { onClick: () => onCreated(childId) }, T('fork.later')),
+            h(Btn, {
+              kind: 'primary',
+              disabled: busy || report === null || report.ok !== true,
+              onClick: startChild,
+              title: report !== null && report.ok !== true ? T('report.ackFirst') : undefined,
+            }, busy ? T('fork.starting') : T('fork.start'))),
+      },
+      phase === 'confirm'
+        ? h('div', { className: 'rw-col' },
+          h('div', { className: 'rw-hint' }, T('fork.inheritList')),
+          h('div', { className: 'rw-card', style: { padding: '8px 10px' } },
+            detail.stages.slice(0, stageIndex).map(stage => h('div', { key: stage.id, className: 'rw-row', style: { gap: 6, padding: '3px 0' } },
+              h(Tag, { tone: stage.status === 'done' ? 'ok' : 'warn' }, stageStatus(stage.status)),
+              h('span', { className: 'rw-name', style: { fontWeight: 500 } }, stage.title),
+              h('span', { className: 'rw-hint' }, T('stage.artifacts', { count: stage.artifacts.length }))))),
+          h('div', { className: 'rw-banner', 'data-tone': 'info' }, T('fork.note')))
+        : h(ReportView, {
+          report,
+          busy,
+          confirmText: T('fork.start'),
+          onConfirm: startChild,
+          confirmDisabled: report === null || report.ok !== true,
+          onAcknowledge: created !== true ? undefined : async () => {
+            if (childId === null) return false
+            try {
+              await apiPost('task.acknowledge', { taskId: childId })
+              toast(T('toast.acknowledged'))
+              return true
+            } catch (error) {
+              toast(String(error.message ?? error), 'error')
+              return false
+            }
+          },
+          extra: h('div', { className: 'rw-hint' }, T('fork.created', { id: String(childId ?? '').slice(-6) })),
+        }))
+    }
+
+    // -------------------------------------------------------------------- skills
+
+    function SkillEditor({ initial, categories, busy, onCancel, onSave }) {
+      const isNew = initial.id === undefined
+      const [form, setForm] = useState({
+        id: initial.id,
+        key: initial.key ?? '',
+        name: initial.name ?? '',
+        description: initial.description ?? '',
+        whenToUse: initial.whenToUse ?? '',
+        category: initial.category ?? 'core',
+        requires: initial.requires ?? ['none'],
+        content: initial.content ?? '',
+      })
+      const toggleRequire = value => {
+        const set = new Set(form.requires.filter(item => item !== 'none'))
+        if (set.has(value)) set.delete(value)
+        else set.add(value)
+        setForm({ ...form, requires: set.size === 0 ? ['none'] : [...set] })
+      }
+      return h(Modal, {
+        title: isNew ? T('skillEditor.newTitle') : T('skillEditor.editTitle'),
+        subtitle: isNew ? T('skillEditor.newSubtitle') : T('skillEditor.editSubtitle'),
+        onClose: onCancel,
+        width: 'min(900px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onCancel }, T('common.cancel')),
+          h(Btn, { kind: 'primary', disabled: busy || form.name.trim() === '' || form.content.trim() === '', onClick: () => onSave(form) }, busy ? T('common.saving') : T('common.save'))),
+      },
+      h('div', { className: 'rw-col' },
+        h('div', { className: 'rw-split' },
+          h(Field, { label: T('skillEditor.name') }, h('input', { className: 'rw-input', value: form.name, onChange: event => setForm({ ...form, name: event.target.value }) })),
+          h(Field, { label: T('skillEditor.key'), hint: T('skillEditor.keyHint') },
+            h('input', { className: 'rw-input rw-mono', value: form.key, disabled: !isNew, onChange: event => setForm({ ...form, key: event.target.value }), placeholder: 'rh-my-skill' }))),
+        h(Field, { label: T('skillEditor.description') }, h('input', { className: 'rw-input', value: form.description, onChange: event => setForm({ ...form, description: event.target.value }) })),
+        h(Field, { label: T('skillEditor.whenToUse') }, h('input', { className: 'rw-input', value: form.whenToUse, onChange: event => setForm({ ...form, whenToUse: event.target.value }) })),
+        h('div', { className: 'rw-row', style: { gap: 12, alignItems: 'flex-start', flexWrap: 'wrap' } },
+          h(Field, { label: T('skillEditor.category') },
+            h('select', { className: 'rw-select', value: form.category, onChange: event => setForm({ ...form, category: event.target.value }) },
+              Object.entries(categories ?? {}).map(([key, label]) => h('option', { key, value: key }, label)))),
+          h(Field, { label: T('skillEditor.requires') },
+            h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+              ['none', 'web', 'llm', 'filesystem', 'tex', 'python', 'lean', 'git'].map(value => h('span', {
+                key: value,
+                className: 'rw-chip',
+                'data-on': form.requires.includes(value) ? '1' : '0',
+                role: 'button',
+                tabIndex: 0,
+                onClick: () => toggleRequire(value),
+                onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleRequire(value) } },
+              }, T(`requires.${value}`)))))),
+        h(Field, { label: T('skillEditor.content') },
+          h('textarea', { className: 'rw-textarea', style: { minHeight: 220 }, 'data-mono': '1', value: form.content, onChange: event => setForm({ ...form, content: event.target.value }) }))))
+    }
+
+    function SkillsView({ data, toast, onRefresh }) {
+      const [editing, setEditing] = useState(null)
+      const [viewing, setViewing] = useState(null)
+      const [detail, setDetail] = useState(null)
+      const [busy, setBusy] = useState(false)
+
+      const open = useCallback(async skillId => {
+        try {
+          const result = await apiGet(`/skill?id=${encodeURIComponent(skillId)}`)
+          setDetail(result.skill)
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        }
+      }, [toast])
+
+      const openEdit = useCallback(async skill => {
+        try {
+          const result = await apiGet(`/skill?id=${encodeURIComponent(skill.id)}`)
+          setEditing({ ...BLANK_SKILL, ...result.skill, id: skill.id })
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        }
+      }, [toast])
+
+      const save = useCallback(async form => {
+        setBusy(true)
+        try {
+          if (form.id === undefined) await apiPost('skill.create', form)
+          else await apiPost('skill.update', form)
+          toast(T('toast.skillSaved'))
+          setEditing(null)
+          setViewing(null)
+          onRefresh()
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [toast, onRefresh])
+
+      const copy = useCallback(async skillId => {
+        try {
+          const result = await apiPost('skill.copy', { skillId })
+          toast(T('toast.skillCopied', { key: result.key }))
+          onRefresh()
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        }
+      }, [toast, onRefresh])
+
+      const remove = useCallback(async skillId => {
+        try {
+          await apiPost('skill.delete', { skillId })
+          toast(T('toast.skillDeleted'))
+          setViewing(null)
+          onRefresh()
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        }
+      }, [toast, onRefresh])
+
+      return h(React.Fragment, null,
+        h('div', { className: 'rw-toolbar' },
+          h(Btn, { kind: 'primary', onClick: () => setEditing({ ...BLANK_SKILL }) }, T('skills.new')),
+          h('span', { className: 'rw-hint' }, T('skills.summary', { total: data.stats.skills, custom: data.stats.customSkills })),
+          h('div', { className: 'rw-spacer' }),
+          h(Btn, { kind: 'ghost', onClick: onRefresh }, T('common.refresh'))),
+        h('table', { className: 'rw-table' },
+          h('thead', null, h('tr', null,
+            h('th', { style: { width: '36%' } }, T('table.skill')),
+            h('th', { style: { width: 130 } }, T('table.category')),
+            h('th', { style: { width: 110 } }, T('table.source')),
+            h('th', { style: { width: 70 } }, T('table.version')),
+            h('th', { style: { width: 130 } }, T('table.updated')),
+            h('th', { style: { width: 170 } }, T('table.actions')))),
+          h('tbody', null, data.skills.map(skill => h('tr', { key: skill.id },
+            h('td', null,
+              h('div', { className: 'rw-row', style: { gap: 6 } },
+                h('span', { className: 'rw-name' }, skill.name),
+                skill.recommended === true ? h(Tag, { tone: 'brand' }, T('skill.recommended')) : null),
+              h('div', { className: 'rw-mono rw-hint' }, skill.key),
+              h('div', { className: 'rw-hint', style: { marginTop: 2, maxWidth: 460, lineHeight: '17px' } }, skill.description || T('common.noDescription')),
+              String(skill.whenToUse ?? '').trim() === '' ? null : h('div', { className: 'rw-hint', style: { maxWidth: 460 } }, T('skills.whenToUse', { text: skill.whenToUse }))),
+            h('td', null, h(Tag, null, skill.categoryLabel ?? skill.category)),
+            h('td', null, skill.builtin ? h(Tag, { tone: 'brand' }, T('skill.builtin')) : h(Tag, null, T('common.custom'))),
+            h('td', { className: 'rw-hint' }, `v${skill.version}`),
+            h('td', { className: 'rw-hint' }, fmtTime(skill.updatedAt)),
+            h('td', null, h('div', { className: 'rw-row', style: { gap: 4 } },
+              h(Btn, { size: 'sm', onClick: () => { setViewing(skill); open(skill.id) } }, T('common.view')),
+              skill.builtin
+                ? h(Btn, { size: 'sm', onClick: () => copy(skill.id) }, T('common.copy'))
+                : h(Btn, { size: 'sm', onClick: () => openEdit(skill) }, T('common.edit')),
+              skill.builtin
+                ? h('span', { className: 'rw-hint', title: T('skills.builtinReadonlyHint') }, T('skills.readonly'))
+                : h(Btn, { size: 'sm', kind: 'danger', onClick: () => { if (window.confirm(T('skills.deleteConfirm', { name: skill.name }))) remove(skill.id) } }, T('common.delete')))))))),
+        viewing === null ? null : h(Modal, {
+          title: viewing.name,
+          subtitle: `${viewing.key} · ${viewing.builtin ? T('skills.builtinReadonly') : T('common.custom')}`,
+          onClose: () => { setViewing(null); setDetail(null) },
+          width: 'min(860px, calc(100vw - 48px))',
+          footer: h(React.Fragment, null,
+            h(Btn, { onClick: () => copy(viewing.id) }, T('skills.copyForEdit')),
+            viewing.builtin ? null : h(Btn, { kind: 'primary', onClick: () => { setEditing({ ...BLANK_SKILL, ...viewing, id: viewing.id, content: detail?.content ?? '' }) } }, T('common.edit')),
+            h(Btn, { onClick: () => { setViewing(null); setDetail(null) } }, T('common.close'))),
+        }, detail === null ? h(Spinner) : h('div', { className: 'rw-col' },
+          h(Field, { label: T('skillEditor.description') }, h('div', null, detail.description || T('common.none'))),
+          h(Field, { label: T('skillEditor.whenToUse') }, h('div', null, detail.whenToUse || T('common.none'))),
+          h(Field, { label: T('skillEditor.requires') }, h('div', null, (detail.requires ?? ['none']).map(key => T(`requires.${key}`)).join(' / '))),
+          h(Field, { label: T('skillEditor.content') }, h('div', { className: 'rw-card', style: { whiteSpace: 'pre-wrap', maxHeight: 320, overflow: 'auto', lineHeight: '20px', wordBreak: 'break-word' } }, detail.content)),
+          h(Field, { label: T('skills.versionHistory', { count: detail.versions.length }) },
+            h('div', { className: 'rw-col', style: { gap: 4 } },
+              detail.versions.slice().reverse().map(version => h('div', { key: version.version, className: 'rw-row', style: { flexWrap: 'wrap' } },
+                h(Tag, null, `v${version.version}`),
+                h('span', { className: 'rw-hint' }, `${fmtTime(version.at)} · ${version.note ?? ''} · ${T('skills.chars', { count: version.chars })}`),
+                viewing.builtin ? null : h(Btn, {
+                  size: 'sm',
+                  kind: 'ghost',
+                  onClick: async () => {
+                    try { await apiPost('skill.restore', { skillId: viewing.id, version: version.version }); toast(T('toast.restored')); open(viewing.id); onRefresh() } catch (error) { toast(String(error.message ?? error), 'error') }
+                  },
+                }, T('skills.restore')))))))),
+        editing === null ? null : h(SkillEditor, {
+          initial: editing,
+          categories: data.categoryLabels,
+          busy,
+          onCancel: () => setEditing(null),
+          onSave: save,
+        }))
+    }
+
+    // ----------------------------------------------------------------- workflows
+
+    function WorkflowEditor({ initial, skills, categories, busy, onCancel, onSave }) {
+      const isNew = initial === null
+      const [form, setForm] = useState({
+        id: initial?.id,
+        name: initial?.name ?? '',
+        description: initial?.description ?? '',
+        skillKeys: initial?.skillKeys ?? [],
+        contracts: initial?.contracts ?? { review: '', acceptance: '', exit: '' },
+      })
+      const builtin = initial?.builtin === true
+      return h(Modal, {
+        title: isNew ? T('workflowEditor.newTitle') : (builtin ? T('workflowEditor.builtinTitle') : T('workflowEditor.editTitle')),
+        subtitle: builtin ? T('workflowEditor.builtinSubtitle') : T('workflowEditor.editSubtitle'),
+        onClose: onCancel,
+        width: 'min(1080px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onCancel }, T('common.cancel')),
+          h(Btn, {
+            kind: 'primary',
+            disabled: busy || form.name.trim() === '' || form.skillKeys.length === 0,
+            onClick: () => onSave(form),
+          }, busy ? T('common.saving') : (builtin ? T('workflowEditor.saveAsNew') : T('common.save')))),
+      },
+      h('div', { className: 'rw-col' },
+        h('div', { className: 'rw-split' },
+          h(Field, { label: T('workflowEditor.name') }, h('input', { className: 'rw-input', value: form.name, onChange: event => setForm({ ...form, name: event.target.value }) })),
+          h(Field, { label: T('workflowEditor.description') }, h('input', { className: 'rw-input', value: form.description, onChange: event => setForm({ ...form, description: event.target.value }) }))),
+        h(SkillChainBuilder, { skills, value: form.skillKeys, onChange: skillKeys => setForm({ ...form, skillKeys }), categories }),
+        h('div', { className: 'rw-section' }, T('workflowEditor.contractsTitle')),
+        h(Field, { label: T('contracts.review') }, h('textarea', { className: 'rw-textarea', value: form.contracts.review, onChange: event => setForm({ ...form, contracts: { ...form.contracts, review: event.target.value } }) })),
+        h(Field, { label: T('contracts.acceptance') }, h('textarea', { className: 'rw-textarea', value: form.contracts.acceptance, onChange: event => setForm({ ...form, contracts: { ...form.contracts, acceptance: event.target.value } }) })),
+        h(Field, { label: T('contracts.exit') }, h('textarea', { className: 'rw-textarea', value: form.contracts.exit, onChange: event => setForm({ ...form, contracts: { ...form.contracts, exit: event.target.value } }) }))))
+    }
+
+    function WorkflowsView({ data, toast, onRefresh }) {
+      const [editing, setEditing] = useState(null)
+      const [viewing, setViewing] = useState(null)
+      const [busy, setBusy] = useState(false)
+
+      const save = useCallback(async form => {
+        setBusy(true)
+        try {
+          const result = form.id === undefined
+            ? await apiPost('workflow.create', form)
+            : await apiPost('workflow.update', form)
+          toast(result.created === true ? T('toast.workflowCreated', { name: result.name }) : T('toast.workflowSaved'))
+          setEditing(null)
+          setViewing(null)
+          onRefresh()
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [toast, onRefresh])
+
+      const copy = useCallback(async workflowId => {
+        try { await apiPost('workflow.copy', { workflowId }); toast(T('toast.workflowCopied')); onRefresh() } catch (error) { toast(String(error.message ?? error), 'error') }
+      }, [toast, onRefresh])
+
+      return h(React.Fragment, null,
+        h('div', { className: 'rw-toolbar' },
+          h(Btn, { kind: 'primary', onClick: () => setEditing(null) }, T('workflows.new')),
+          h('span', { className: 'rw-hint' }, T('workflows.summary', { total: data.stats.workflows, custom: data.stats.customWorkflows })),
+          h('div', { className: 'rw-spacer' }),
+          h(Btn, { kind: 'ghost', onClick: onRefresh }, T('common.refresh'))),
+        h('table', { className: 'rw-table' },
+          h('thead', null, h('tr', null,
+            h('th', { style: { width: '26%' } }, T('table.workflow')),
+            h('th', null, T('table.steps')),
+            h('th', { style: { width: 120 } }, T('table.source')),
+            h('th', { style: { width: 70 } }, T('table.version')),
+            h('th', { style: { width: 220 } }, T('table.actions')))),
+          h('tbody', null, data.workflows.map(workflow => h('tr', { key: workflow.id },
+            h('td', null,
+              h('div', { className: 'rw-name' }, workflow.name),
+              h('div', { className: 'rw-mono rw-hint' }, workflow.key)),
+            h('td', null,
+              h('div', { className: 'rw-hint' }, T('workflows.stepCount', { count: workflow.steps.length })),
+              h('div', { className: 'rw-hint' }, workflow.steps.map(step => step.title).join(' → '))),
+            h('td', null, workflow.builtin ? h(Tag, { tone: 'brand' }, T('workflow.builtin')) : h(Tag, null, T('common.custom'))),
+            h('td', { className: 'rw-hint' }, `v${workflow.version}`),
+            h('td', null, h('div', { className: 'rw-row', style: { gap: 4 } },
+              h(Btn, { size: 'sm', onClick: () => setViewing(workflow) }, T('common.view')),
+              h(Btn, { size: 'sm', onClick: () => setEditing(workflow) }, workflow.builtin ? T('workflows.saveAsNew') : T('common.edit')),
+              h(Btn, { size: 'sm', onClick: () => copy(workflow.id) }, T('common.copy')),
+              workflow.builtin
+                ? h('span', { className: 'rw-hint', title: T('workflows.builtinReadonlyHint') }, T('workflows.readonly'))
+                : h(Btn, {
+                  size: 'sm',
+                  kind: 'danger',
+                  onClick: async () => {
+                    if (!window.confirm(T('workflows.deleteConfirm', { name: workflow.name }))) return
+                    try { await apiPost('workflow.delete', { workflowId: workflow.id }); toast(T('toast.workflowDeleted')); onRefresh() } catch (error) { toast(String(error.message ?? error), 'error') }
+                  },
+                }, T('common.delete')))))))),
+        editing === null ? null : h(WorkflowEditor, {
+          initial: editing,
+          skills: data.skills,
+          categories: data.categoryLabels,
+          busy,
+          onCancel: () => setEditing(null),
+          onSave: save,
+        }),
+        viewing === null ? null : h(Modal, {
+          title: viewing.name,
+          subtitle: `${viewing.key} · ${viewing.builtin ? T('workflows.builtinReadonly') : T('common.custom')} · v${viewing.version}`,
+          onClose: () => setViewing(null),
+          width: 'min(860px, calc(100vw - 48px))',
+          footer: h(React.Fragment, null,
+            h(Btn, { onClick: () => copy(viewing.id) }, T('common.copy')),
+            h(Btn, { kind: 'primary', onClick: () => { setEditing(viewing); setViewing(null) } }, viewing.builtin ? T('workflows.saveAsNew') : T('common.edit')),
+            h(Btn, { onClick: () => setViewing(null) }, T('common.close'))),
+        }, h('div', { className: 'rw-col' },
+          h(Field, { label: T('workflowEditor.description') }, h('div', null, viewing.description || T('common.none'))),
+          h(Field, { label: T('table.steps') }, h('div', { className: 'rw-col', style: { gap: 4 } },
+            viewing.steps.map(step => h('div', { key: step.index, className: 'rw-row' },
+              h('span', { className: 'rw-stage-idx', style: { width: 22 } }, `${step.index}`),
+              h('span', { className: 'rw-name', style: { fontWeight: 500 } }, step.title),
+              step.missing ? h(Tag, { tone: 'error' }, T('workflows.missingSkill')) : h('span', { className: 'rw-hint' }, step.skillKey))))),
+          h('div', { className: 'rw-section' }, T('report.contractsTitle')),
+          h(ContractBlock, { contracts: viewing.contracts }),
+          h('div', { className: 'rw-section' }, T('workflows.versionHistory', { count: viewing.versions.length })),
+          h('div', { className: 'rw-col', style: { gap: 3 } },
+            viewing.versions.slice().reverse().map(version => h('div', { key: version.version, className: 'rw-row', style: { flexWrap: 'wrap' } },
+              h(Tag, null, `v${version.version}`),
+              h('span', { className: 'rw-hint' }, `${fmtTime(version.at)} · ${version.note ?? ''}`),
+              viewing.builtin ? null : h(Btn, {
+                size: 'sm',
+                kind: 'ghost',
+                onClick: async () => {
+                  try { await apiPost('workflow.restore', { workflowId: viewing.id, version: version.version }); toast(T('toast.restored')); setViewing(null); onRefresh() } catch (error) { toast(String(error.message ?? error), 'error') }
+                },
+              }, T('skills.restore'))))))))
+    }
+
+    // ------------------------------------------------------------------- settings
+
+    function LanguagePicker({ value, onChange, options, labelledBy }) {
+      return h('div', { className: 'rw-row', role: 'radiogroup', 'aria-labelledby': labelledBy, style: { gap: 6, flexWrap: 'wrap' } },
+        options.map(option => h('span', {
+          key: option.code,
+          className: 'rw-chip',
+          'data-on': option.code === value ? '1' : '0',
+          role: 'radio',
+          tabIndex: 0,
+          'aria-checked': option.code === value ? 'true' : 'false',
+          onClick: () => onChange(option.code),
+          onKeyDown: event => {
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onChange(option.code) }
+          },
+        }, option.label)))
+    }
+
+    function SettingsView({ data, onSaved, toast, dirtyRef }) {
+      const settings = data.settings
+      const draft = SETTINGS_DRAFT ?? { uiLanguage: settings.uiLanguage, outputLanguage: settings.outputLanguage }
+      const [uiLanguage, setUiLanguage] = useState(draft.uiLanguage)
+      const [outputLanguage, setOutputLanguage] = useState(draft.outputLanguage)
+      const [busy, setBusy] = useState(false)
+      const [caps, setCaps] = useState(data.capabilities)
+      const dirty = uiLanguage !== settings.uiLanguage || outputLanguage !== settings.outputLanguage
+
+      // Keep the shared draft in step so switching tabs and coming back does not
+      // lose an unsaved choice, and let the shell warn before that happens.
+      useEffect(() => {
+        SETTINGS_DRAFT = dirty ? { uiLanguage, outputLanguage } : null
+        if (dirtyRef !== undefined) dirtyRef.current = dirty
+      }, [uiLanguage, outputLanguage, dirty, dirtyRef])
+
+      const save = useCallback(async () => {
+        setBusy(true)
+        try {
+          const result = await apiPost('settings.update', { uiLanguage, outputLanguage })
+          SETTINGS_DRAFT = null
+          if (dirtyRef !== undefined) dirtyRef.current = false
+          // Tell the user what is about to change before the remount replaces
+          // this page (the toast is rendered by the shell, not by this view).
+          toast(T('toast.settingsSaved'))
+          const applied = await onSaved(result.settings.uiLanguage)
+          if (applied === false) toast(T('toast.localeFailed'), 'error')
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [uiLanguage, outputLanguage, toast, onSaved, dirtyRef])
+
+      const refreshCaps = useCallback(async () => {
+        setBusy(true)
+        try {
+          const result = await apiPost('capabilities.refresh', {})
+          setCaps(result.capabilities)
+          toast(T('toast.capabilitiesRefreshed'))
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [toast])
+
+      return h('div', { className: 'rw-col', style: { gap: 12, maxWidth: 900 } },
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.languageTitle')),
+          h('div', { className: 'rw-banner', 'data-tone': 'info', style: { marginBottom: 10 } }, T('settings.languageIndependent')),
+          h(Field, { label: T('settings.uiLanguage'), hint: T('settings.uiLanguageHint'), id: 'rw-settings-ui-lang' },
+            h(LanguagePicker, {
+              value: uiLanguage,
+              onChange: setUiLanguage,
+              options: data.languages,
+              labelledBy: 'rw-settings-ui-lang',
+            })),
+          h(Field, { label: T('settings.outputLanguage'), hint: T('settings.outputLanguageHint'), id: 'rw-settings-out-lang' },
+            h(LanguagePicker, {
+              value: outputLanguage,
+              onChange: setOutputLanguage,
+              options: data.outputLanguages,
+              labelledBy: 'rw-settings-out-lang',
+            })),
+          h('div', { className: 'rw-hint', style: { marginBottom: 8 } },
+            T('settings.currentSummary', {
+              ui: settings.uiLanguageLabel,
+              out: settings.outputLanguageLabel,
+            })),
+          dirty ? h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } }, T('settings.dirtyHint')) : null,
+          h('div', { className: 'rw-row', style: { justifyContent: 'flex-end' } },
+            h(Btn, { onClick: () => { setUiLanguage(settings.uiLanguage); setOutputLanguage(settings.outputLanguage) }, disabled: !dirty || busy }, T('settings.reset')),
+            h(Btn, { kind: 'primary', onClick: save, disabled: !dirty || busy }, busy
+              ? T('common.saving')
+              : (uiLanguage !== settings.uiLanguage
+                ? T('settings.saveAndSwitch', { lang: (data.languages.find(item => item.code === uiLanguage) ?? {}).label ?? uiLanguage })
+                : T('settings.save'))))),
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.statusTitle')),
+          h('div', { className: 'rw-kv' },
+            h('span', { className: 'rw-label' }, T('settings.version')),
+            h('span', { className: 'rw-mono' }, data.version),
+            h('span', { className: 'rw-label' }, T('settings.dataPath')),
+            h('span', { className: 'rw-mono', style: { wordBreak: 'break-all' } }, data.dataDir),
+            h('span', { className: 'rw-label' }, T('settings.interfaceLanguage')),
+            h('span', null, settings.uiLanguageLabel),
+            h('span', { className: 'rw-label' }, T('settings.deliverableLanguage')),
+            h('span', null, settings.outputLanguageLabel),
+            h('span', { className: 'rw-label' }, T('settings.modelRoute')),
+            h('span', null, settings.resolvedRoute === null
+              ? h('span', null, T('settings.noRoute'), ' ',
+                h('span', { className: 'rw-hint' }, T('settings.noRouteWhere')))
+              : h('span', { className: 'rw-mono' }, `${settings.resolvedRoute.provider} / ${settings.resolvedRoute.model}`)),
+            h('span', { className: 'rw-label' }, T('settings.counts')),
+            h('span', null, T('settings.countsValue', {
+              tasks: data.stats.tasks,
+              forks: data.stats.forks,
+              skills: data.stats.skills,
+              customSkills: data.stats.customSkills,
+              workflows: data.stats.workflows,
+              customWorkflows: data.stats.customWorkflows,
+            })))),
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-row', style: { marginBottom: 8 } },
+            h('div', { className: 'rw-section', style: { margin: 0 } }, T('settings.capabilitiesTitle')),
+            h('div', { className: 'rw-spacer' }),
+            h(Btn, { size: 'sm', disabled: busy, onClick: refreshCaps }, T('settings.refreshCapabilities'))),
+          h('div', { className: 'rw-col', style: { gap: 2 } },
+            Object.entries(caps ?? {}).map(([key, value]) => h('div', { key, className: 'rw-check' },
+              h(Dot, { status: value.ok ? 'pass' : 'warn' }),
+              h('div', null,
+                h('div', { className: 'rw-row', style: { gap: 6 } },
+                  h('span', { className: 'rw-name', style: { fontWeight: 500 } }, T(`requires.${key}`)),
+                  h(Tag, { tone: value.ok ? 'ok' : 'warn' }, value.ok ? T('settings.ready') : T('settings.missing'))),
+                h('div', { className: 'rw-hint', style: { wordBreak: 'break-all' } }, String(value.detail ?? '')))))),
+          h('div', { className: 'rw-hint', style: { marginTop: 8 } }, T('settings.capabilitiesHint'))),
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.privacyTitle')),
+          h('div', { className: 'rw-hint', style: { lineHeight: '20px' } }, T('settings.privacyBody')),
+          h('div', { className: 'rw-hint', style: { lineHeight: '20px', marginTop: 6 } }, T('settings.localeScopeHint'))))
+    }
+
+    // ------------------------------------------------------------------------ app
+
+    function App(props) {
+      const [data, setData] = useState(null)
+      const [error, setError] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [section, setSection] = useState('tasks')
+      const [taskId, setTaskId] = useState(null)
+      const [toastState, setToastState] = useState(null)
+      const [mode, setMode] = useState('list')
+      const [selected, setSelected] = useState(() => new Set())
+      // Remounting the body on a language change is what makes T() re-render.
+      const [lang, setLang] = useState('zh')
+      // Set by SettingsView so the shell can warn before an unsaved language
+      // choice is thrown away by a tab switch.
+      const settingsDirty = useRef(false)
+
+      const toast = useCallback((text, tone) => {
+        setToastState({ text: String(text), tone: tone ?? 'info' })
+      }, [])
+
+      useEffect(() => {
+        if (toastState === null) return undefined
+        const timer = setTimeout(() => setToastState(null), 4200)
+        return () => clearTimeout(timer)
+      }, [toastState])
+
+      const refresh = useCallback(async () => {
+        try {
+          const result = await apiGet('/state')
+          setData(result)
+          setError(null)
+          return result
+        } catch (err) {
+          setError(String(err.message ?? err))
+          return null
+        } finally {
+          setLoading(false)
+        }
+      }, [])
+
+      // Load the dictionary for the configured interface language before the
+      // first paint, then keep it in step with the setting.
+      useEffect(() => {
+        let cancelled = false
+        ;(async () => {
+          try {
+            const state = await apiGet('/state')
+            if (cancelled) return
+            const uiLanguage = state.settings?.uiLanguage ?? 'zh'
+            await loadDictionary(uiLanguage)
+            if (cancelled) return
+            setLang(uiLanguage)
+            setData(state)
+            setError(null)
+          } catch (err) {
+            if (!cancelled) setError(String(err.message ?? err))
+          } finally {
+            if (!cancelled) setLoading(false)
+          }
+        })()
+        return () => { cancelled = true }
+      }, [])
+
+      useEffect(() => {
+        const handler = event => {
+          setTaskId(event.detail)
+          setSection('tasks')
+        }
+        window.addEventListener('rw-open-task', handler)
+        return () => window.removeEventListener('rw-open-task', handler)
+      }, [])
+
+      const applyLanguage = useCallback(async nextLang => {
+        // Order matters: fetch the dictionary and the new state FIRST, then bump
+        // the render key. Bumping the key before the state arrived remounts the
+        // Settings page with stale settings, which shows the old language as
+        // selected and marks the form dirty again.
+        const loaded = await loadDictionary(nextLang)
+        if (!loaded) {
+          toast(T('toast.localeFailed'), 'error')
+          return false
+        }
+        await refresh()
+        SETTINGS_DRAFT = null
+        setLang(nextLang)
+        return true
+      }, [refresh, toast])
+
+      if (loading) return h('div', { className: 'rw-root' }, h(Style), h('div', { style: { padding: 24 } }, h(Spinner)))
+      if (error !== null || data === null) {
+        return h('div', { className: 'rw-root' }, h(Style),
+          h('div', { style: { padding: 24 } },
+            h('div', { className: 'rw-banner', 'data-tone': 'error' }, error ?? T('app.noData')),
+            h(Btn, { onClick: refresh, kind: 'primary' }, T('common.refresh'))))
+      }
+
+      const nav = [
+        ['tasks', T('nav.tasks')],
+        ['skills', T('nav.skills')],
+        ['workflows', T('nav.workflows')],
+        ['settings', T('nav.settings')],
+      ]
+
+      return h('div', { className: 'rw-root' }, h(Style),
+        h('div', { className: 'rw-header' },
+          h('div', null,
+            h('div', { className: 'rw-title' }, T('app.title')),
+            h('div', { className: 'rw-subtitle' }, T('app.subtitle'))),
+          h('div', { className: 'rw-spacer' }),
+          h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap' } },
+            h(Tag, null, T('app.tagTasks', { count: data.stats.tasks })),
+            h(Tag, null, T('app.tagSkills', { count: data.stats.skills })),
+            h(Tag, null, T('app.tagWorkflows', { count: data.stats.workflows })),
+            data.settings.resolvedRoute === null || data.settings.resolvedRoute === undefined
+              ? h(Tag, { tone: 'warn', title: T('app.noRouteHint') }, T('app.noRoute'))
+              : h(Tag, { tone: 'ok', title: `${data.settings.resolvedRoute.provider} / ${data.settings.resolvedRoute.model}` }, T('app.routeReady')))),
+        h('div', { className: 'rw-tabs' }, nav.map(([key, label]) => h('button', {
+          key,
+          className: 'rw-tab',
+          'data-active': section === key && taskId === null ? '1' : '0',
+          onClick: () => {
+            if (section === 'settings' && key !== 'settings' && settingsDirty.current) {
+              if (!window.confirm(T('settings.leaveWithUnsaved'))) return
+              SETTINGS_DRAFT = null
+              settingsDirty.current = false
+            }
+            setSection(key)
+            setTaskId(null)
+          },
+        }, label))),
+        h('div', { className: 'rw-body' },
+          taskId !== null
+            ? h(TaskDetail, { taskId, data, onBack: () => setTaskId(null), onRefresh: refresh, toast, key: `detail-${lang}` })
+            : (section === 'tasks'
+              ? h(TasksView, { data, onOpen: setTaskId, onRefresh: refresh, toast, mode, setMode, selected, setSelected, key: `tasks-${lang}` })
+              : (section === 'skills'
+                ? h(SkillsView, { data, toast, onRefresh: refresh, key: `skills-${lang}` })
+                : (section === 'workflows'
+                  ? h(WorkflowsView, { data, toast, onRefresh: refresh, key: `workflows-${lang}` })
+                  : h(SettingsView, { data, toast, onSaved: applyLanguage, dirtyRef: settingsDirty, key: `settings-${lang}` }))))),
+        h(Toast, { toast: toastState }))
+    }
+
+    function PanelIcon({ size = 20, active = false }) {
+      const edge = active ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)'
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
+        h('rect', { x: 4.2, y: 4.2, width: 4.6, height: 4.6, rx: 1, stroke: edge, strokeWidth: 1.4 }),
+        h('rect', { x: 4.2, y: 15.2, width: 4.6, height: 4.6, rx: 1, stroke: edge, strokeWidth: 1.4 }),
+        h('rect', { x: 15.2, y: 9.7, width: 4.6, height: 4.6, rx: 1, stroke: edge, strokeWidth: 1.4 }),
+        h('path', { d: 'M8.8 6.5h3v5.5M8.8 17.5h3v-5.5M11.8 12h3.4', stroke: edge, strokeWidth: 1.2, strokeLinecap: 'round' }))
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        // The dictionary is fetched from the local API, so the locale service
+        // only contributes the panel label; the page itself uses T().
+        ctx.effect(() => ctx.locale.register(NS, {
+          zh: { 'panel.title': '研究工作台' },
+          en: { 'panel.title': 'Research workbench' },
+        }), 'research workbench: dictionaries')
+        const t = ctx.locale.bind(NS)
+        ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: PANEL_ID,
+          order: 50,
+          label: () => t('panel.title'),
+        }, PanelIcon)), 'research workbench: sidebar entry')
+        ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: PANEL_ID,
+          label: () => t('panel.title'),
+          locale: NS,
+          inject: () => ({ t }),
+        }, App)), 'research workbench: main panel')
+      },
+    }
+  },
+})

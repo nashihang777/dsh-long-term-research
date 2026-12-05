@@ -1,0 +1,11 @@
+{
+  "meta": {
+    "title": "Research workbench",
+    "description": "A local research task workbench: run long investigations as workflows of skills, fork a task at a finished stage and inherit its evidence, and let the pre-flight validator check the components, toolchain and the review / contract / exit conditions before anything starts. Settings switch the interface language and the language of final deliverables; tasks, skills and workflows stay in the local profile database.",
+    "detail": "docs/DETAIL.md"
+  },
+  "panel": {
+    "title": "Research workbench",
+    "subtitle": "Tasks · forks · skills · workflows"
+  }
+}

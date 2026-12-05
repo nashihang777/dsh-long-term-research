@@ -1,0 +1,211 @@
+/**
+ * Local JSON database for the research workbench.
+ *
+ * Everything this plugin owns lives under one data directory in the DSH
+ * profile, so no research task, skill or workflow ever leaves the machine
+ * unless the user explicitly drives the model:
+ *
+ *   db.json   tasks (with fork relations and stage history), skills (with
+ *             version history), workflows (with version history), settings
+ *
+ * Writes are atomic (temporary file + rename) so a crash never truncates the
+ * database. Built-in skills and workflows are seeded from the package: they are
+ * plugin-owned and regenerated on upgrade, while user copies keep their own ids.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+
+export const DB_VERSION = 1
+
+export function newId(prefix) {
+  return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+}
+
+export function nowIso() {
+  return new Date().toISOString()
+}
+
+function emptyDb() {
+  const at = nowIso()
+  return {
+    version: DB_VERSION,
+    createdAt: at,
+    updatedAt: at,
+    settings: {
+      modelRoute: { provider: '', model: '' },
+      // Interface language for the page, its reports and host messages; the
+      // output language is what workflows write their tables and reports in.
+      uiLanguage: 'zh',
+      outputLanguage: 'zh',
+      judgeNotes: '',
+    },
+    skills: [],
+    workflows: [],
+    tasks: [],
+  }
+}
+
+function asArray(value) {
+  return Array.isArray(value) ? value : []
+}
+
+function normalize(raw) {
+  const db = emptyDb()
+  if (raw === null || typeof raw !== 'object') return db
+  db.version = Number.isFinite(raw.version) ? raw.version : DB_VERSION
+  db.createdAt = typeof raw.createdAt === 'string' ? raw.createdAt : db.createdAt
+  db.updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : db.updatedAt
+  db.skills = asArray(raw.skills)
+  db.workflows = asArray(raw.workflows)
+  db.tasks = asArray(raw.tasks)
+  if (raw.settings !== null && typeof raw.settings === 'object') {
+    db.settings = { ...db.settings, ...raw.settings }
+    if (db.settings.modelRoute === null || typeof db.settings.modelRoute !== 'object') {
+      db.settings.modelRoute = { provider: '', model: '' }
+    }
+    db.settings.modelRoute.provider = String(db.settings.modelRoute.provider ?? '')
+    db.settings.modelRoute.model = String(db.settings.modelRoute.model ?? '')
+    if (typeof db.settings.uiLanguage !== 'string' || db.settings.uiLanguage === '') db.settings.uiLanguage = 'zh'
+    if (typeof db.settings.outputLanguage !== 'string' || db.settings.outputLanguage === '') db.settings.outputLanguage = 'zh'
+  }
+  for (const task of db.tasks) {
+    task.stages = asArray(task.stages)
+    task.events = asArray(task.events)
+    task.validations = asArray(task.validations)
+  }
+  for (const skill of db.skills) skill.versions = asArray(skill.versions)
+  for (const workflow of db.workflows) workflow.versions = asArray(workflow.versions)
+  return db
+}
+
+function seedSkill(seed) {
+  const at = nowIso()
+  return {
+    id: newId('skill'),
+    key: seed.key,
+    name: seed.name,
+    description: seed.description,
+    whenToUse: seed.whenToUse,
+    category: seed.category,
+    requires: asArray(seed.requires),
+    recommended: seed.recommended === true,
+    builtin: true,
+    content: seed.content,
+    createdAt: at,
+    updatedAt: at,
+    versions: [{ version: 1, content: seed.content, at, note: '内置种子' }],
+  }
+}
+
+function seedWorkflow(seed) {
+  const at = nowIso()
+  return {
+    id: newId('wf'),
+    key: seed.key,
+    name: seed.name,
+    description: seed.description,
+    builtin: true,
+    skillKeys: asArray(seed.skillKeys),
+    contracts: {
+      review: String(seed.contracts?.review ?? ''),
+      acceptance: String(seed.contracts?.acceptance ?? ''),
+      exit: String(seed.contracts?.exit ?? ''),
+    },
+    requires: asArray(seed.requires),
+    createdAt: at,
+    updatedAt: at,
+    versions: [{
+      version: 1,
+      at,
+      note: '内置种子',
+      snapshot: {
+        name: seed.name,
+        description: seed.description,
+        skillKeys: asArray(seed.skillKeys),
+        contracts: seed.contracts,
+      },
+    }],
+  }
+}
+
+/** Keep built-in rows in sync with the package, never touching user rows. */
+function applySeeds(db, seed) {
+  const skills = asArray(seed?.BUILTIN_SKILLS)
+  const workflows = asArray(seed?.BUILTIN_WORKFLOWS)
+  const byKey = new Map(db.skills.map(skill => [skill.key, skill]))
+  for (const entry of skills) {
+    const existing = byKey.get(entry.key)
+    if (existing === undefined) {
+      db.skills.push(seedSkill(entry))
+      continue
+    }
+    if (existing.builtin !== true) continue
+    existing.name = entry.name
+    existing.description = entry.description
+    existing.whenToUse = entry.whenToUse
+    existing.category = entry.category
+    existing.requires = asArray(entry.requires)
+    existing.recommended = entry.recommended === true
+    existing.content = entry.content
+    const current = existing.versions[existing.versions.length - 1]
+    if (current === undefined || current.content !== entry.content) {
+      existing.versions.push({
+        version: (current?.version ?? 0) + 1,
+        content: entry.content,
+        at: nowIso(),
+        note: '插件升级同步',
+      })
+    }
+    existing.updatedAt = nowIso()
+  }
+  const workflowByKey = new Map(db.workflows.map(workflow => [workflow.key, workflow]))
+  for (const entry of workflows) {
+    const existing = workflowByKey.get(entry.key)
+    if (existing === undefined) {
+      db.workflows.push(seedWorkflow(entry))
+      continue
+    }
+    if (existing.builtin !== true) continue
+    existing.name = entry.name
+    existing.description = entry.description
+    existing.skillKeys = asArray(entry.skillKeys)
+    existing.contracts = {
+      review: String(entry.contracts?.review ?? ''),
+      acceptance: String(entry.contracts?.acceptance ?? ''),
+      exit: String(entry.contracts?.exit ?? ''),
+    }
+    existing.requires = asArray(entry.requires)
+    existing.updatedAt = nowIso()
+  }
+}
+
+export function openStore(dataDir, seed) {
+  mkdirSync(dataDir, { recursive: true })
+  const file = join(dataDir, 'db.json')
+  let db = emptyDb()
+  if (existsSync(file)) {
+    try {
+      db = normalize(JSON.parse(readFileSync(file, 'utf8')))
+    } catch {
+      // A corrupt database must not take the plugin down: keep the broken file
+      // beside the fresh one so nothing is silently destroyed.
+      try { renameSync(file, `${file}.corrupt-${Date.now()}`) } catch { /* ignore */ }
+      db = emptyDb()
+    }
+  }
+  applySeeds(db, seed)
+  const store = {
+    get db() { return db },
+    file,
+    save() {
+      db.updatedAt = nowIso()
+      const text = JSON.stringify(db)
+      const temp = `${file}.tmp`
+      writeFileSync(temp, text, 'utf8')
+      renameSync(temp, file)
+    },
+  }
+  store.save()
+  return store
+}

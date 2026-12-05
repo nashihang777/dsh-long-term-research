@@ -1,0 +1,1257 @@
+/**
+ * Research workbench service: tasks, forks, skills, workflows.
+ *
+ * All state is plain JSON in the local database (see db.js). The service is the
+ * only writer, so every action goes through one place where fork relations and
+ * stage history stay consistent.
+ */
+import { readdirSync, existsSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { newId, nowIso } from './db.js'
+import { makeT, normalizeLang, LANG_LABELS, LANGS } from './i18n.js'
+import {
+  probeCapabilities,
+  resetCapabilityCache,
+  workflowChecklist,
+  workflowJudgePrompt,
+  forkJudgePrompt,
+  parseJudge,
+} from './validator.js'
+
+/** Category ids in display order; labels come from the dictionary. */
+const CATEGORY_KEYS = ['core', 'search', 'audit', 'experiment', 'writing', 'patents', 'talks', 'meta', 'optional']
+
+const OUTPUT_LANGUAGES = {
+  zh: '中文',
+  en: 'English',
+}
+
+function asString(value, limit = 4000) {
+  return String(value ?? '').slice(0, limit)
+}
+
+function asStringArray(value) {
+  return Array.isArray(value) ? value.map(item => String(item ?? '')).filter(item => item !== '') : []
+}
+
+function slugify(value, fallback) {
+  const text = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return text === '' ? fallback : text.slice(0, 60)
+}
+
+/**
+ * A key that is safe to use as an identifier and never collides.
+ *
+ * Chinese names slugify to an empty string, so a fixed fallback would make the
+ * second save fail with "identifier exists". The base is derived from the name
+ * when possible and suffixed until free; a caller-supplied key that collides is
+ * still an error, because that is a real conflict the user asked for.
+ */
+function uniqueKey(base, taken) {
+  const stem = base === '' ? 'wf' : base
+  if (!taken.has(stem)) return stem
+  for (let index = 2; index < 500; index += 1) {
+    const candidate = `${stem}-${index}`
+    if (!taken.has(candidate)) return candidate
+  }
+  return `${stem}-${Date.now().toString(36)}`
+}
+
+function workflowSignature(workflow) {
+  return JSON.stringify({
+    skillKeys: Array.isArray(workflow?.skillKeys) ? workflow.skillKeys : [],
+    contracts: {
+      review: String(workflow?.contracts?.review ?? ''),
+      acceptance: String(workflow?.contracts?.acceptance ?? ''),
+      exit: String(workflow?.contracts?.exit ?? ''),
+    },
+  })
+}
+
+export class ResearchService {
+  constructor({ store, config, getLlm, getDefaultSelection, version }) {
+    this.store = store
+    this.config = config ?? {}
+    this.version = version ?? '0.0.0'
+    this.getLlm = getLlm
+    this.getDefaultSelection = getDefaultSelection
+    this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
+  }
+
+  get db() { return this.store.db }
+
+  save() { this.store.save() }
+
+  // ---------------------------------------------------------------- settings
+
+  uiLanguage() {
+    return normalizeLang(this.db.settings.uiLanguage)
+  }
+
+  outputLanguage() {
+    return normalizeLang(this.db.settings.outputLanguage)
+  }
+
+  /** Translator bound to the current interface language (re-read per call). */
+  t(key, params) {
+    return makeT(this.uiLanguage())(key, params)
+  }
+
+  categoryLabels() {
+    const t = makeT(this.uiLanguage())
+    const out = {}
+    for (const key of CATEGORY_KEYS) out[key] = t(`h.category.${key}`)
+    return out
+  }
+
+  updateSettings(payload = {}) {
+    const uiLanguage = payload.uiLanguage === undefined ? this.uiLanguage() : normalizeLang(payload.uiLanguage)
+    const outputLanguage = payload.outputLanguage === undefined ? this.outputLanguage() : normalizeLang(payload.outputLanguage)
+    this.db.settings.uiLanguage = uiLanguage
+    this.db.settings.outputLanguage = outputLanguage
+    this.save()
+    return { ok: true, settings: this.settingsView() }
+  }
+
+  settingsView() {
+    return {
+      uiLanguage: this.uiLanguage(),
+      outputLanguage: this.outputLanguage(),
+      uiLanguageLabel: LANG_LABELS[this.uiLanguage()],
+      outputLanguageLabel: OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage(),
+      modelRoute: this.db.settings.modelRoute ?? { provider: '', model: '' },
+      resolvedRoute: this.resolveRoute(),
+    }
+  }
+
+  // --------------------------------------------------------------------- model
+
+  resolveRoute() {
+    const configured = this.db.settings.modelRoute ?? {}
+    if (configured.provider !== '' && configured.model !== '') {
+      return { provider: configured.provider, model: configured.model }
+    }
+    try {
+      const selection = this.getDefaultSelection?.()
+      if (selection?.provider && selection?.model) return { provider: selection.provider, model: selection.model }
+    } catch { /* no default selection */ }
+    return null
+  }
+
+  llmAvailable() {
+    const llm = this.getLlm?.()
+    return llm !== undefined && llm !== null && typeof llm.stream === 'function'
+  }
+
+  async callModel({ system, user, maxTokens = 3000, temperature = 0.1, purpose = 'research-workbench' }) {
+    const llm = this.getLlm?.()
+    if (!this.llmAvailable()) throw new Error(this.t('h.err.noLlm'))
+    const route = this.resolveRoute()
+    if (route === null) throw new Error(this.t('h.err.noRoute'))
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error(this.t('h.err.modelTimeout'))), this.modelTimeoutMs)
+    try {
+      let text = ''
+      let failure = null
+      const stream = llm.stream({
+        provider: route.provider,
+        model: route.model,
+        system,
+        messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
+        temperature,
+        maxTokens,
+        purpose,
+        signal: controller.signal,
+      })
+      for await (const chunk of stream) {
+        if (chunk.type === 'text-delta') text += chunk.text
+        else if (chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted')) {
+          failure = chunk.reason.failure
+        }
+      }
+      if (failure !== null && failure !== undefined) throw new Error(String(failure.message ?? this.t('h.err.modelFailed')))
+      if (text.trim() === '') throw new Error(this.t('h.err.emptyJudge'))
+      return { text, provider: route.provider, model: route.model }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /**
+   * One judge round: an isolated model call without tools, then a strict parse.
+   *
+   * A malformed answer is retried once with an explicit reminder, because the
+   * failure mode is almost always "wrapped the JSON in prose", not "the model
+   * could not judge". Both failures are reported as `used: false` with the real
+   * reason, so the UI never claims a judge verdict it does not have.
+   */
+  async runJudge({ system, user, purpose }) {
+    const t = makeT(this.uiLanguage())
+    let lastError = null
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const strict = attempt === 0
+          ? user
+          : `${user}\n\n${t('h.judge.retryHint')}`
+        const answer = await this.callModel({ system, user: strict, purpose })
+        const parsed = parseJudge(answer.text, t)
+        return { used: true, model: answer.model, error: null, ...parsed }
+      } catch (error) {
+        lastError = error
+      }
+    }
+    return { used: false, ok: true, risks: [], notes: [], model: null, error: String(lastError?.message ?? lastError) }
+  }
+
+  // -------------------------------------------------------------- capabilities
+
+  capabilities({ force = false } = {}) {
+    if (force) resetCapabilityCache()
+    const caps = probeCapabilities({ llmAvailable: this.llmAvailable() })
+    return caps
+  }
+
+  // ------------------------------------------------------------------ snapshot
+
+  skillView(skill, { withContent = true } = {}) {
+    const versions = Array.isArray(skill.versions) ? skill.versions : []
+    const current = versions[versions.length - 1]
+    return {
+      id: skill.id,
+      key: skill.key,
+      name: skill.name,
+      description: skill.description,
+      whenToUse: skill.whenToUse,      category: skill.category,
+      categoryLabel: this.t(`h.category.${skill.category}`),
+      requires: Array.isArray(skill.requires) ? skill.requires : ['none'],
+      recommended: skill.recommended === true,
+      builtin: skill.builtin === true,
+      content: withContent ? String(skill.content ?? '') : undefined,
+      version: current?.version ?? 1,
+      createdAt: skill.createdAt,
+      updatedAt: skill.updatedAt,
+      updateCount: Math.max(0, versions.length - 1),
+    }
+  }
+
+  workflowView(workflow, skillsByKey) {
+    const versions = Array.isArray(workflow.versions) ? workflow.versions : []
+    const current = versions[versions.length - 1]
+    const skillKeys = Array.isArray(workflow.skillKeys) ? workflow.skillKeys : []
+    return {
+      id: workflow.id,
+      key: workflow.key,
+      name: workflow.name,
+      description: workflow.description,
+      builtin: workflow.builtin === true,
+      skillKeys,
+      steps: skillKeys.map((key, index) => {
+        const skill = skillsByKey.get(key)
+        return {
+          index: index + 1,
+          skillKey: key,
+          title: skill?.name ?? key,
+          category: skill?.category ?? 'unknown',
+          missing: skill === undefined,
+        }
+      }),
+      contracts: {
+        review: String(workflow.contracts?.review ?? ''),
+        acceptance: String(workflow.contracts?.acceptance ?? ''),
+        exit: String(workflow.contracts?.exit ?? ''),
+      },
+      requires: Array.isArray(workflow.requires) ? workflow.requires : ['none'],
+      version: current?.version ?? 1,
+      createdAt: workflow.createdAt,
+      updatedAt: workflow.updatedAt,
+      updateCount: Math.max(0, versions.length - 1),
+    }
+  }
+
+  taskView(task) {
+    const stages = Array.isArray(task.stages) ? task.stages : []
+    const done = stages.filter(stage => stage.status === 'done' || stage.status === 'skipped').length
+    const active = stages.find(stage => stage.status === 'running')
+    const artifacts = stages.reduce((total, stage) => total + (Array.isArray(stage.artifacts) ? stage.artifacts.length : 0), 0)
+    return {
+      id: task.id,
+      name: task.name,
+      folder: task.folder,
+      workflowId: task.workflowId,
+      workflowName: task.workflowName,
+      workflowKey: task.workflowKey,
+      status: task.status,
+      parentId: task.parentId ?? null,
+      rootId: task.rootId ?? task.id,
+      forkStage: task.forkStage ?? null,
+      inheritedFrom: task.inheritedFrom ?? null,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      startedAt: task.startedAt ?? null,
+      endedAt: task.endedAt ?? null,
+      progress: { done, total: stages.length, artifacts },
+      activeStage: active === undefined ? null : { index: active.index, title: active.title },
+      stageCount: stages.length,
+      hasPreflight: task.preflight !== undefined && task.preflight !== null,
+      lastValidation: task.preflight === undefined || task.preflight === null
+        ? null
+        : { at: task.preflight.at, ok: task.preflight.ok },
+    }
+  }
+
+  snapshot() {
+    const skillsByKey = new Map(this.db.skills.map(skill => [skill.key, skill]))
+    const skills = this.db.skills
+      .slice()
+      .sort((a, b) => (a.builtin === b.builtin ? String(a.name).localeCompare(String(b.name), 'zh') : (a.builtin ? 1 : -1)))
+      .map(skill => this.skillView(skill, { withContent: false }))
+    const workflows = this.db.workflows
+      .slice()
+      .sort((a, b) => (a.builtin === b.builtin ? String(a.name).localeCompare(String(b.name), 'zh') : (a.builtin ? 1 : -1)))
+      .map(workflow => this.workflowView(workflow, skillsByKey))
+    const tasks = this.db.tasks
+      .slice()
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      .map(task => this.taskView(task))
+    return {
+      ok: true,
+      now: nowIso(),
+      version: this.version ?? '0.0.0',
+      dataDir: this.store.file,
+      settings: this.settingsView(),
+      languages: LANGS.map(code => ({ code, label: LANG_LABELS[code] })),
+      outputLanguages: Object.entries(OUTPUT_LANGUAGES).map(([code, label]) => ({ code, label })),
+      capabilities: this.capabilities(),
+      categoryLabels: this.categoryLabels(),
+      skills,
+      workflows,
+      tasks,
+      stats: {
+        tasks: tasks.length,
+        forks: tasks.filter(task => task.parentId !== null).length,
+        skills: skills.length,
+        customSkills: skills.filter(skill => !skill.builtin).length,
+        workflows: workflows.length,
+        customWorkflows: workflows.filter(workflow => !workflow.builtin).length,
+      },
+    }
+  }
+
+  detail(taskId) {
+    const task = this.findTask(taskId)
+    return { ok: true, task: this.fullTask(task) }
+  }
+
+  fullTask(task) {
+    return {
+      ...this.taskView(task),
+      stages: (Array.isArray(task.stages) ? task.stages : []).map(stage => ({
+        id: stage.id,
+        index: stage.index,
+        skillKey: stage.skillKey,
+        title: stage.title,
+        category: stage.category,
+        status: stage.status,
+        summary: String(stage.summary ?? ''),
+        artifacts: Array.isArray(stage.artifacts) ? stage.artifacts : [],
+        startedAt: stage.startedAt ?? null,
+        endedAt: stage.endedAt ?? null,
+        gate: String(stage.gate ?? ''),
+        inherited: stage.inherited === true,
+      })),
+      events: Array.isArray(task.events) ? task.events.slice(-200) : [],
+      preflight: task.preflight ?? null,
+      validations: Array.isArray(task.validations) ? task.validations.slice(-20) : [],
+    }
+  }
+
+  // --------------------------------------------------------------------- lookup
+
+  findTask(taskId) {
+    const task = this.db.tasks.find(item => item.id === taskId)
+    if (task === undefined) throw new Error(this.t('h.err.taskNotFound'))
+    return task
+  }
+
+  findSkill(skillId) {
+    const skill = this.db.skills.find(item => item.id === skillId)
+    if (skill === undefined) throw new Error(this.t('h.err.skillNotFound'))
+    return skill
+  }
+
+  findWorkflow(workflowId) {
+    const workflow = this.db.workflows.find(item => item.id === workflowId)
+    if (workflow === undefined) throw new Error(this.t('h.err.workflowNotFound'))
+    return workflow
+  }
+
+  skillsByKey() {
+    return new Map(this.db.skills.map(skill => [skill.key, skill]))
+  }
+
+  event(task, kind, text) {
+    task.events = Array.isArray(task.events) ? task.events : []
+    task.events.push({ at: nowIso(), kind, text })
+    if (task.events.length > 500) task.events = task.events.slice(-400)
+    task.updatedAt = nowIso()
+  }
+
+  // ------------------------------------------------------------------- folders
+
+  listDirectory(inputPath) {
+    const home = homedir()
+    let target = typeof inputPath === 'string' ? inputPath.trim() : ''
+    if (target === '') {
+      const drives = process.platform === 'win32'
+        ? Array.from({ length: 26 }, (_, index) => `${String.fromCharCode(65 + index)}:\\`)
+          .filter(drive => existsSync(drive))
+        : [home]
+      return {
+        ok: true,
+        path: '',
+        parent: null,
+        drives,
+        dirs: drives.map(drive => ({ name: drive, path: drive })),
+      }
+    }
+    if (!isAbsolute(target)) target = resolve(home, target)
+    let stat
+    try { stat = statSync(target) } catch { throw new Error(this.t('h.err.pathUnavailable', { path: target })) }
+    if (!stat.isDirectory()) throw new Error(this.t('h.err.folderOnly'))
+    const parent = dirname(target.replace(/[\\/]+$/, '')) || null
+    let dirs = []
+    try {
+      dirs = readdirSync(target, { withFileTypes: true })
+        .filter(entry => entry.isDirectory())
+        .slice(0, 300)
+        .map(entry => ({ name: entry.name, path: join(target, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'zh'))
+    } catch (error) {
+      throw new Error(this.t('h.err.folderUnreadable', { detail: String(error?.message ?? error) }))
+    }
+    return { ok: true, path: target, parent, drives: [], dirs }
+  }
+
+  ensureFolder(folder) {
+    if (typeof folder !== 'string' || folder.trim() === '') throw new Error(this.t('h.err.folderRequired'))
+    const target = folder.trim()
+    if (!isAbsolute(target)) throw new Error(this.t('h.err.folderNotAbsolute'))
+    if (!existsSync(target) || !statSync(target).isDirectory()) throw new Error(this.t('h.err.folderMissing', { path: target }))
+    return target
+  }
+
+  // --------------------------------------------------------------------- tasks
+
+  createTask(payload = {}) {
+    const name = asString(payload.name, 120).trim()
+    if (name === '') throw new Error(this.t('h.err.taskNameRequired'))
+    const folder = this.ensureFolder(payload.folder)
+    let workflow = null
+    let customWorkflow = null
+    if (typeof payload.workflowId === 'string' && payload.workflowId !== '') {
+      workflow = this.findWorkflow(payload.workflowId)
+    } else if (Array.isArray(payload.skillKeys) && payload.skillKeys.length > 0) {
+      const skillKeys = asStringArray(payload.skillKeys)
+      const skillsByKey = this.skillsByKey()
+      const missing = skillKeys.filter(key => !skillsByKey.has(key))
+      if (missing.length > 0) throw new Error(this.t('h.err.missingSkills', { list: missing.join(', ') }))
+      customWorkflow = {
+        key: 'custom',
+        name: asString(payload.workflowName, 120).trim() || this.t('h.event.defaultComboName'),
+        description: this.t('h.event.defaultComboDescription'),
+        skillKeys,
+        contracts: {
+          review: asString(payload.contracts?.review, 4000),
+          acceptance: asString(payload.contracts?.acceptance, 4000),
+          exit: asString(payload.contracts?.exit, 4000),
+        },
+      }
+      if (payload.saveWorkflow === true) {
+        const saved = this.createWorkflow({
+          name: customWorkflow.name,
+          description: customWorkflow.description,
+          skillKeys,
+          contracts: customWorkflow.contracts,
+          requires: [],
+        })
+        workflow = this.findWorkflow(saved.workflowId)
+        customWorkflow = null
+      }
+    }
+    if (workflow === null && customWorkflow === null) throw new Error(this.t('h.err.workflowRequired'))
+    const effective = workflow ?? customWorkflow
+    const skillKeys = Array.isArray(effective.skillKeys) ? effective.skillKeys : []
+    const skillsByKey = this.skillsByKey()
+    const stages = skillKeys.map((key, index) => {
+      const skill = skillsByKey.get(key)
+      return {
+        id: newId('stage'),
+        index: index + 1,
+        skillKey: key,
+        title: skill?.name ?? key,
+        category: skill?.category ?? 'unknown',
+        status: 'pending',
+        summary: '',
+        artifacts: [],
+        startedAt: null,
+        endedAt: null,
+        gate: String(effective.contracts?.review ?? '').slice(0, 200),
+      }
+    })
+    const at = nowIso()
+    const task = {
+      id: newId('task'),
+      name,
+      folder,
+      workflowId: workflow?.id ?? null,
+      workflowKey: effective.key ?? 'custom',
+      workflowName: effective.name,
+      workflowSnapshot: {
+        skillKeys,
+        contracts: effective.contracts,
+        signature: workflowSignature(effective),
+      },
+      status: 'draft',
+      parentId: null,
+      rootId: null,
+      forkStage: null,
+      inheritedFrom: null,
+      createdAt: at,
+      updatedAt: at,
+      startedAt: null,
+      endedAt: null,
+      stages,
+      validations: [],
+      events: [{ at, kind: 'create', text: this.t('h.event.created', { name: effective.name, count: stages.length }) }],
+      preflight: null,
+    }
+    task.rootId = task.id
+    this.db.tasks.push(task)
+    this.save()
+    return { ok: true, taskId: task.id, task: this.fullTask(task) }
+  }
+
+  /**
+   * Edit the workflow snapshot a task runs on.
+   *
+   * A task freezes its workflow at creation so a running task cannot change
+   * shape under itself. That freeze used to be a trap: validation reported
+   * "contract is empty", the only fix lived in the workflow library, and the
+   * task kept its old copy forever. This is the missing repair path, and it
+   * clears the pre-flight report so the user must re-validate after editing.
+   */
+  updateTaskSnapshot(taskId, payload = {}) {
+    const task = this.findTask(taskId)
+    if (task.status === 'running' || task.status === 'completed') {
+      throw new Error(this.t('h.err.snapshotLocked'))
+    }
+    const contracts = {
+      review: payload.contracts === undefined ? task.workflowSnapshot.contracts.review : asString(payload.contracts?.review, 4000),
+      acceptance: payload.contracts === undefined ? task.workflowSnapshot.contracts.acceptance : asString(payload.contracts?.acceptance, 4000),
+      exit: payload.contracts === undefined ? task.workflowSnapshot.contracts.exit : asString(payload.contracts?.exit, 4000),
+    }
+    const skillsByKey = this.skillsByKey()
+    let skillKeys = task.workflowSnapshot.skillKeys
+    if (payload.skillKeys !== undefined) {
+      const next = asStringArray(payload.skillKeys)
+      if (next.length === 0) throw new Error(this.t('h.err.workflowNeedsSkill'))
+      const missing = next.filter(key => !skillsByKey.has(key))
+      if (missing.length > 0) throw new Error(this.t('h.err.missingSkills', { list: missing.join(', ') }))
+      const started = (task.stages ?? []).some(stage => stage.status === 'done' || stage.status === 'skipped')
+      if (started) throw new Error(this.t('h.err.chainLocked'))
+      skillKeys = next
+      task.stages = skillKeys.map((key, index) => {
+        const skill = skillsByKey.get(key)
+        return {
+          id: newId('stage'),
+          index: index + 1,
+          skillKey: key,
+          title: skill?.name ?? key,
+          category: skill?.category ?? 'unknown',
+          status: 'pending',
+          summary: '',
+          artifacts: [],
+          startedAt: null,
+          endedAt: null,
+          gate: String(contracts.review).slice(0, 200),
+        }
+      })
+    }
+    task.workflowSnapshot = {
+      ...task.workflowSnapshot,
+      skillKeys,
+      contracts,
+      signature: workflowSignature({ skillKeys, contracts }),
+    }
+    task.preflight = null
+    this.event(task, 'snapshot', this.t('h.event.snapshot'))
+    this.save()
+    return { ok: true, task: this.fullTask(task) }
+  }
+
+  deleteTasks(taskIds, { force = false } = {}) {
+    const ids = asStringArray(taskIds)
+    if (ids.length === 0) throw new Error(this.t('h.err.noTasksSelected'))
+    const doomed = new Set(ids)
+    // Children of a deleted task are deleted too: a fork without its parent
+    // would show an orphan branch that cannot be interpreted.
+    let grown = true
+    while (grown) {
+      grown = false
+      for (const task of this.db.tasks) {
+        if (task.parentId !== null && doomed.has(task.parentId) && !doomed.has(task.id)) {
+          doomed.add(task.id)
+          grown = true
+        }
+      }
+    }
+    const running = this.db.tasks.filter(task => doomed.has(task.id) && task.status === 'running')
+    if (running.length > 0 && force !== true) {
+      throw new Error(this.t('h.err.deleteRunning', { list: running.map(task => task.name).join(', ') }))
+    }
+    const before = this.db.tasks.length
+    this.db.tasks = this.db.tasks.filter(task => !doomed.has(task.id))
+    this.save()
+    return {
+      ok: true,
+      deleted: before - this.db.tasks.length,
+      runningDeleted: running.length,
+      ids: [...doomed],
+    }
+  }
+
+  /** How many tasks a delete would touch, so the UI can say it before acting. */
+  deletionImpact(taskIds) {
+    const ids = asStringArray(taskIds)
+    const doomed = new Set(ids)
+    let grown = true
+    while (grown) {
+      grown = false
+      for (const task of this.db.tasks) {
+        if (task.parentId !== null && doomed.has(task.parentId) && !doomed.has(task.id)) {
+          doomed.add(task.id)
+          grown = true
+        }
+      }
+    }
+    const affected = this.db.tasks.filter(task => doomed.has(task.id))
+    return {
+      ok: true,
+      selected: ids.length,
+      total: affected.length,
+      children: affected.filter(task => task.parentId !== null && !ids.includes(task.id)).length,
+      running: affected.filter(task => task.status === 'running').length,
+      names: affected.map(task => ({ id: task.id, name: task.name, status: task.status, isChild: task.parentId !== null })),
+    }
+  }
+
+  taskWorkflow(task) {
+    const skillsByKey = this.skillsByKey()
+    const skillKeys = task.workflowSnapshot?.skillKeys ?? []
+    return {
+      key: task.workflowKey,
+      name: task.workflowName,
+      skillKeys,
+      contracts: task.workflowSnapshot?.contracts ?? {},
+      signature: task.workflowSnapshot?.signature ?? '',
+      skills: skillKeys.map(key => skillsByKey.get(key)).filter(Boolean),
+    }
+  }
+
+  async validateTaskPreflight(task, { runJudge = true } = {}) {
+    const workflow = this.taskWorkflow(task)
+    const skillsByKey = this.skillsByKey()
+    const caps = this.capabilities()
+    const t = makeT(this.uiLanguage())
+    const outputLanguage = OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage()
+    const checklist = workflowChecklist({
+      workflow,
+      skillsByKey,
+      caps,
+      folder: task.folder,
+      t,
+    })
+    let judge = { used: false, ok: true, risks: [], notes: [], error: null, model: null }
+    if (runJudge) {
+      const prompt = workflowJudgePrompt({ workflow, skillsByKey, caps, folder: task.folder, t, outputLanguage })
+      judge = await this.runJudge({ system: prompt.system, user: prompt.user, purpose: 'research-workbench/validate' })
+    }
+    const warnings = [...checklist.warnings]
+    if (!judge.used) warnings.push(t('h.warn.judgeUnavailable'))
+    // The judge's risks are rendered in their own section; repeating them here
+    // would make four findings look like eight.
+    const hardFail = checklist.checks.some(check => check.status === 'fail')
+    const judgeFail = judge.risks.some(risk => risk.level === 'fail')
+    const ok = !hardFail && !judgeFail
+    const report = {
+      at: nowIso(),
+      kind: 'workflow',
+      ok,
+      hardFail,
+      judgeFail,
+      checks: checklist.checks,
+      warnings: [...new Set(warnings)],
+      judge,
+      signature: workflow.signature,
+      contracts: workflow.contracts,
+      skills: workflow.skills.map(skill => ({ key: skill.key, name: skill.name, requires: skill.requires ?? ['none'] })),
+      folder: task.folder,
+      outputLanguage: this.outputLanguage(),
+      outputLanguageLabel: outputLanguage,
+      uiLanguage: this.uiLanguage(),
+    }
+    task.preflight = report
+    task.validations = Array.isArray(task.validations) ? task.validations : []
+    task.validations.push({ ...report, judge: { used: judge.used, ok: judge.ok, riskCount: judge.risks.length, error: judge.error } })
+    this.event(task, 'validate', ok ? this.t('h.event.validateOk') : this.t('h.event.validateFail'))
+    this.save()
+    return { ok: true, report }
+  }
+
+  async validateWorkflowDraft(payload = {}) {
+    const skillsByKey = this.skillsByKey()
+    let workflow
+    if (typeof payload.workflowId === 'string' && payload.workflowId !== '') {
+      workflow = this.workflowView(this.findWorkflow(payload.workflowId), skillsByKey)
+    } else {
+      workflow = {
+        key: 'draft',
+        name: asString(payload.workflowName, 120) || this.t('h.event.draftComboName'),
+        skillKeys: asStringArray(payload.skillKeys),
+        contracts: {
+          review: asString(payload.contracts?.review, 4000),
+          acceptance: asString(payload.contracts?.acceptance, 4000),
+          exit: asString(payload.contracts?.exit, 4000),
+        },
+      }
+    }
+    const caps = this.capabilities()
+    const folder = typeof payload.folder === 'string' && payload.folder.trim() !== '' ? payload.folder.trim() : undefined
+    const t = makeT(this.uiLanguage())
+    const outputLanguage = OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage()
+    const checklist = workflowChecklist({ workflow, skillsByKey, caps, folder, t })
+    const prompt = workflowJudgePrompt({ workflow, skillsByKey, caps, folder, t, outputLanguage })
+    const judge = await this.runJudge({ system: prompt.system, user: prompt.user, purpose: 'research-workbench/validate-draft' })
+    const warnings = [...checklist.warnings]
+    if (!judge.used) warnings.push(t('h.warn.judgeUnavailable'))
+    for (const risk of judge.risks) warnings.push(`· ${risk.title} — ${risk.detail}`)
+    return {
+      ok: true,
+      report: {
+        at: nowIso(),
+        kind: 'draft',
+        ok: checklist.ok && judge.risks.every(risk => risk.level !== 'fail'),
+        hardFail: checklist.checks.some(check => check.status === 'fail'),
+        judgeFail: judge.risks.some(risk => risk.level === 'fail'),
+        checks: checklist.checks,
+        warnings: [...new Set(warnings)],
+        judge,
+        contracts: workflow.contracts,
+        skills: (workflow.skillKeys ?? []).map(key => {
+          const skill = skillsByKey.get(key)
+          return { key, name: skill?.name ?? key, requires: skill?.requires ?? ['none'] }
+        }),
+        folder: folder ?? null,
+        outputLanguage: this.outputLanguage(),
+        outputLanguageLabel: outputLanguage,
+      },
+    }
+  }
+
+  startTask(taskId) {
+    const task = this.findTask(taskId)
+    if (task.status === 'running') throw new Error(this.t('h.err.taskRunning'))
+    if (task.status === 'completed') throw new Error(this.t('h.err.taskCompleted'))
+    const preflight = task.preflight
+    if (preflight === null || preflight === undefined) throw new Error(this.t('h.err.validateFirst'))
+    if (preflight.hardFail === true) throw new Error(this.t('h.err.hardFail'))
+    if (preflight.ok !== true && preflight.acknowledged !== true) {
+      throw new Error(this.t('h.err.needAck'))
+    }
+    const currentSignature = workflowSignature(this.taskWorkflow(task))
+    if (preflight.signature !== currentSignature) throw new Error(this.t('h.err.signatureChanged'))
+    const stages = Array.isArray(task.stages) ? task.stages : []
+    const next = stages.find(stage => stage.status === 'pending')
+      ?? stages.find(stage => stage.status === 'failed')
+    if (next === undefined) throw new Error(this.t('h.err.noPendingStage'))
+    next.status = 'running'
+    next.startedAt = nowIso()
+    next.endedAt = null
+    task.status = 'running'
+    task.startedAt = task.startedAt ?? nowIso()
+    task.endedAt = null
+    this.event(task, 'start', this.t('h.event.start', { index: next.index, title: next.title }))
+    this.save()
+    return { ok: true, task: this.fullTask(task) }
+  }
+
+  acknowledgeRisks(taskId) {
+    const task = this.findTask(taskId)
+    if (task.preflight === null || task.preflight === undefined) throw new Error(this.t('h.err.noPreflight'))
+    task.preflight.acknowledged = true
+    task.preflight.acknowledgedAt = nowIso()
+    this.event(task, 'acknowledge', this.t('h.event.acknowledge'))
+    this.save()
+    return { ok: true, task: this.fullTask(task) }
+  }
+
+  completeStage(taskId, payload = {}) {
+    const task = this.findTask(taskId)
+    if (task.status !== 'running') throw new Error(this.t('h.err.notRunning'))
+    const index = Number(payload.index)
+    const stage = (task.stages ?? []).find(item => item.index === index)
+    if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
+    if (stage.status !== 'running') throw new Error(this.t('h.err.stageNotRunning'))
+    stage.status = payload.failed === true ? 'failed' : 'done'
+    stage.summary = asString(payload.summary, 4000).trim()
+    for (const artifact of Array.isArray(payload.artifacts) ? payload.artifacts : []) {
+      const path = asString(artifact?.path, 500).trim()
+      if (path === '') continue
+      stage.artifacts.push({ id: newId('art'), path, note: asString(artifact?.note, 500), at: nowIso() })
+    }
+    stage.endedAt = nowIso()
+    this.event(task, 'stage', stage.status === 'done'
+      ? this.t('h.event.stageDone', { title: stage.title, summary: stage.summary })
+      : this.t('h.event.stageFailed', { title: stage.title }))
+    if (stage.status === 'failed') {
+      task.status = 'failed'
+      this.save()
+      return { ok: true, task: this.fullTask(task) }
+    }
+    const next = (task.stages ?? []).find(item => item.status === 'pending')
+    if (next === undefined) {
+      task.status = 'completed'
+      task.endedAt = nowIso()
+      this.event(task, 'complete', this.t('h.event.complete'))
+    } else {
+      next.status = 'running'
+      next.startedAt = nowIso()
+      this.event(task, 'advance', this.t('h.event.advance', { index: next.index, title: next.title }))
+    }
+    this.save()
+    return { ok: true, task: this.fullTask(task) }
+  }
+
+  async forkTask(taskId, payload = {}) {
+    const parent = this.findTask(taskId)
+    const stageIndex = Number(payload.stageIndex)
+    const stages = Array.isArray(parent.stages) ? parent.stages : []
+    if (!Number.isInteger(stageIndex) || stageIndex < 1 || stageIndex > stages.length) {
+      throw new Error(this.t('h.err.forkStageRequired'))
+    }
+    const inherited = stages.slice(0, stageIndex)
+    const notDone = inherited.filter(stage => stage.status !== 'done' && stage.status !== 'skipped')
+    const at = nowIso()
+    const childStages = stages.map((stage, index) => {
+      const keep = index < stageIndex
+      return {
+        id: newId('stage'),
+        index: stage.index,
+        skillKey: stage.skillKey,
+        title: stage.title,
+        category: stage.category,
+        status: keep ? (stage.status === 'done' ? 'done' : stage.status) : 'pending',
+        summary: keep ? String(stage.summary ?? '') : '',
+        artifacts: keep ? (stage.artifacts ?? []).map(artifact => ({ ...artifact, id: newId('art') })) : [],
+        startedAt: keep ? (stage.startedAt ?? at) : null,
+        endedAt: keep ? (stage.endedAt ?? at) : null,
+        gate: String(stage.gate ?? ''),
+        inherited: keep,
+      }
+    })
+    const child = {
+      id: newId('task'),
+      name: `${parent.name} · 分叉@${stageIndex}`,
+      folder: parent.folder,
+      workflowId: parent.workflowId,
+      workflowKey: parent.workflowKey,
+      workflowName: parent.workflowName,
+      workflowSnapshot: JSON.parse(JSON.stringify(parent.workflowSnapshot ?? {})),
+      status: 'draft',
+      parentId: parent.id,
+      rootId: parent.rootId ?? parent.id,
+      forkStage: stageIndex,
+      inheritedFrom: { taskId: parent.id, stageIndex },
+      createdAt: at,
+      updatedAt: at,
+      startedAt: null,
+      endedAt: null,
+      stages: childStages,
+      validations: [],
+      events: [{
+        at,
+        kind: 'fork',
+        text: this.t('h.event.forkedFrom', { name: parent.name, index: stageIndex }),
+      }],
+      preflight: null,
+    }
+
+    // Deterministic fork checks: the inherited stages must actually be finished
+    // and carry evidence, otherwise skipping them would lose the work.
+    const t = makeT(this.uiLanguage())
+    const checks = [
+      {
+        id: 'fork-stages-done',
+        label: t('h.check.forkStagesDone'),
+        status: notDone.length === 0 ? 'pass' : 'fail',
+        detail: notDone.length === 0
+          ? t('h.detail.forkStagesOk', { count: stageIndex })
+          : t('h.detail.forkStagesBad', { list: notDone.map(stage => stage.title).join(', ') }),
+      },
+      {
+        id: 'fork-evidence',
+        label: t('h.check.forkEvidence'),
+        status: inherited.every(stage => String(stage.summary ?? '').trim() !== '' || (stage.artifacts ?? []).length > 0)
+          ? 'pass'
+          : 'warn',
+        detail: inherited
+          .map(stage => t('h.detail.forkEvidenceLine', {
+            title: stage.title,
+            summary: String(stage.summary ?? '').trim() === '' ? t('h.detail.noSummary') : t('h.detail.hasSummary'),
+            artifacts: (stage.artifacts ?? []).length,
+          }))
+          .join('; '),
+      },
+      {
+        id: 'fork-folder',
+        label: t('h.check.forkFolder'),
+        status: existsSync(child.folder) ? 'pass' : 'fail',
+        detail: child.folder,
+      },
+    ]
+    const workflow = this.taskWorkflow(child)
+    const skillsByKey = this.skillsByKey()
+    const caps = this.capabilities()
+    const outputLanguage = OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage()
+    const workflowcheck = workflowChecklist({ workflow, skillsByKey, caps, folder: child.folder, t })
+    checks.push(...workflowcheck.checks)
+    let judge = { used: false, ok: true, risks: [], notes: [], error: null, model: null }
+    {
+      const prompt = forkJudgePrompt({ parent, stageIndex, caps, workflow, t, outputLanguage })
+      judge = await this.runJudge({ system: prompt.system, user: prompt.user, purpose: 'research-workbench/fork' })
+    }
+    const warnings = [...workflowcheck.warnings]
+    if (!judge.used) warnings.push(t('h.warn.judgeUnavailableFork'))
+    const hardFail = checks.some(check => check.status === 'fail')
+    const judgeFail = judge.risks.some(risk => risk.level === 'fail')
+    const ok = !hardFail && !judgeFail
+    child.preflight = {
+      at: nowIso(),
+      kind: 'fork',
+      ok,
+      hardFail,
+      judgeFail,
+      checks,
+      warnings: [...new Set(warnings)],
+      judge,
+      signature: workflowSignature(workflow),
+      contracts: workflow.contracts,
+      inheritedStages: stageIndex,
+      folder: child.folder,
+    }
+    child.validations.push({ ...child.preflight, judge: { used: judge.used, ok: judge.ok, riskCount: judge.risks.length, error: judge.error } })
+
+    // A fork built on missing evidence is refused outright: there is nothing to
+    // inherit, so creating the child would only produce a task that cannot run.
+    // A judge objection is different — it is advisory, so the child is created
+    // and the user decides whether to carry the risk.
+    if (hardFail) {
+      this.event(parent, 'fork-blocked', this.t('h.event.forkBlocked', { index: stageIndex }))
+      this.save()
+      return { ok: true, created: false, taskId: null, task: null, report: child.preflight }
+    }
+
+    this.db.tasks.push(child)
+    this.event(parent, 'fork', this.t('h.event.forked', { name: child.name }))
+    this.save()
+    return { ok: true, created: true, taskId: child.id, task: this.fullTask(child), report: child.preflight }
+  }
+
+  // -------------------------------------------------------------------- skills
+
+  createSkill(payload = {}) {
+    const name = asString(payload.name, 120).trim()
+    if (name === '') throw new Error(this.t('h.err.skillNameRequired'))
+    const content = asString(payload.content, 40_000)
+    if (content.trim() === '') throw new Error(this.t('h.err.skillContentRequired'))
+    let key = asString(payload.key, 80).trim()
+    if (key === '') key = `rh-${slugify(name, 'custom')}`
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key)) throw new Error(this.t('h.err.skillKeyShape'))
+    if (this.db.skills.some(skill => skill.key === key)) throw new Error(this.t('h.err.skillKeyTaken', { key }))
+    const at = nowIso()
+    const skill = {
+      id: newId('skill'),
+      key,
+      name,
+      description: asString(payload.description, 1000),
+      whenToUse: asString(payload.whenToUse, 1000),
+      category: CATEGORY_KEYS.includes(payload.category) ? payload.category : 'core',
+      requires: asStringArray(payload.requires).length === 0 ? ['none'] : asStringArray(payload.requires),
+      recommended: payload.recommended === true,
+      builtin: false,
+      content,
+      createdAt: at,
+      updatedAt: at,
+      versions: [{ version: 1, content, at, note: this.t('h.event.noteNew') }],
+    }
+    this.db.skills.push(skill)
+    this.save()
+    return { ok: true, skillId: skill.id }
+  }
+
+  updateSkill(payload = {}) {
+    const skill = this.findSkill(asString(payload.skillId))
+    if (skill.builtin === true) throw new Error(this.t('h.err.skillBuiltinEdit'))
+    const content = payload.content === undefined ? skill.content : asString(payload.content, 40_000)
+    skill.name = payload.name === undefined ? skill.name : asString(payload.name, 120).trim()
+    skill.description = payload.description === undefined ? skill.description : asString(payload.description, 1000)
+    skill.whenToUse = payload.whenToUse === undefined ? skill.whenToUse : asString(payload.whenToUse, 1000)
+    if (payload.category !== undefined && CATEGORY_KEYS.includes(payload.category)) skill.category = payload.category
+    if (payload.requires !== undefined) {
+      const requires = asStringArray(payload.requires)
+      skill.requires = requires.length === 0 ? ['none'] : requires
+    }
+    const changed = content !== skill.content
+    skill.content = content
+    skill.updatedAt = nowIso()
+    if (changed) {
+      const last = skill.versions[skill.versions.length - 1]
+      skill.versions.push({
+        version: (last?.version ?? 0) + 1,
+        content,
+        at: skill.updatedAt,
+        note: asString(payload.note, 200) || this.t('h.event.noteEdit'),
+      })
+    }
+    this.save()
+    return { ok: true, skillId: skill.id, changed }
+  }
+
+  deleteSkill(skillId) {
+    const skill = this.findSkill(skillId)
+    if (skill.builtin === true) throw new Error(this.t('h.err.skillBuiltinDelete'))
+    const usedBy = this.db.workflows.filter(workflow => (workflow.skillKeys ?? []).includes(skill.key))
+    if (usedBy.length > 0) throw new Error(this.t('h.err.skillInUse', { list: usedBy.map(item => item.name).join(', ') }))
+    const running = this.db.tasks.filter(task => task.status === 'running' && (task.workflowSnapshot?.skillKeys ?? []).includes(skill.key))
+    if (running.length > 0) throw new Error(this.t('h.err.skillRunning', { list: running.map(item => item.name).join(', ') }))
+    this.db.skills = this.db.skills.filter(item => item.id !== skill.id)
+    this.save()
+    return { ok: true }
+  }
+
+  copySkill(skillId) {
+    const source = this.findSkill(skillId)
+    const at = nowIso()
+    let key = `${source.key}-copy`
+    let counter = 2
+    while (this.db.skills.some(skill => skill.key === key)) {
+      key = `${source.key}-copy${counter}`
+      counter += 1
+    }
+    const copy = {
+      ...JSON.parse(JSON.stringify(source)),
+      id: newId('skill'),
+      key,
+      name: `${source.name}（副本）`,
+      builtin: false,
+      recommended: false,
+      createdAt: at,
+      updatedAt: at,
+      versions: [{ version: 1, content: source.content, at, note: `复制自 ${source.key}` }],
+    }
+    this.db.skills.push(copy)
+    this.save()
+    return { ok: true, skillId: copy.id, key }
+  }
+
+  restoreSkillVersion(skillId, version) {
+    const skill = this.findSkill(skillId)
+    if (skill.builtin === true) throw new Error(this.t('h.err.skillBuiltinEdit'))
+    const target = skill.versions.find(item => Number(item.version) === Number(version))
+    if (target === undefined) throw new Error(this.t('h.err.versionMissing'))
+    skill.content = target.content
+    skill.updatedAt = nowIso()
+    const last = skill.versions[skill.versions.length - 1]
+    skill.versions.push({
+      version: (last?.version ?? 0) + 1,
+      content: target.content,
+      at: skill.updatedAt,
+      note: `恢复自 v${target.version}`,
+    })
+    this.save()
+    return { ok: true, version: (last?.version ?? 0) + 1 }
+  }
+
+  // ----------------------------------------------------------------- workflows
+
+  createWorkflow(payload = {}) {
+    const name = asString(payload.name, 120).trim()
+    if (name === '') throw new Error(this.t('h.err.workflowNameRequired'))
+    const skillKeys = asStringArray(payload.skillKeys)
+    if (skillKeys.length === 0) throw new Error(this.t('h.err.workflowNeedsSkill'))
+    const skillsByKey = this.skillsByKey()
+    const missing = skillKeys.filter(key => !skillsByKey.has(key))
+    if (missing.length > 0) throw new Error(this.t('h.err.missingSkills', { list: missing.join(', ') }))
+    let key = asString(payload.key, 80).trim()
+    const taken = new Set(this.db.workflows.map(workflow => workflow.key))
+    if (key === '') {
+      key = uniqueKey(slugify(name, ''), taken)
+    } else if (taken.has(key)) {
+      throw new Error(this.t('h.err.workflowKeyTaken', { key }))
+    }
+    const at = nowIso()
+    const contracts = {
+      review: asString(payload.contracts?.review, 4000),
+      acceptance: asString(payload.contracts?.acceptance, 4000),
+      exit: asString(payload.contracts?.exit, 4000),
+    }
+    const workflow = {
+      id: newId('wf'),
+      key,
+      name,
+      description: asString(payload.description, 1000),
+      builtin: false,
+      skillKeys,
+      contracts,
+      requires: asStringArray(payload.requires),
+      createdAt: at,
+      updatedAt: at,
+      versions: [{ version: 1, at, note: this.t('h.event.noteNew'), snapshot: { name, description: payload.description ?? '', skillKeys, contracts } }],
+    }
+    this.db.workflows.push(workflow)
+    this.save()
+    return { ok: true, workflowId: workflow.id, name: workflow.name }
+  }
+
+  updateWorkflow(payload = {}) {
+    const workflow = this.findWorkflow(asString(payload.workflowId))
+    const skillKeys = payload.skillKeys === undefined ? workflow.skillKeys : asStringArray(payload.skillKeys)
+    if (skillKeys.length === 0) throw new Error(this.t('h.err.workflowNeedsSkill'))
+    const skillsByKey = this.skillsByKey()
+    const missing = skillKeys.filter(key => !skillsByKey.has(key))
+    if (missing.length > 0) throw new Error(this.t('h.err.missingSkills', { list: missing.join(', ') }))
+    const contracts = payload.contracts === undefined
+      ? workflow.contracts
+      : {
+        review: asString(payload.contracts?.review, 4000),
+        acceptance: asString(payload.contracts?.acceptance, 4000),
+        exit: asString(payload.contracts?.exit, 4000),
+      }
+    // A built-in row is immutable: saving edits forks it into a user workflow.
+    if (workflow.builtin === true) {
+      const created = this.createWorkflow({
+        name: asString(payload.name, 120).trim() || `${workflow.name}（自定义）`,
+        description: payload.description === undefined ? workflow.description : payload.description,
+        skillKeys,
+        contracts,
+        requires: payload.requires === undefined ? workflow.requires : asStringArray(payload.requires),
+      })
+      return { ok: true, created: true, workflowId: created.workflowId, name: created.name }
+    }    workflow.name = payload.name === undefined ? workflow.name : (asString(payload.name, 120).trim() || workflow.name)
+    workflow.description = payload.description === undefined ? workflow.description : asString(payload.description, 1000)
+    workflow.skillKeys = skillKeys
+    workflow.contracts = contracts
+    if (payload.requires !== undefined) workflow.requires = asStringArray(payload.requires)
+    workflow.updatedAt = nowIso()
+    const last = workflow.versions[workflow.versions.length - 1]
+    workflow.versions.push({
+      version: (last?.version ?? 0) + 1,
+      at: workflow.updatedAt,
+      note: asString(payload.note, 200) || this.t('h.event.noteEdit'),
+      snapshot: {
+        name: workflow.name,
+        description: workflow.description,
+        skillKeys: workflow.skillKeys,
+        contracts: workflow.contracts,
+      },
+    })
+    this.save()
+    return { ok: true, created: false, workflowId: workflow.id, version: (last?.version ?? 0) + 1 }
+  }
+
+  deleteWorkflow(workflowId) {
+    const workflow = this.findWorkflow(workflowId)
+    if (workflow.builtin === true) throw new Error(this.t('h.err.workflowBuiltinDelete'))
+    const usedBy = this.db.tasks.filter(task => task.workflowId === workflow.id && task.status === 'running')
+    if (usedBy.length > 0) throw new Error(this.t('h.err.workflowRunning', { list: usedBy.map(item => item.name).join(', ') }))
+    this.db.workflows = this.db.workflows.filter(item => item.id !== workflow.id)
+    this.save()
+    return { ok: true }
+  }
+
+  copyWorkflow(workflowId) {
+    const source = this.findWorkflow(workflowId)
+    const created = this.createWorkflow({
+      name: `${source.name}（副本）`,
+      description: source.description,
+      skillKeys: source.skillKeys,
+      contracts: source.contracts,
+      requires: source.requires,
+    })
+    return { ...created, name: `${source.name}（副本）` }
+  }
+
+  restoreWorkflowVersion(workflowId, version) {
+    const workflow = this.findWorkflow(workflowId)
+    if (workflow.builtin === true) throw new Error(this.t('h.err.workflowBuiltinEdit'))
+    const target = workflow.versions.find(item => Number(item.version) === Number(version))
+    if (target === undefined || target.snapshot === undefined) throw new Error(this.t('h.err.versionMissing'))
+    workflow.name = target.snapshot.name
+    workflow.description = target.snapshot.description
+    workflow.skillKeys = target.snapshot.skillKeys
+    workflow.contracts = target.snapshot.contracts
+    workflow.updatedAt = nowIso()
+    const last = workflow.versions[workflow.versions.length - 1]
+    workflow.versions.push({
+      version: (last?.version ?? 0) + 1,
+      at: workflow.updatedAt,
+      note: `恢复自 v${target.version}`,
+      snapshot: { ...target.snapshot },
+    })
+    this.save()
+    return { ok: true, version: (last?.version ?? 0) + 1 }
+  }
+
+  // -------------------------------------------------------------------- detail
+
+  skillDetail(skillId) {
+    const skill = this.findSkill(skillId)
+    return {
+      ok: true,
+      skill: {
+        ...this.skillView(skill),
+        versions: (skill.versions ?? []).map(item => ({
+          version: item.version,
+          at: item.at,
+          note: item.note,
+          chars: String(item.content ?? '').length,
+        })),
+        content: skill.content,
+      },
+    }
+  }
+
+  workflowDetail(workflowId) {
+    const workflow = this.findWorkflow(workflowId)
+    const skillsByKey = this.skillsByKey()
+    return {
+      ok: true,
+      workflow: {
+        ...this.workflowView(workflow, skillsByKey),
+        versions: (workflow.versions ?? []).map(item => ({ version: item.version, at: item.at, note: item.note })),
+      },
+    }
+  }
+
+  // ---------------------------------------------------------------------- tool
+
+  toolOverview() {
+    const snapshot = this.snapshot()
+    return snapshot
+  }
+}

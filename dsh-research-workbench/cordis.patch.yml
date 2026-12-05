@@ -1,0 +1,7 @@
+- insert:
+    - id: research-workbench
+      name: '@local/dsh-research-workbench'
+      config:
+        dataDir: ''
+        modelTimeoutMs: 300000
+        registerBuiltinSkills: true

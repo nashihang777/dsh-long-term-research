@@ -1,0 +1,255 @@
+/**
+ * Render smoke test for the Client half.
+ *
+ * The Client module normally runs in the browser with the host's React. This
+ * harness supplies a tiny React stand-in good enough to call every view once and
+ * walk the produced element tree, which catches the two failure modes a syntax
+ * check cannot see: a component that throws while reading props, and a table row
+ * whose cell count does not match its header.
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const source = readFileSync(join(here, '..', 'client.js'), 'utf8')
+
+let registered = null
+const store = new Map()
+let hookIndex = 0
+let currentHooks = []
+
+const React = {
+  createElement(type, props, ...children) {
+    return {
+      type,
+      props: props ?? {},
+      children: children.flat(16).filter(child => child !== null && child !== undefined && child !== false && child !== true),
+    }
+  },
+  Fragment: 'Fragment',
+  useState(initial) {
+    const index = hookIndex
+    hookIndex += 1
+    if (currentHooks[index] === undefined) currentHooks[index] = typeof initial === 'function' ? initial() : initial
+    if (process.env.RW_DEBUG === '1') console.log('   hook', index, '=', typeof currentHooks[index])
+    return [currentHooks[index], value => { currentHooks[index] = typeof value === 'function' ? value(currentHooks[index]) : value }]
+  },
+  useEffect() {},
+  useMemo(fn) { return fn() },
+  useCallback(fn) { return fn },
+  useRef(value) { return { current: value } },
+}
+
+const sandboxWindow = {
+  __ModuleLoader__: {
+    load(entry) { registered = entry },
+  },
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent() {},
+  confirm: () => false,
+  location: { hash: '' },
+}
+const globalWindow = globalThis.window
+globalThis.window = sandboxWindow
+globalThis.document = { addEventListener() {}, removeEventListener() {} }
+
+new Function('window', 'require', 'fetch', source)(sandboxWindow, name => {
+  if (name === 'react') return React
+  throw new Error(`unexpected require: ${name}`)
+}, globalThis.fetch)
+
+if (registered === null) throw new Error('client.js did not register a module')
+
+const moduleApi = registered.factory(name => {
+  if (name === 'react') return React
+  throw new Error(`unexpected require: ${name}`)
+})
+
+// Grab the internal components by re-entering the factory with a probe: the
+// module object only exposes apply(), so drive it through the slots registry.
+const registeredComponents = new Map()
+const fakeCtx = {
+  effect(fn) { const result = fn(); return () => { if (typeof result === 'function') result() } },
+  locale: {
+    register() {},
+    bind() { return key => key },
+  },
+  slots: {
+    inject(owner, factory) {
+      const entry = factory()
+      // A slot registration returns { key, component }: remember the component,
+      // because this harness renders it directly instead of through the shell.
+      registeredComponents.set(entry.key ?? entry.id, entry.component)
+      return () => {}
+    },
+    register(definition, component) {
+      return { name: definition.name, key: definition.key, id: definition.id, component }
+    },
+  },
+}
+moduleApi.apply(fakeCtx)
+
+const App = registeredComponents.get('research')
+if (typeof App !== 'function') throw new Error('main panel was not registered')
+
+function render(component, props) {
+  currentHooks = []
+  hookIndex = 0
+  return component(props)
+}
+
+/**
+ * Walk the tree the way React would: an element whose type is a function is a
+ * component, so call it (with its own hook scope) and walk what it returns.
+ */
+function walk(node, visit) {
+  if (node === null || node === undefined) return
+  if (Array.isArray(node)) { for (const child of node) walk(child, visit); return }
+  if (typeof node === 'string' || typeof node === 'number') return
+  if (typeof node.type === 'function') {
+    const outer = currentHooks
+    const outerIndex = hookIndex
+    currentHooks = []
+    hookIndex = 0
+    let produced
+    try {
+      produced = node.type(node.props)
+    } finally {
+      currentHooks = outer
+      hookIndex = outerIndex
+    }
+    walk(produced, visit)
+    return
+  }
+  visit(node)
+  for (const child of node.children) walk(child, visit)
+}
+
+function tableReport(tree, label) {
+  const problems = []
+  let tables = 0
+  walk(tree, node => {
+    if (node.type !== 'table') return
+    tables += 1
+    const rows = []
+    walk(node, inner => {
+      if (inner.type === 'tr') rows.push(inner)
+    })
+    if (rows.length === 0) { problems.push(`${label}: 表格没有行`); return }
+    const counts = rows.map(row => {
+      const cells = []
+      walk(row, inner => { if (inner.type === 'th' || inner.type === 'td') cells.push(inner) })
+      return cells.length
+    })
+    const expected = counts[0]
+    counts.forEach((count, index) => {
+      if (count !== expected) problems.push(`${label}: 第 ${index + 1} 行有 ${count} 个单元格，表头是 ${expected}`)
+    })
+  })
+  return { problems, tables }
+}
+
+const stateResponse = await fetch('http://127.0.0.1:2468/dsh-research-workbench/api/state')
+const data = await stateResponse.json()
+
+let failures = 0
+
+// 1. App while loading (data null) must not throw.
+try {
+  render(App, { t: key => key })
+  console.log('app-loading: ok')
+} catch (error) {
+  failures += 1
+  console.log('app-loading: THREW', error.message)
+}
+
+// 2. Every view with real data. App's children are produced after data loads,
+//    so call the exported views through the same App with data already set.
+const views = [
+  ['tasks', data],
+  ['skills', data],
+  ['workflows', data],
+  ['settings', data],
+]
+
+// Re-render App and let the state settle: initial state is set from `useState`
+// defaults, so pass data by replacing the hook value the first time. Hook order:
+// data, error, loading, section, taskId, toastState, mode, selected, lang.
+for (const [name] of views) {
+  try {
+    currentHooks = [data, null, false, name, null, null, 'list', new Set(), 'zh']
+    hookIndex = 0
+    const tree = React.createElement('div', null, App({ t: key => key }))
+    const report = tableReport(tree, name)
+    const kinds = new Set()
+    walk(tree, node => { if (typeof node.type === 'string') kinds.add(node.type) })
+    if (report.problems.length > 0) {
+      failures += 1
+      console.log(`${name}: TABLE PROBLEMS`)
+      for (const problem of report.problems) console.log('   ', problem)
+    } else {
+      const root = tree.children[0]
+      const rootChildren = root?.children?.map(child => (typeof child.type === 'string' ? child.type : String(child.type?.name ?? child.type)))
+      console.log(`${name}: ok (tables=${report.tables}, elements=${kinds.size}: ${[...kinds].slice(0, 14).join(',')}) root=${root?.props?.className} children=${JSON.stringify(rootChildren)}`)
+    }
+  } catch (error) {
+    failures += 1
+    console.log(`${name}: THREW`, error.message)
+  }
+}
+
+// 3. The task pages need a task. Create one through the real API, render the
+//    list + detail with it, then remove it again so the database stays clean.
+const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
+const { mkdtempSync, rmSync } = await import('node:fs')
+const { tmpdir } = await import('node:os')
+const folder = mkdtempSync(join(tmpdir(), 'rw-smoke-'))
+let createdId = null
+try {
+  const workflow = data.workflows.find(item => item.key === 'w1') ?? data.workflows[0]
+  const created = await (await fetch(`${API}/action`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'task.create', payload: { name: '冒烟任务', folder, workflowId: workflow.id } }),
+  })).json()
+  createdId = created.taskId
+  const withTask = await (await fetch(`${API}/state`)).json()
+
+  for (const [label, hooks] of [
+    ['tasks-with-row', [withTask, null, false, 'tasks', null, null]],
+    ['task-detail', [withTask, null, false, 'tasks', createdId, null]],
+    ['skills-with-custom', [withTask, null, false, 'skills', null, null]],
+  ]) {
+    currentHooks = hooks
+    hookIndex = 0
+    const tree = React.createElement('div', null, App({ t: key => key }))
+    const report = tableReport(tree, label)
+    const kinds = new Set()
+    walk(tree, node => { if (typeof node.type === 'string') kinds.add(node.type) })
+    if (report.problems.length > 0) {
+      failures += 1
+      console.log(`${label}: TABLE PROBLEMS`)
+      for (const problem of report.problems) console.log('   ', problem)
+    } else {
+      console.log(`${label}: ok (tables=${report.tables}, elements=${kinds.size})`)
+    }
+  }
+} catch (error) {
+  failures += 1
+  console.log('task pages: THREW', error.message)
+} finally {
+  if (createdId !== null) {
+    await fetch(`${API}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'task.delete', payload: { taskIds: [createdId], force: true } }),
+    })
+  }
+  rmSync(folder, { recursive: true, force: true })
+}
+
+globalThis.window = globalWindow
+console.log(failures === 0 ? 'SMOKE OK' : `SMOKE FAILURES ${failures}`)
+process.exit(failures === 0 ? 0 : 1)
