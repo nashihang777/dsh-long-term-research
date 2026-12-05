@@ -1001,6 +1001,18 @@ export class ResearchService {
         exit: String(workflow.contracts?.exit ?? ''),
       },
       requires: Array.isArray(workflow.requires) ? workflow.requires : ['none'],
+      // What the user must supply before this workflow can start, and what it
+      // usually continues from. Without these the first stage would have to guess.
+      entryInputs: Array.isArray(workflow.entryInputs)
+        ? workflow.entryInputs.map(definition => ({
+          key: definition.key,
+          label: definition.label,
+          hint: definition.hint ?? '',
+          required: definition.required === true,
+          placeholder: definition.placeholder ?? '',
+        }))
+        : [],
+      continuesFrom: String(workflow.continuesFrom ?? ''),
       // Groups this workflow depends on; the picker uses it to warn before start.
       groups: [...new Set(skillKeys.map(key => skillsByKey.get(key)?.category).filter(Boolean))],
       version: current?.version ?? 1,
@@ -1027,6 +1039,10 @@ export class ResearchService {
       workflowKey: task.workflowKey,
       workflowSource: task.workflowSource ?? null,
       workflowPath: task.workflowPath ?? null,
+      // What the user supplied at start-up, plus the definitions, so any surface
+      // can show "this task was started with …" without re-reading the workflow.
+      entry: task.entry ?? {},
+      entryInputs: task.workflowSnapshot?.entryInputs ?? [],
       status: task.status,
       parentId: task.parentId ?? null,
       rootId: task.rootId ?? task.id,
@@ -1265,6 +1281,24 @@ export class ResearchService {
     }
     if (workflow === null && customWorkflow === null) throw new Error(this.t('h.err.workflowRequired'))
     const effective = workflow ?? customWorkflow
+    // Entry inputs are what the user must supply before the first stage can run.
+    // The first skill's "input contract" assumes upstream artefacts exist; when a
+    // user starts here, they do not, so they are collected and validated now.
+    const entryDefinitions = Array.isArray(effective.entryInputs) ? effective.entryInputs : []
+    const suppliedEntry = payload.entry !== null && typeof payload.entry === 'object' ? payload.entry : {}
+    const entry = {}
+    const missing = []
+    for (const definition of entryDefinitions) {
+      const value = asString(suppliedEntry[definition.key], 8000).trim()
+      if (value === '') {
+        if (definition.required === true) missing.push(definition.label)
+        continue
+      }
+      entry[definition.key] = value
+    }
+    if (missing.length > 0) {
+      throw new Error(this.t('h.err.entryMissing', { list: missing.join('、') }))
+    }
     const skillKeys = Array.isArray(effective.skillKeys) ? effective.skillKeys : []
     const skillsByKey = this.skillsByKey()
     const stages = skillKeys.map((key, index) => {
@@ -1299,7 +1333,16 @@ export class ResearchService {
         skillKeys,
         contracts: effective.contracts,
         signature: workflowSignature(effective),
+        // Snapshot the definitions so the task still explains itself after the
+        // workflow is edited: the user must see what was asked for.
+        entryInputs: entryDefinitions.map(definition => ({
+          key: definition.key,
+          label: definition.label,
+          hint: definition.hint ?? '',
+          required: definition.required === true,
+        })),
       },
+      entry,
       status: 'draft',
       parentId: null,
       rootId: null,
@@ -1567,6 +1610,22 @@ export class ResearchService {
     return (task.stages ?? []).find(stage => stage.status !== 'accepted' && stage.status !== 'skipped')
   }
 
+  /**
+   * Required entry inputs the task is still missing, as human labels.
+   *
+   * Used both when creating a task and before starting the first stage, so a task
+   * created before this feature existed (or imported from a folder) cannot slip
+   * through and leave the first stage without a brief.
+   */
+  missingEntryInputs(task) {
+    const definitions = task?.workflowSnapshot?.entryInputs ?? []
+    const supplied = task?.entry ?? {}
+    return definitions
+      .filter(definition => definition.required === true
+        && String(supplied[definition.key] ?? '').trim() === '')
+      .map(definition => definition.label)
+  }
+
   startTask(taskId) {
     const task = this.findTask(taskId)
     if (task.status === 'running') throw new Error(this.t('h.err.taskRunning'))
@@ -1579,6 +1638,13 @@ export class ResearchService {
     }
     const currentSignature = workflowSignature(this.taskWorkflow(task))
     if (preflight.signature !== currentSignature) throw new Error(this.t('h.err.signatureChanged'))
+    // A task can predate the entry-input feature, or arrive through import. Before
+    // the first stage runs, the required answers must exist — otherwise the stage
+    // would read a brief that never told it what to work on.
+    const entryMissing = this.missingEntryInputs(task)
+    if (entryMissing.length > 0) {
+      throw new Error(this.t('h.err.entryMissing', { list: entryMissing.join('、') }))
+    }
     const next = this.nextOpenStage(task)
     if (next === undefined) throw new Error(this.t('h.err.noPendingStage'))
 

@@ -1013,6 +1013,8 @@ window.__ModuleLoader__.load({
       const [folder, setFolder] = useState('')
       const [mode, setMode] = useState('builtin')
       const [workflowId, setWorkflowId] = useState(data.workflows.find(workflow => workflow.builtin)?.id ?? data.workflows[0]?.id ?? '')
+      // Answers to the chosen workflow's entry questions, keyed by input key.
+      const [entry, setEntry] = useState({})
       // Workflows declared by files in the chosen folder, loaded on demand.
       const [projectWorkflows, setProjectWorkflows] = useState([])
       const [projectLoading, setProjectLoading] = useState(false)
@@ -1025,11 +1027,18 @@ window.__ModuleLoader__.load({
 
       const chosen = data.workflows.find(workflow => workflow.id === workflowId)
       const ready = name.trim() !== '' && folder.trim() !== ''
+      // Entry inputs: what the first stage needs and the user must answer. They are
+      // collected on the workflow step so the choice and its questions sit together.
+      const entryDefs = mode === 'builtin' ? (chosen?.entryInputs ?? []) : []
+      const entryMissing = useMemo(() => entryDefs
+        .filter(definition => definition.required === true)
+        .filter(definition => String(entry[definition.key] ?? '').trim() === '')
+        .map(definition => definition.label), [entryDefs, entry])
       const canGoNext = step === 0
         ? ready
         : (step === 1
           ? (mode === 'builtin'
-            ? chosen !== undefined
+            ? (chosen !== undefined && entryMissing.length === 0)
             : (mode === 'file' ? projectFile !== null : skillKeys.length > 0))
           : true)
 
@@ -1055,7 +1064,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           const payload = mode === 'builtin'
-            ? { name: name.trim(), folder: folder.trim(), workflowId }
+            ? { name: name.trim(), folder: folder.trim(), workflowId, entry }
             : (mode === 'file'
               ? { name: name.trim(), folder: folder.trim(), workflowFile: projectFile.path }
               : {
@@ -1074,7 +1083,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [name, folder, mode, workflowId, projectFile, skillKeys, wlName, contracts, saveAs, toast, onCreated])
+      }, [name, folder, mode, workflowId, projectFile, entry, skillKeys, wlName, contracts, saveAs, toast, onCreated])
 
       return h(Modal, {
         title: T('wizard.title'),
@@ -1163,6 +1172,27 @@ window.__ModuleLoader__.load({
         h(Field, { label: T('contracts.exitHint') },
           h('textarea', { className: 'rw-textarea', value: contracts.exit, onChange: event => setContracts({ ...contracts, exit: event.target.value }), placeholder: T('wizard.exitPlaceholder') }))) : null,
       step === 2 ? h('div', { className: 'rw-col' },
+        entryDefs.length === 0 ? null : h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('wizard.entryTitle')),
+          h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('wizard.entryHint')),
+          chosen?.continuesFrom ? h('div', { className: 'rw-banner', 'data-tone': 'info', style: { marginBottom: 8 } }, chosen.continuesFrom) : null,
+          h('div', { className: 'rw-col', style: { gap: 8 } },
+            entryDefs.map(definition => h(Field, {
+              key: definition.key,
+              label: `${definition.label}${definition.required === true ? ` · ${T('wizard.entryRequired')}` : ` · ${T('wizard.entryOptional')}`}`,
+              hint: definition.hint,
+              id: `rw-entry-${definition.key}`,
+            },
+            h('input', {
+              className: 'rw-input',
+              value: entry[definition.key] ?? '',
+              placeholder: definition.placeholder ?? '',
+              onChange: event => setEntry(previous => ({ ...previous, [definition.key]: event.target.value })),
+            }))),
+          entryMissing.length === 0
+            ? null
+            : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 8 } },
+              T('wizard.entryMissing', { list: entryMissing.join('、') })))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-label' }, T('wizard.summaryTask')),
           h('div', { className: 'rw-name', style: { fontSize: 15 } }, name.trim() || T('common.untitled')),
@@ -1391,6 +1421,18 @@ window.__ModuleLoader__.load({
           h(Tag, { tone: STATUS_TONE[detail.status] }, taskStatus(detail.status)),
           detail.inheritedFrom === null ? null : h(Tag, { tone: 'brand' }, T('taskDetail.inheritedTag', { index: detail.inheritedFrom.stageIndex })),
           h(Btn, { onClick: () => { load(); onRefresh() } }, T('common.refresh'))),
+        h('div', { className: 'rw-section' }, T('taskDetail.entryTitle')),
+        (detail.entryInputs ?? []).length === 0
+          ? h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('taskDetail.entryNone'))
+          : h('div', { className: 'rw-card', style: { marginBottom: 8 } },
+            h('div', { className: 'rw-kv' },
+              (detail.entryInputs ?? []).map(definition => h(React.Fragment, { key: definition.key },
+                h('span', { className: 'rw-label' }, `${definition.label}${definition.required === true ? ` · ${T('wizard.entryRequired')}` : ''}`),
+                String(detail.entry?.[definition.key] ?? '').trim() === ''
+                  ? h('span', { className: 'rw-hint' }, '—')
+                  : h('span', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, String(detail.entry[definition.key]))))),
+            h('div', { className: 'rw-hint', style: { marginTop: 6 } },
+              `${T('taskDetail.entryBrief', { path: `${detail.folder}\\.research\\BRIEF.md` })} · ${T('taskDetail.entryEdit')}`)),
         h('div', { className: 'rw-section' }, T('taskDetail.stagesTitle')),
         detail.awaitingStage === null || detail.awaitingStage === undefined
           ? null

@@ -297,6 +297,14 @@ try {
 
 // 3. The task pages need a task. Create one through the real API, render the
 //    list + detail with it, then remove it again so the database stays clean.
+/** Required entry answers for a workflow, filled with placeholder values. */
+function entryFor(workflow) {
+  const entry = {}
+  for (const input of workflow?.entryInputs ?? []) {
+    if (input.required === true) entry[input.key] = `占位-${input.key}`
+  }
+  return entry
+}
 const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
 const { mkdtempSync, rmSync } = await import('node:fs')
 const { tmpdir } = await import('node:os')
@@ -307,7 +315,7 @@ try {
   const created = await (await fetch(`${API}/action`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ type: 'task.create', payload: { name: '冒烟任务', folder, workflowId: workflow.id } }),
+    body: JSON.stringify({ type: 'task.create', payload: { name: '冒烟任务', folder, workflowId: workflow.id, entry: entryFor(workflow) } }),
   })).json()
   createdId = created.taskId
   const withTask = await (await fetch(`${API}/state`)).json()

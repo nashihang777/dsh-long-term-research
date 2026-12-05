@@ -12,6 +12,18 @@ import * as seed from '../lib/seed/index.js'
 import { TOGGLES } from '../lib/toggles.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'rw-status-'))
+/**
+ * Entry answers for a workflow: every required input gets a placeholder value.
+ * Tasks cannot be created without them, and these tests are not about the inputs.
+ */
+function entryFor(workflow, value = '测试占位') {
+  const entry = {}
+  for (const input of workflow?.entryInputs ?? []) {
+    if (input.required === true) entry[input.key] = value
+  }
+  return entry
+}
+
 let failures = 0
 function check(label, condition, detail) {
   if (condition) console.log(`PASS  ${label}`)

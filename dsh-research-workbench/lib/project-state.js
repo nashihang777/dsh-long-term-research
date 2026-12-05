@@ -122,11 +122,70 @@ export function projectRunRecord(task, { pluginVersion } = {}) {
  * Mirror one task into its folder. Never throws: a read-only or missing folder
  * must not break a mutation that already succeeded in the database.
  */
+/**
+ * Write the entry brief the first stage reads.
+ *
+ * A stage skill's "input contract" names upstream artefacts; when a workflow is
+ * started from scratch those do not exist. The brief is where the user's answers
+ * become a real file, so the first stage has something concrete to read instead
+ * of guessing what the user meant.
+ */
+export function writeBrief(task, dir) {
+  const target = dir ?? ensureProjectDir(task?.folder)
+  if (target === null) return null
+  const entries = task?.workflowSnapshot?.entryInputs ?? []
+  const supplied = task?.entry ?? {}
+  const lines = [
+    `# 研究简报 · ${String(task?.name ?? '')}`,
+    '',
+    `工作流：${String(task?.workflowName ?? '')}`,
+    `任务 id：${String(task?.id ?? '')}`,
+    '',
+    '## 用户提供的入口信息',
+    '',
+  ]
+  let written = 0
+  for (const definition of entries) {
+    const value = String(supplied[definition.key] ?? '').trim()
+    if (value === '') continue
+    lines.push(`### ${definition.label}（${definition.key}）`, '', value, '')
+    written += 1
+  }
+  if (written === 0) {
+    lines.push('（本次启动没有需要用户填写的入口信息。）', '')
+  }
+  const blank = entries.filter(definition => String(supplied[definition.key] ?? '').trim() === '')
+  if (blank.length > 0) {
+    lines.push('## 未提供的可选项', '')
+    for (const definition of blank) {
+      lines.push(`- ${definition.label}（${definition.key}）：未提供${definition.hint === '' ? '' : `——${definition.hint}`}`)
+    }
+    lines.push('')
+  }
+  lines.push(
+    '## 给第一个环节的要求',
+    '',
+    '1. 先读这份简报，把它当作本环节的输入契约；',
+    '2. 简报里缺失的必填信息，先向用户确认，不要凭空假设或自行补全；',
+    '3. 本环节产出的文件写到本目录（`.research/`）或简报指定的路径下，并在摘要里写明写到了哪里；',
+    '4. 不要因为缺少某个可选信息就降低验收标准。',
+    '',
+  )
+  const file = join(target, 'BRIEF.md')
+  try {
+    writeFileSync(file, lines.join('\n'), 'utf8')
+    return file
+  } catch {
+    return null
+  }
+}
+
 export function writeProjectState(task, { pluginVersion } = {}) {
   const dir = ensureProjectDir(task?.folder)
   if (dir === null) return { ok: false, dir: null, reason: 'folder-unavailable' }
   try {
     writeJsonAtomic(join(dir, 'run.json'), projectRunRecord(task, { pluginVersion }))
+    writeBrief(task, dir)
     for (const stage of task.stages ?? []) {
       if (stage.status !== 'accepted' && stage.status !== 'skipped') continue
       writeJsonAtomic(join(dir, 'verdicts', `${String(stage.index).padStart(2, '0')}-${stage.skillKey}.json`), {

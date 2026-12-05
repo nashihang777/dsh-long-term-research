@@ -2,7 +2,7 @@
 // 每个工作流的三份契约（review / acceptance / exit）会被启动校验逐条检查，
 // 所以写得越具体越好：谁裁决、几轮、产物是什么、什么时候必须停。
 
-export const WORKFLOWS = [
+const BASE_WORKFLOWS = [
   {
     key: 'w1',
     name: 'W1 想法发现与方案精炼',
@@ -173,3 +173,93 @@ export const WORKFLOWS = [
     },
   },
 ]
+
+/**
+ * 每个工作流的入口入参。
+ *
+ * 首环节的技能正文写的是「输入契约」，那条契约默认上游已经产出过东西；但用户从
+ * 工作流这里起步时，上游并不存在。这里把首环节真正需要用户提供的东西显式声明出来，
+ * 向导据此提问，服务端据此校验，并落成 <研究文件夹>/.research/BRIEF.md 供首环节读。
+ *
+ * 字段：key 存值用的名字；label 给用户看的字段名；hint 说明该填什么；
+ * required 为 true 时未填不许创建任务；placeholder 是输入框提示。
+ */
+export const ENTRY_INPUTS = {
+  w1: [
+    { key: 'topic', label: '研究问题或方向', hint: '一句话说明你想弄清什么。可以是模糊方向，本工作流负责把它收敛成选题。', required: true, placeholder: '例如：离散扩散语言模型的因子化缺口' },
+    { key: 'keywords', label: '关键词与同义词', hint: '选填。给了能提高检索命中率。', required: false, placeholder: '例如：discrete diffusion, masked LM, factorization gap' },
+    { key: 'venue', label: '目标会场', hint: '选填。影响证据数量下限与后续写作规范。', required: false, placeholder: '例如：NeurIPS 2026' },
+    { key: 'window', label: '时间窗', hint: '选填。默认近三年。', required: false, placeholder: '例如：2023-2026' },
+  ],
+  'w1-5': [
+    { key: 'method', label: '方法描述', hint: '要落地的方法。若已跑过 W1，直接指到那次的 EXPERIMENT_PLAN.md 也可以。', required: true },
+    { key: 'repo', label: '代码仓路径', hint: '本机绝对路径。没有现成仓库时写明「新建」，并给出期望目录。', required: true, placeholder: '例如：F:\\work\\my-method' },
+    { key: 'entryCommand', label: '目标入口命令', hint: '选填。例如 python train.py --config base.yaml。', required: false },
+    { key: 'sample', label: '最小可跑输入样例', hint: '选填。sanity 阶段要用的小样本数据路径。', required: false },
+  ],
+  w2: [
+    { key: 'target', label: '待评审产物路径', hint: '要打磨的那份东西：论文初稿、章节草稿、结果报告，给文件或目录的绝对路径。本工作流只负责评审与修改，不替你写初稿。', required: true, placeholder: '例如：F:\\work\\paper\\main.tex' },
+    { key: 'reviewBackend', label: '评审后端', hint: '选填。默认用当前可用的异族模型；要指定就写模型名。', required: false },
+    { key: 'phase', label: '当前阶段', hint: '选填。draft 或 submission，影响判据严格度。', required: false, placeholder: 'draft' },
+    { key: 'maxRounds', label: '轮次上限', hint: '选填。默认 4，到上限只升级不写成通过。', required: false },
+  ],
+  w3: [
+    { key: 'results', label: '结果目录', hint: '正文每个数字都要能从这里的文件找到出处，所以必须给。', required: true, placeholder: '例如：F:\\work\\results' },
+    { key: 'venue', label: '目标会场', hint: '决定模板、篇幅上限与格式规范。', required: true, placeholder: '例如：ICLR 2027' },
+    { key: 'claims', label: '结论清单', hint: '选填。不给就先由数字与图表反推，但会多一轮确认。', required: false },
+    { key: 'pageLimit', label: '篇幅上限', hint: '选填。按会场规定填，例如 9 页正文。', required: false },
+  ],
+  w4: [
+    { key: 'reviews', label: '审稿意见原文', hint: '把审稿意见粘进来，或给出文件路径。缺这段文本本工作流不会开始。', required: true },
+    { key: 'paper', label: '论文终稿', hint: '回复里每个论断都要能指回它，所以必须给。', required: true, placeholder: '例如：F:\\work\\paper\\main.pdf' },
+    { key: 'pageLimit', label: '回复篇幅上限', hint: '选填。按会场规定填。', required: false },
+  ],
+  w5: [
+    { key: 'source', label: '原稿目录', hint: '原会场那份成稿的目录，必须含 main.tex 与 references.bib。原稿不会被改动，会复制到新目录再改。', required: true, placeholder: '例如：F:\\work\\paper-neurips' },
+    { key: 'targetVenue', label: '目标会场', hint: '要投到哪个会场，决定模板与匿名要求。', required: true, placeholder: '例如：ICML 2027' },
+    { key: 'whitelist', label: '改动白名单', hint: '选填。默认只允许 .tex、.bib、.sty 的文本改动；给出路径则按你的清单。', required: false },
+  ],
+  w6: [
+    { key: 'paper', label: '成稿论文', hint: '要从哪篇论文做报告，给 PDF 或 LaTeX 源。', required: true },
+    { key: 'minutes', label: '报告时长（分钟）', hint: '决定页数与每页时长分配。', required: true, placeholder: '例如：15' },
+    { key: 'audience', label: '听众背景', hint: '选填。同领域还是跨领域，影响铺垫多少。', required: false, placeholder: '同领域' },
+    { key: 'anonymous', label: '是否匿名评审场景', hint: '选填。是则检查作者与单位泄漏。', required: false },
+  ],
+  w7: [
+    { key: 'statement', label: '证明目标陈述', hint: '要证的命题，写清假设与结论。这条会被冻结，中途改命题等于重开。', required: true, placeholder: '例如：设 A 为对称正定矩阵，则 …' },
+    { key: 'runDir', label: '续跑用的 run 目录', hint: '选填。接着上次跑就填那个 run 目录；全新开始留空。', required: false },
+  ],
+  w8: [
+    { key: 'invention', label: '技术方案要点', hint: '发明点、要解决的技术问题、关键特征。零散材料也可以，后续环节会整理。', required: true },
+    { key: 'jurisdiction', label: '目标属地', hint: 'CN、US、EP 之一。决定格式与递交件包。', required: true, placeholder: 'CN' },
+    { key: 'window', label: '检索时间窗', hint: '选填。现有技术检索的时间范围。', required: false },
+    { key: 'minPriors', label: '现有技术数量下限', hint: '选填。默认 10 件。', required: false },
+  ],
+  wiki: [
+    { key: 'material', label: '待入库材料', hint: '选填。论文、想法、实验记录、结论的来源路径；留空则只做建库与结构初始化。', required: false },
+    { key: 'root', label: '知识库根目录', hint: '选填。默认研究文件夹下的 research-wiki/。', required: false },
+  ],
+  wm: [
+    { key: 'logs', label: '事件日志路径', hint: '选填。默认 .research/meta/events.jsonl。日志不存在时本工作流会先教你如何开启采集，不会假装没有改进空间。', required: false },
+    { key: 'window', label: '统计时间窗', hint: '选填。默认近 30 天。', required: false },
+  ],
+}
+
+/**
+ * 首环节的输入要么由用户给（entryInputs），要么来自上一次运行（续跑）。
+ * `continuesFrom` 写明这个工作流经常接着谁跑，供 UI 提示，不参与校验。
+ */
+const CONTINUATION = {
+  'w1-5': '常接着 W1 跑：可直接指到 W1 产出的 EXPERIMENT_PLAN.md',
+  w2: '常接着 W1.5 或 W3 的初稿跑：target 指向那份初稿即可',
+  w3: '常接着 W1.5 的结果目录跑：results 指向那份结果',
+  w4: '常接着 W3 的投稿跑：paper 指向投出去的那份',
+  w5: '常接着 W3 或 W4 的成稿跑：source 指向已成稿目录',
+  w6: '常接着 W3 的终稿跑：paper 指向 main.pdf',
+}
+
+export const WORKFLOWS = BASE_WORKFLOWS.map(workflow => ({
+  ...workflow,
+  entryInputs: ENTRY_INPUTS[workflow.key] ?? [],
+  continuesFrom: CONTINUATION[workflow.key] ?? '',
+}))

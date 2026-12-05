@@ -132,7 +132,30 @@ Phase 4  Final Compile + Diff Report + Overleaf Push
 
 ---
 
-## 五、P2 修复记录（已完成）
+## 六、P3 修复记录：工作流入口入参（用户提出的核心缺口）
+
+**问题**：每个工作流的第一环节，其技能正文写的「输入契约」都假设上游已经产出过东西（W2 首环节要「待评审产物路径、REVIEW_STATE.json」，W4 首环节要「审稿意见原文、论文终稿」）。但用户从工作流起步时上游不存在，插件也没有任何地方让他说清自己要研究什么、要评审哪份文件——第一环节只能猜。
+
+**修复**：
+
+| # | 修复 | 文件 |
+|---|---|---|
+| 19 | 每个工作流声明 `entryInputs`（key / label / hint / required / placeholder）与 `continuesFrom` 说明。W2 现在会问「待评审产物路径（必填）、评审后端、当前阶段、轮次上限」，并提示「常接着 W1.5 或 W3 的初稿跑」 | `workflows.js` |
+| 20 | 服务端校验：缺必填项直接拒绝创建并点名缺哪个字段；`startTask` 也做同样校验，防止导入的或早于本功能创建的任务绕过 | `service.js` |
+| 21 | 入口答案落成 `<研究文件夹>/.research/BRIEF.md`：含用户填写的值、未提供的可选项、以及给第一环节的四条要求（先读简报、缺必填要问用户不要假设、产物写到哪里、不因缺可选信息降低验收标准） | `project-state.js` |
+| 22 | 11 个工作流的首环节技能正文补一句：作为第一个环节时输入来自 `.research/BRIEF.md`，缺必填项先问用户 | 5 个种子文件 |
+| 23 | 向导在第 2 步（选工作流）下方收集入口入参，必填未填不能下一步；任务详情显示「启动时提供的入口信息」与简报路径 | `client.js` |
+
+**验证**：新增 `test/entry-inputs.mjs`（46 项）。缺必填时真实被拒：
+
+```
+缺必填 → 启动前还需要你填写：待评审产物路径。这些信息是第一个环节的输入，缺了它只能靠猜。
+带入口 → created=True，BRIEF.md 里含用户填的值、未提供的可选项与给首环节的四条要求
+```
+
+---
+
+## 七、P2 修复记录（已完成）
 
 | # | 修复 | 文件 |
 |---|---|---|
@@ -154,14 +177,14 @@ Phase 4  Final Compile + Diff Report + Overleaf Push
 
 ---
 
-## 六、待做清单（P2 剩余）
+## 八、待做清单（P2 剩余）
 
 5. 40 条孤儿技能中，剩余多为「可选增强」：检索通道类（arxiv / semantic-scholar / openalex / exa / firecrawl / gemini / deepxiv / alphaxiv / keenable / web-debug-search / comm-lit-review）、实验辅助类（monitor-experiment / run-experiment / system-profile / dse-loop / training-check / experiment-audit）、写作增强类（figure-spec / mermaid / pixel-art / formula-derivation / paper-illustration / writing-systems-papers / grant-proposal）、产出类（render-html / interview-cheatsheet / feishu-notify / overleaf-sync / lean-formalize / citation-crosscheck / result-to-claim / auto-review-loop-llm / auto-review-loop-minimax）。这些多数是被其他环节按需调用的工具型技能，不必强行编进主链；若要减少孤儿数，正确做法是**在调用方技能的步骤里点名它们**（例如 W1 的检索环节注明可换用 arxiv / openalex 通道），而不是新建只含一个环节的工作流。
 6. 其余环节的输入契约仍可继续点名上游文件（W3 的 figure / claim-audit / citation-audit 已点，W6 与专利链部分已点）。
 
 ---
 
-## 七、复验方式
+## 九、复验方式
 
 ```bash
 node test/seed-audit.mjs        # 81 条技能与 SPEC 逐条对齐、工作流引用可解析

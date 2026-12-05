@@ -5,6 +5,14 @@
  * every task, workflow and skill it creates, so the profile database ends the run
  * exactly as it started.
  */
+/** Required entry answers for a workflow, filled with placeholder values. */
+function entryFor(workflow) {
+  const entry = {}
+  for (const input of workflow?.entryInputs ?? []) {
+    if (input.required === true) entry[input.key] = `测试占位-${input.key}`
+  }
+  return entry
+}
 const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
 const FOLDER_ROOT = 'F:\\trae_solo_data\\dsh-long-term-research'
 
@@ -236,7 +244,7 @@ try {
   const zhDict = await get('/locale?lang=zh')
   check('中文词典可取到', zhDict.ok === true && zhDict.dictionary['nav.settings'] === '设置')
 
-  const langTask = await post('task.create', { name: 'Language probe', folder, workflowId: w1.id })
+  const langTask = await post('task.create', { name: 'Language probe', folder, workflowId: w1.id, entry: entryFor(w1) })
   if (langTask.taskId) cleanup.tasks.push(langTask.taskId)
   const enReport = await post('task.validate', { taskId: langTask.taskId })
   const stepsCheck = enReport.report?.checks?.find(item => item.id === 'steps-exist')
@@ -285,7 +293,7 @@ try {
   await post('settings.update', { enabledGroups: ['core'] })
 
   const w1Workflow = groupState.workflows.find(workflow => workflow.key === 'w1')
-  const gateTask = await post('task.create', { name: 'Group gate', folder, workflowId: w1Workflow.id })
+  const gateTask = await post('task.create', { name: 'Group gate', folder, workflowId: w1Workflow.id, entry: entryFor(w1Workflow) })
   if (gateTask.taskId) cleanup.tasks.push(gateTask.taskId)
   const gateReport = await post('task.validate', { taskId: gateTask.taskId })
   const gateCheck = gateReport.report.checks.find(check => check.id === 'groups-enabled')
@@ -308,7 +316,7 @@ try {
   try {
     const projState = await get('/state')
     const projWf = projState.workflows.find(workflow => workflow.key === 'wm')
-    const projTask = await post('task.create', { name: 'Project state probe', folder: projFolder, workflowId: projWf.id })
+    const projTask = await post('task.create', { name: 'Project state probe', folder: projFolder, workflowId: projWf.id, entry: entryFor(projWf) })
     if (projTask.taskId) cleanup.tasks.push(projTask.taskId)
     check('.research/run.json 在研究文件夹里生成',
       existsSync(join(projFolder, '.research', 'run.json')))

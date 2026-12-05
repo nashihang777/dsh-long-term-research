@@ -255,6 +255,7 @@ function toolDefinition(service) {
           workflowFile: args?.workflowFile,
           skillKeys: args?.skillKeys,
           contracts: args?.contracts,
+          entry: args?.entry,
         })
         return { ok: true, taskId: result.taskId, summary: service.t('h.tool.created', { taskId: result.taskId }), task: result.task }
       }

@@ -16,6 +16,18 @@ import * as seed from '../lib/seed/index.js'
 const dbDir = mkdtempSync(join(tmpdir(), 'rw-ps-db-'))
 const projectDir = mkdtempSync(join(tmpdir(), 'rw-ps-proj-'))
 
+/**
+ * Entry answers for a workflow: every required input gets a placeholder value.
+ * Tasks cannot be created without them, and these tests are not about the inputs.
+ */
+function entryFor(workflow, value = '测试占位') {
+  const entry = {}
+  for (const input of workflow?.entryInputs ?? []) {
+    if (input.required === true) entry[input.key] = value
+  }
+  return entry
+}
+
 let failures = 0
 function check(label, condition, detail) {
   if (condition) console.log(`PASS  ${label}`)

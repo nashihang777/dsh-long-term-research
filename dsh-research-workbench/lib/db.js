@@ -129,6 +129,16 @@ function seedWorkflow(seed) {
       exit: String(seed.contracts?.exit ?? ''),
     },
     requires: asArray(seed.requires),
+    // What the user must supply before the first stage can run, plus a hint about
+    // what this workflow usually continues from.
+    entryInputs: asArray(seed.entryInputs).map(input => ({
+      key: String(input?.key ?? ''),
+      label: String(input?.label ?? ''),
+      hint: String(input?.hint ?? ''),
+      required: input?.required === true,
+      placeholder: String(input?.placeholder ?? ''),
+    })).filter(input => input.key !== ''),
+    continuesFrom: String(seed.continuesFrom ?? ''),
     createdAt: at,
     updatedAt: at,
     versions: [{
@@ -195,6 +205,16 @@ function applySeeds(db, seed) {
       exit: String(entry.contracts?.exit ?? ''),
     }
     existing.requires = asArray(entry.requires)
+    // Keep entry inputs in step with the seed, so an upgraded plugin asks the
+    // right questions without the user having to recreate the workflow.
+    existing.entryInputs = asArray(entry.entryInputs).map(input => ({
+      key: String(input?.key ?? ''),
+      label: String(input?.label ?? ''),
+      hint: String(input?.hint ?? ''),
+      required: input?.required === true,
+      placeholder: String(input?.placeholder ?? ''),
+    })).filter(input => input.key !== '')
+    existing.continuesFrom = String(entry.continuesFrom ?? '')
     existing.updatedAt = nowIso()
   }
 }

@@ -12,6 +12,18 @@ import * as seed from '../lib/seed/index.js'
 import { TOGGLES, applyToggleChanges, skillAvailability } from '../lib/toggles.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'rw-tog-'))
+/**
+ * Entry answers for a workflow: every required input gets a placeholder value.
+ * Tasks cannot be created without them, and these tests are not about the inputs.
+ */
+function entryFor(workflow, value = '测试占位') {
+  const entry = {}
+  for (const input of workflow?.entryInputs ?? []) {
+    if (input.required === true) entry[input.key] = value
+  }
+  return entry
+}
+
 let failures = 0
 function check(label, condition, detail) {
   if (condition) console.log(`PASS  ${label}`)
@@ -97,7 +109,7 @@ try {
   // --- 9. validation reports the toggle gap -----------------------------
   const folder = mkdtempSync(join(tmpdir(), 'rw-tog-proj-'))
   const workflow = service.snapshot().workflows.find(item => item.key === 'w3')
-  const created = service.createTask({ name: 'Toggle gate', folder, workflowId: workflow.id })
+  const created = service.createTask({ name: 'Toggle gate', folder, workflowId: workflow.id, entry: entryFor(workflow) })
   await service.validateTaskPreflight(service.findTask(created.taskId))
   const toggleCheck = (service.findTask(created.taskId).preflight.checks ?? []).find(item => item.id === 'toggles-on')
   check('校验里有 toggles-on 检查项', toggleCheck !== undefined)
