@@ -1921,7 +1921,21 @@ window.__ModuleLoader__.load({
     function WorkflowsView({ data, toast, onRefresh }) {
       const [editing, setEditing] = useState(null)
       const [viewing, setViewing] = useState(null)
+      // The list rows carry no version history; that only comes from the detail
+      // endpoint, so the dialog loads it instead of assuming it is there.
+      const [detail, setDetail] = useState(null)
       const [busy, setBusy] = useState(false)
+
+      const open = useCallback(async workflow => {
+        setViewing(workflow)
+        setDetail(null)
+        try {
+          const result = await apiGet(`/workflow?id=${encodeURIComponent(workflow.id)}`)
+          setDetail(result.workflow ?? null)
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        }
+      }, [toast])
 
       const save = useCallback(async form => {
         setBusy(true)
@@ -1967,7 +1981,7 @@ window.__ModuleLoader__.load({
             h('td', null, workflow.builtin ? h(Tag, { tone: 'brand' }, T('workflow.builtin')) : h(Tag, null, T('common.custom'))),
             h('td', { className: 'rw-hint' }, `v${workflow.version}`),
             h('td', null, h('div', { className: 'rw-row', style: { gap: 4 } },
-              h(Btn, { size: 'sm', onClick: () => setViewing(workflow) }, T('common.view')),
+              h(Btn, { size: 'sm', onClick: () => open(workflow) }, T('common.view')),
               h(Btn, { size: 'sm', onClick: () => setEditing(workflow) }, workflow.builtin ? T('workflows.saveAsNew') : T('common.edit')),
               h(Btn, { size: 'sm', onClick: () => copy(workflow.id) }, T('common.copy')),
               workflow.builtin
@@ -1988,36 +2002,64 @@ window.__ModuleLoader__.load({
           onCancel: () => setEditing(null),
           onSave: save,
         }),
-        viewing === null ? null : h(Modal, {
-          title: viewing.name,
-          subtitle: `${viewing.key} · ${viewing.builtin ? T('workflows.builtinReadonly') : T('common.custom')} · v${viewing.version}`,
-          onClose: () => setViewing(null),
-          width: 'min(860px, calc(100vw - 48px))',
-          footer: h(React.Fragment, null,
-            h(Btn, { onClick: () => copy(viewing.id) }, T('common.copy')),
-            h(Btn, { kind: 'primary', onClick: () => { setEditing(viewing); setViewing(null) } }, viewing.builtin ? T('workflows.saveAsNew') : T('common.edit')),
-            h(Btn, { onClick: () => setViewing(null) }, T('common.close'))),
-        }, h('div', { className: 'rw-col' },
-          h(Field, { label: T('workflowEditor.description') }, h('div', null, viewing.description || T('common.none'))),
-          h(Field, { label: T('table.steps') }, h('div', { className: 'rw-col', style: { gap: 4 } },
-            viewing.steps.map(step => h('div', { key: step.index, className: 'rw-row' },
-              h('span', { className: 'rw-stage-idx', style: { width: 22 } }, `${step.index}`),
-              h('span', { className: 'rw-name', style: { fontWeight: 500 } }, step.title),
-              step.missing ? h(Tag, { tone: 'error' }, T('workflows.missingSkill')) : h('span', { className: 'rw-hint' }, step.skillKey))))),
-          h('div', { className: 'rw-section' }, T('report.contractsTitle')),
-          h(ContractBlock, { contracts: viewing.contracts }),
-          h('div', { className: 'rw-section' }, T('workflows.versionHistory', { count: viewing.versions.length })),
-          h('div', { className: 'rw-col', style: { gap: 3 } },
-            viewing.versions.slice().reverse().map(version => h('div', { key: version.version, className: 'rw-row', style: { flexWrap: 'wrap' } },
-              h(Tag, null, `v${version.version}`),
-              h('span', { className: 'rw-hint' }, `${fmtTime(version.at)} · ${version.note ?? ''}`),
-              viewing.builtin ? null : h(Btn, {
-                size: 'sm',
-                kind: 'ghost',
-                onClick: async () => {
-                  try { await apiPost('workflow.restore', { workflowId: viewing.id, version: version.version }); toast(T('toast.restored')); setViewing(null); onRefresh() } catch (error) { toast(String(error.message ?? error), 'error') }
-                },
-              }, T('skills.restore'))))))))
+        viewing === null ? null : h(WorkflowDetailDialog, {
+          workflow: viewing,
+          detail,
+          onCopy: () => copy(viewing.id),
+          onEdit: () => { setEditing(viewing); setViewing(null); setDetail(null) },
+          onClose: () => { setViewing(null); setDetail(null) },
+          onRefresh,
+          toast,
+        }))
+    }
+
+    /**
+     * The workflow "view" dialog.
+     *
+     * It renders from `detail` (which the detail endpoint loads) and only falls
+     * back to the list row for the title, because a list row carries no version
+     * history — reading `versions` off it crashed the whole panel.
+     */
+    function WorkflowDetailDialog({ workflow, detail, onCopy, onEdit, onClose, onRefresh, toast }) {
+      const shown = detail ?? null
+      const versions = shown?.versions ?? []
+      return h(Modal, {
+        title: workflow.name,
+        subtitle: `${workflow.key} · ${workflow.builtin ? T('workflows.builtinReadonly') : T('common.custom')} · v${workflow.version}`,
+        onClose,
+        width: 'min(860px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onCopy }, T('common.copy')),
+          h(Btn, { kind: 'primary', onClick: onEdit }, workflow.builtin ? T('workflows.saveAsNew') : T('common.edit')),
+          h(Btn, { onClick: onClose }, T('common.close'))),
+      }, shown === null ? h(Spinner) : h('div', { className: 'rw-col' },
+        h(Field, { label: T('workflowEditor.description') }, h('div', null, shown.description || T('common.none'))),
+        h(Field, { label: T('table.steps') }, h('div', { className: 'rw-col', style: { gap: 4 } },
+          (shown.steps ?? []).map(step => h('div', { key: step.index, className: 'rw-row' },
+            h('span', { className: 'rw-stage-idx', style: { width: 22 } }, `${step.index}`),
+            h('span', { className: 'rw-name', style: { fontWeight: 500 } }, step.title),
+            step.missing ? h(Tag, { tone: 'error' }, T('workflows.missingSkill')) : h('span', { className: 'rw-hint' }, step.skillKey))))),
+        h('div', { className: 'rw-section' }, T('report.contractsTitle')),
+        h(ContractBlock, { contracts: shown.contracts }),
+        h('div', { className: 'rw-section' }, T('workflows.versionHistory', { count: versions.length })),
+        h('div', { className: 'rw-col', style: { gap: 3 } },
+          versions.slice().reverse().map(version => h('div', { key: version.version, className: 'rw-row', style: { flexWrap: 'wrap' } },
+            h(Tag, null, `v${version.version}`),
+            h('span', { className: 'rw-hint' }, `${fmtTime(version.at)} · ${version.note ?? ''}`),
+            shown.builtin ? null : h(Btn, {
+              size: 'sm',
+              kind: 'ghost',
+              onClick: async () => {
+                try {
+                  await apiPost('workflow.restore', { workflowId: shown.id, version: version.version })
+                  toast(T('toast.restored'))
+                  onClose()
+                  onRefresh()
+                } catch (error) {
+                  toast(String(error.message ?? error), 'error')
+                }
+              },
+            }, T('skills.restore')))))))
     }
 
     // ------------------------------------------------------------------- settings
@@ -2453,6 +2495,49 @@ window.__ModuleLoader__.load({
           ))
     }
 
+    // -------------------------------------------------------------------- boundary
+
+    /**
+     * Catches a render error inside one section.
+     *
+     * Without this, a single bad field blanks the whole panel and there is no way
+     * back — the user has to reload the page. Here the section shows what broke
+     * and offers a way out, and the rest of the shell (tabs) keeps working.
+     */
+    class Boundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+        this.reset = this.reset.bind(this)
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      componentDidCatch(error, info) {
+        // Keep the stack available for a bug report without breaking the UI.
+        console.error('research workbench: section crashed', error, info)
+      }
+
+      reset() {
+        this.setState({ error: null })
+        if (typeof this.props.onReset === 'function') this.props.onReset()
+      }
+
+      render() {
+        if (this.state.error === null) return this.props.children
+        return h('div', { className: 'rw-col', style: { gap: 10 } },
+          h('div', { className: 'rw-banner', 'data-tone': 'error' }, T('app.sectionCrashed')),
+          h('div', { className: 'rw-card', style: { padding: '10px 12px' } },
+            h('div', { className: 'rw-hint', style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } },
+              String(this.state.error?.message ?? this.state.error))),
+          h('div', { className: 'rw-row' },
+            h(Btn, { kind: 'primary', onClick: this.reset }, T('app.sectionRetry')),
+            h(Btn, { kind: 'ghost', onClick: () => window.location.reload() }, T('app.reload'))))
+      }
+    }
+
     // ------------------------------------------------------------------------ app
 
     function App(props) {
@@ -2586,17 +2671,18 @@ window.__ModuleLoader__.load({
           },
         }, label))),
         h('div', { className: 'rw-body' },
-          taskId !== null
-            ? h(TaskDetail, { taskId, data, onBack: () => setTaskId(null), onRefresh: refresh, toast, key: `detail-${lang}` })
-            : (section === 'tasks'
-              ? h(TasksView, { data, onOpen: setTaskId, onRefresh: refresh, toast, mode, setMode, selected, setSelected, key: `tasks-${lang}` })
-              : (section === 'skills'
-                ? h(SkillsView, { data, toast, onRefresh: refresh, key: `skills-${lang}` })
-                : (section === 'workflows'
-                  ? h(WorkflowsView, { data, toast, onRefresh: refresh, key: `workflows-${lang}` })
-                  : (section === 'status'
-                    ? h(StatusView, { data, onRefresh: refresh, onOpenTask: setTaskId, key: `status-${lang}` })
-                    : h(SettingsView, { data, toast, onSaved: applyLanguage, dirtyRef: settingsDirty, key: `settings-${lang}` })))))),
+          h(Boundary, { key: `boundary-${lang}-${section}-${taskId ?? ''}`, onReset: () => { setTaskId(null); refresh() } },
+            taskId !== null
+              ? h(TaskDetail, { taskId, data, onBack: () => setTaskId(null), onRefresh: refresh, toast, key: `detail-${lang}` })
+              : (section === 'tasks'
+                ? h(TasksView, { data, onOpen: setTaskId, onRefresh: refresh, toast, mode, setMode, selected, setSelected, key: `tasks-${lang}` })
+                : (section === 'skills'
+                  ? h(SkillsView, { data, toast, onRefresh: refresh, key: `skills-${lang}` })
+                  : (section === 'workflows'
+                    ? h(WorkflowsView, { data, toast, onRefresh: refresh, key: `workflows-${lang}` })
+                    : (section === 'status'
+                      ? h(StatusView, { data, onRefresh: refresh, onOpenTask: setTaskId, key: `status-${lang}` })
+                      : h(SettingsView, { data, toast, onSaved: applyLanguage, dirtyRef: settingsDirty, key: `settings-${lang}` }))))))),
         h(Toast, { toast: toastState }))
     }
 
@@ -2611,6 +2697,10 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale'],
+      // Test seam: the dialogs are driven by component-local state, which the
+      // offline render harness cannot advance, so they are exposed for direct
+      // rendering. The Host ignores unknown keys.
+      __test: { WorkflowDetailDialog, Boundary },
       apply(ctx) {
         // The dictionary is fetched from the local API, so the locale service
         // only contributes the panel label; the page itself uses T().

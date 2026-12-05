@@ -21,13 +21,22 @@ let currentHooks = []
 
 const React = {
   createElement(type, props, ...children) {
+    const flat = children.flat(16).filter(child => child !== null && child !== undefined && child !== false && child !== true)
+    // Real React exposes children on props as well; class components read it
+    // there, so the stand-in has to provide both shapes.
     return {
       type,
-      props: props ?? {},
-      children: children.flat(16).filter(child => child !== null && child !== undefined && child !== false && child !== true),
+      props: { ...(props ?? {}), children: flat },
+      children: flat,
     }
   },
   Fragment: 'Fragment',
+  // A minimal class base: enough for an error boundary that never has to catch
+  // anything in this harness, and for React to accept the class as a component.
+  Component: class Component {
+    constructor(props) { this.props = props ?? {}; this.state = {} }
+    setState(patch) { this.state = { ...this.state, ...(typeof patch === 'function' ? patch(this.state) : patch) } }
+  },
   useState(initial) {
     const index = hookIndex
     hookIndex += 1
@@ -67,6 +76,10 @@ const moduleApi = registered.factory(name => {
   throw new Error(`unexpected require: ${name}`)
 })
 
+// The module exposes a small test seam for dialogs, whose state the harness
+// cannot advance by clicking.
+const seams = moduleApi.__test ?? {}
+
 // Grab the internal components by re-entering the factory with a probe: the
 // module object only exposes apply(), so drive it through the slots registry.
 const registeredComponents = new Map()
@@ -92,6 +105,7 @@ const fakeCtx = {
 moduleApi.apply(fakeCtx)
 
 const App = registeredComponents.get('research')
+// (seams already declared above from the module test hook)
 if (typeof App !== 'function') throw new Error('main panel was not registered')
 
 function render(component, props) {
@@ -115,7 +129,19 @@ function walk(node, visit) {
     hookIndex = 0
     let produced
     try {
-      produced = node.type(node.props)
+      // Class components (the error boundary) must be constructed, not called.
+      const isClass = node.type.prototype !== undefined
+        && typeof node.type.prototype.render === 'function'
+      if (isClass) {
+        const instance = new node.type(node.props)
+        produced = instance.render()
+        if (produced !== null && produced !== undefined && instance.state?.error !== null && instance.state?.error !== undefined) {
+          // The boundary caught something; surface it as a normal element walk.
+          produced = instance.render()
+        }
+      } else {
+        produced = node.type(node.props)
+      }
     } finally {
       currentHooks = outer
       hookIndex = outerIndex
@@ -124,7 +150,7 @@ function walk(node, visit) {
     return
   }
   visit(node)
-  for (const child of node.children) walk(child, visit)
+  for (const child of node.children ?? []) walk(child, visit)
 }
 
 function tableReport(tree, label) {
@@ -199,6 +225,37 @@ for (const [name] of views) {
     failures += 1
     console.log(`${name}: THREW`, error.message)
   }
+}
+
+// 2b. The workflow "view" dialog, which blanked the panel by reading `versions`
+//     off a list row. Render it both ways: with only a list row (must not crash)
+//     and with the real detail (must show the version history).
+try {
+  const row = data.workflows[0]
+  const detailRes = await (await fetch(`http://127.0.0.1:2468/dsh-research-workbench/api/workflow?id=${encodeURIComponent(row.id)}`)).json()
+  const detail = detailRes.workflow
+
+  const noop = () => {}
+  const bothTrees = [
+    ['list-row-only', seams.WorkflowDetailDialog({ workflow: row, detail: null, onCopy: noop, onEdit: noop, onClose: noop, onRefresh: noop, toast: noop })],
+    ['with-detail', seams.WorkflowDetailDialog({ workflow: row, detail, onCopy: noop, onEdit: noop, onClose: noop, onRefresh: noop, toast: noop })],
+  ]
+  for (const [label, tree] of bothTrees) {
+    const kinds = new Set()
+    walk(tree, node => { if (typeof node.type === 'string') kinds.add(node.type) })
+    const text = []
+    walk(tree, node => { for (const child of node.children ?? []) if (typeof child === 'string') text.push(child) })
+    const joined = text.join(' ')
+    const hasVersions = joined.includes('workflows.versionHistory')
+    console.log(`workflow-view-dialog/${label}: ok (elements=${kinds.size}, versions=${hasVersions})`)
+    if (label === 'with-detail' && !hasVersions) {
+      failures += 1
+      console.log('workflow-view-dialog/with-detail: 版本历史区没有渲染出来')
+    }
+  }
+} catch (error) {
+  failures += 1
+  console.log('workflow-view-dialog: THREW', error.message)
 }
 
 // 3. The task pages need a task. Create one through the real API, render the
