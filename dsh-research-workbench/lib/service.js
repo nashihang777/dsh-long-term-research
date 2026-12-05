@@ -27,6 +27,7 @@ import {
   toggleView,
 } from './toggles.js'
 import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
+import { CHANNELS, agentChannelAvailability, buildReviewPrompt, familyOf, parseVerdict, writeTrace } from './review.js'
 import {
   probeCapabilities,
   resetCapabilityCache,
@@ -93,12 +94,14 @@ function workflowSignature(workflow) {
 }
 
 export class ResearchService {
-  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials }) {
+  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials, getAgentServices, resolveExecutorModel }) {
     this.store = store
     this.config = config ?? {}
     this.version = version ?? '0.0.0'
     this.registrationChanged = registrationChanged
     this.getCredentials = getCredentials
+    this.getAgentServices = getAgentServices
+    this.resolveExecutorModel = resolveExecutorModel
     this.getLlm = getLlm
     this.getDefaultSelection = getDefaultSelection
     this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
@@ -380,6 +383,105 @@ export class ResearchService {
     try {
       this.registrationChanged?.()
     } catch { /* a listener must not break a mutation */ }
+  }
+
+  /**
+   * Review one finished stage through the review channel.
+   *
+   * `single` is one isolated completion; `agent` needs a parent Agent and is
+   * probe-guarded. The result is stored on the stage as its verdict source, so
+   * `acceptStage` can require a real review rather than a self-declared one.
+   */
+  async reviewStage(taskId, payload = {}) {
+    const task = this.findTask(taskId)
+    const index = Number(payload.index)
+    const stage = (task.stages ?? []).find(item => item.index === index)
+    if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
+    if (stage.status !== 'done' && stage.status !== 'accepted') throw new Error(this.t('h.err.auditNotDone'))
+
+    const channel = CHANNELS.includes(payload.channel) ? payload.channel : 'single'
+    const t = makeT(this.uiLanguage())
+    const outputLanguage = OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage()
+    const skillsByKey = this.skillsByKey()
+    const skill = skillsByKey.get(stage.skillKey)
+    const contracts = task.workflowSnapshot?.contracts ?? {}
+
+    if (channel === 'agent') {
+      const availability = agentChannelAvailability(this.getAgentServices?.() ?? {})
+      if (availability.ok !== true) {
+        throw new Error(t('h.err.agentChannelUnavailable', { reason: t(`h.channel.reason.${availability.reason}`) }))
+      }
+      // The agent channel needs a parent Agent and a provider spec this build
+      // cannot construct without an unverified contract; refuse rather than
+      // guess, and say so.
+      throw new Error(t('h.err.agentChannelUnavailable', { reason: t('h.channel.reason.not-implemented') }))
+    }
+
+    const artifacts = Array.isArray(stage.artifacts) ? stage.artifacts : []
+    const prompt = buildReviewPrompt({ stage, skill, contracts, outputLanguage, artifacts })
+    const at = nowIso()
+    const route = this.resolveRoute()
+    if (route === null) throw new Error(t('h.err.noRoute'))
+    const answer = await this.callModel({
+      system: prompt.system,
+      user: prompt.user,
+      purpose: 'research-workbench/review',
+      maxTokens: 2000,
+    })
+    let parsed
+    try {
+      parsed = parseVerdict(answer.text)
+    } catch (error) {
+      // A malformed verdict is a failed review, not a pass.
+      throw new Error(t('h.err.verdictUnparsable', { detail: String(error?.message ?? error) }))
+    }
+    const trace = {
+      kind: 'research-workbench/review',
+      schema: 1,
+      at,
+      taskId: task.id,
+      stageIndex: stage.index,
+      skillKey: stage.skillKey,
+      channel,
+      reviewer: { provider: answer.provider, model: answer.model, family: familyOf(answer.model) },
+      contracts,
+      artifacts: artifacts.map(item => ({ path: item.path, sha256: item.sha256 ?? null })),
+      result: parsed,
+      raw: String(answer.text).slice(0, 20000),
+    }
+    const tracePath = writeTrace(task.folder, trace)
+    const family = familyOf(answer.model)
+    stage.review = {
+      at,
+      channel,
+      reviewerModel: answer.model,
+      reviewerFamily: family,
+      score: parsed.score,
+      verdict: parsed.verdict,
+      weaknesses: parsed.weaknesses,
+      tracePath,
+      // A different family is what makes the judgement independent.
+      independent: family !== familyOf(this.resolveExecutorModel?.() ?? ''),
+    }
+    this.event(task, 'review', t('h.event.reviewed', {
+      index: stage.index,
+      title: stage.title,
+      score: parsed.score,
+      verdict: parsed.verdict,
+    }))
+    this.gateLog(task, {
+      action: 'review',
+      taskId: task.id,
+      stageIndex: stage.index,
+      channel,
+      reviewer: `${answer.provider}/${answer.model}`,
+      family,
+      score: parsed.score,
+      verdict: parsed.verdict,
+      trace: tracePath,
+    })
+    this.save()
+    return { ok: true, review: stage.review, tracePath, task: this.fullTask(task) }
   }
 
   // ------------------------------------------------------------ status panel
@@ -697,7 +799,15 @@ export class ResearchService {
           failure = chunk.reason.failure
         }
       }
-      if (failure !== null && failure !== undefined) throw new Error(String(failure.message ?? this.t('h.err.modelFailed')))
+      if (failure !== null && failure !== undefined) {
+        const message = String(failure.message ?? this.t('h.err.modelFailed'))
+        // A provider quota answer is not a bug in this plugin: say what happened
+        // and when to retry instead of surfacing the raw provider payload.
+        if (/429|TooManyRequests|RateLimit|TPM|Tokens Per Minute/i.test(message)) {
+          throw new Error(this.t('h.err.modelRateLimited'))
+        }
+        throw new Error(message)
+      }
       if (text.trim() === '') throw new Error(this.t('h.err.emptyJudge'))
       return { text, provider: route.provider, model: route.model }
     } finally {
@@ -914,6 +1024,7 @@ export class ResearchService {
         inherited: stage.inherited === true,
         verdict: stage.verdict ?? null,
         audit: stage.audit ?? null,
+        review: stage.review ?? null,
       })),
       events: Array.isArray(task.events) ? task.events.slice(-200) : [],
       preflight: task.preflight ?? null,
@@ -1515,6 +1626,10 @@ export class ResearchService {
 
     if (stage.status !== 'done') throw new Error(this.t('h.err.acceptNeedsDone'))
     if (reviewer === '' || verdictId === '') throw new Error(this.t('h.err.acceptNeedsHandle'))
+    // A verdict id that names a review trace must point at a real one.
+    if (String(verdictId).startsWith('review-') && (stage.review === null || stage.review === undefined)) {
+      throw new Error(this.t('h.err.reviewFirst'))
+    }
 
     // The audit runs inside accept, so a caller cannot accept a stage whose
     // artifacts vanished or changed after the last check.

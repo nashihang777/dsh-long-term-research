@@ -69,7 +69,7 @@ async function readJsonBody(request, limit = 2 * 1024 * 1024) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-function actionHandler(service) {
+function actionHandler(service, ctx) {
   return async (type, payload = {}) => {
     switch (type) {
       case 'task.create': return service.createTask(payload)
@@ -79,6 +79,7 @@ function actionHandler(service) {
       case 'task.start': return service.startTask(payload.taskId)
       case 'task.resume': return service.resumeTask(payload.taskId)
       case 'task.stage.audit': return service.auditStage(payload.taskId, payload.index)
+      case 'task.stage.review': return service.reviewStage(payload.taskId, payload)
       case 'task.stage.accept': return service.acceptStage(payload.taskId, payload)
       case 'task.acknowledge': return service.acknowledgeRisks(payload.taskId)
       case 'task.stage.complete': return service.completeStage(payload.taskId, payload)
@@ -107,6 +108,27 @@ function actionHandler(service) {
       case 'capabilities.refresh': return { ok: true, capabilities: service.capabilities({ force: true }) }
       case 'toggles.update': return service.updateToggles(payload.changes ?? {})
       case 'toggles.get': return { ok: true, rows: await service.toggleViewRows(), toggles: service.toggles() }
+      case 'channel.probe': {
+        const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+        const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
+        let hasAgent = false
+        let error = null
+        try {
+          hasAgent = agents?.currentInitiator?.() !== undefined
+        } catch (err) {
+          error = String(err?.message ?? err)
+        }
+        return {
+          ok: true,
+          transported: 'http',
+          agentsService: agents !== undefined && agents !== null,
+          subagentsService: subagents !== undefined && subagents !== null,
+          hasCurrentInitiator: typeof agents?.currentInitiator === 'function',
+          hasStartActivation: typeof subagents?.startActivation === 'function',
+          initiatorReachable: hasAgent,
+          error,
+        }
+      }
       case 'settings.update': return service.updateSettings(payload)
       case 'settings.get': return { ok: true, settings: service.settingsView() }
       case 'model.route.update': {
@@ -126,7 +148,7 @@ function toolDefinition(service) {
     name: 'research_workbench',
     description: [
       'Drive the local research workbench: research tasks (each one runs a workflow of skills stage by stage), forks of a task from a finished stage, the skill library and the workflow library.',
-      'Typical flow: research_workbench { action: "list_workflows" } → { action: "create_task", name, folder, workflowId } → { action: "validate_task", taskId } → show the user the checks and warnings, wait for confirmation → { action: "start_task", taskId } → run the first stage yourself → { action: "complete_stage", taskId, index: 1, summary, artifacts } → { action: "audit_stage", taskId, index: 1 } → { action: "accept_stage", taskId, index: 1, reviewer, verdictId } → continue until the task completes.',
+      'Typical flow: research_workbench { action: "list_workflows" } → { action: "create_task", name, folder, workflowId } → { action: "validate_task", taskId } → show the user the checks and warnings, wait for confirmation → { action: "start_task", taskId } → run the first stage yourself → { action: "complete_stage", taskId, index: 1, summary, artifacts } → { action: "audit_stage", taskId, index: 1 } → { action: "review_stage", taskId, index: 1 } → { action: "accept_stage", taskId, index: 1, reviewer, verdictId } → continue until the task completes.',
       'A stage has two separate states: `done` means the executor says it finished, and `accepted` means a deterministic audit passed and a reviewer signed off. Only acceptance advances the task, so never treat a done stage as progress and never invent a reviewer or verdict id.',
       'If a run was interrupted, call resume_task: it re-audits every done-but-unaccepted stage instead of trusting the claim.',
       'A fork inherits every finished stage and its evidence from the parent task; after a fork the returned report tells you whether skipping those stages is justified. All task, skill and workflow data stays in the local database; only the validation call sends workflow text to the configured model route.',
@@ -139,9 +161,9 @@ function toolDefinition(service) {
           type: 'string',
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
-            'complete_stage', 'audit_stage', 'accept_stage', 'resume_task',
+            'complete_stage', 'audit_stage', 'review_stage', 'accept_stage', 'resume_task',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
-            'inspect_project', 'import_project', 'project_workflows',
+            'inspect_project', 'import_project', 'project_workflows', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
           ],
           description: 'Operation to perform.',
@@ -170,6 +192,7 @@ function toolDefinition(service) {
         failed: { type: 'boolean', description: 'For complete_stage: mark the stage failed instead of done.' },
         stageIndex: { type: 'number', description: 'For fork_task: inherit stages 1..stageIndex.' },
         replace: { type: 'boolean', description: 'For import_project: overwrite an already imported task.' },
+        channel: { type: 'string', description: 'For review_stage: single (default) or agent.' },
         reviewer: { type: 'string', description: 'For accept_stage: who judged the stage (required).' },
         verdictId: { type: 'string', description: 'For accept_stage: the verdict handle this acceptance rests on (required).' },
         skip: { type: 'boolean', description: 'For accept_stage: mark the stage skipped instead of accepted.' },
@@ -267,6 +290,22 @@ function toolDefinition(service) {
             }),
         }
       }
+      if (action === 'review_stage') {
+        const result = await service.reviewStage(String(args?.taskId ?? ''), {
+          index: args?.index,
+          channel: args?.channel,
+        })
+        return {
+          ok: true,
+          review: result.review,
+          tracePath: result.tracePath,
+          summary: service.t('h.tool.reviewed', {
+            score: result.review.score,
+            verdict: result.review.verdict,
+            model: result.review.reviewerModel,
+          }),
+        }
+      }
       if (action === 'accept_stage') {
         const result = service.acceptStage(String(args?.taskId ?? ''), {
           index: args?.index,
@@ -351,6 +390,49 @@ function toolDefinition(service) {
               imported: result.alreadyImported ? service.t('h.tool.projectAlready') : service.t('h.tool.projectNew'),
             })
             : service.t('h.tool.projectEmpty'),
+        }
+      }
+      if (action === 'channel_probe') {
+        // Diagnostic: can this tool reach the Agent that invoked it? Only that
+        // would make the sub-agent review channels (`agent` / `executor`)
+        // possible, because subagents.startActivation needs a parent Agent.
+        const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+        const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
+        let initiator = null
+        let initiatorError = null
+        try {
+          const agent = agents?.currentInitiator?.()
+          if (agent !== undefined && agent !== null) {
+            initiator = {
+              hasAgent: true,
+              sessionId: String(agent.session?.id ?? agent.id ?? ''),
+              keys: Object.keys(agent).slice(0, 12),
+              hasCtx: agent.ctx !== undefined && agent.ctx !== null,
+            }
+          } else {
+            initiator = { hasAgent: false }
+          }
+        } catch (error) {
+          initiatorError = String(error?.message ?? error)
+        }
+        let capacity = null
+        try {
+          capacity = agents?.currentInitiator?.() === undefined ? null : subagents?.capacityOf?.(agents.currentInitiator())
+        } catch (error) {
+          capacity = { error: String(error?.message ?? error) }
+        }
+        return {
+          ok: true,
+          agentsService: agents !== undefined && agents !== null,
+          subagentsService: subagents !== undefined && subagents !== null,
+          hasCurrentInitiator: typeof agents?.currentInitiator === 'function',
+          hasStartActivation: typeof subagents?.startActivation === 'function',
+          initiator,
+          initiatorError,
+          capacity,
+          summary: initiator?.hasAgent === true
+            ? service.t('h.tool.probeOk', { session: initiator.sessionId })
+            : service.t('h.tool.probeNoAgent', { error: initiatorError ?? '' }),
         }
       }
       if (action === 'project_workflows') {
@@ -442,6 +524,10 @@ export function apply(ctx, config = {}) {
     version: VERSION,
     registrationChanged: refreshSkills,
     getCredentials: () => (typeof ctx.get === 'function' ? ctx.get('credentials') : undefined),
+    getAgentServices: () => ({
+      agents: typeof ctx.get === 'function' ? ctx.get('agents') : undefined,
+      subagents: typeof ctx.get === 'function' ? ctx.get('subagents') : undefined,
+    }),
     getLlm: () => (typeof ctx.get === 'function' ? ctx.get('llm') : undefined),
     getDefaultSelection: () => {
       const agentDefaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined
@@ -456,7 +542,7 @@ export function apply(ctx, config = {}) {
 
   const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
   if (webServer !== undefined && typeof webServer.register === 'function') {
-    const handleAction = actionHandler(service)
+    const handleAction = actionHandler(service, ctx)
     ctx.effect(() => webServer.register({
       kind: 'prefix',
       path: '/dsh-research-workbench',

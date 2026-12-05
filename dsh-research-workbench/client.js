@@ -1397,6 +1397,50 @@ window.__ModuleLoader__.load({
                   stage.status === 'accepted'
                     ? h('div', null, h(Btn, { size: 'sm', onClick: () => setForkAt(stage.index) }, T('taskDetail.forkHere')))
                     : null,
+                  h('div', { className: 'rw-section', style: { margin: '12px 0 6px' } }, T('taskDetail.reviewTitle')),
+                  stage.review === null || stage.review === undefined
+                    ? h('div', { className: 'rw-hint' }, T('taskDetail.reviewNone'))
+                    : h('div', { className: 'rw-col', style: { gap: 4 } },
+                      h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+                        h(Tag, { tone: stage.review.verdict === 'ready' || stage.review.verdict === 'almost' ? 'ok' : 'warn' },
+                          stage.review.verdict),
+                        h('span', { className: 'rw-name', style: { fontWeight: 500 } },
+                          `${stage.review.score}/10`),
+                        h(Tag, { tone: stage.review.independent === true ? 'brand' : 'warn' },
+                          stage.review.independent === true ? T('taskDetail.reviewIndependent') : T('taskDetail.reviewSameFamily'))),
+                      h('div', { className: 'rw-hint' }, T('taskDetail.reviewMeta', {
+                        model: stage.review.reviewerModel,
+                        family: stage.review.reviewerFamily,
+                        channel: stage.review.channel,
+                        at: fmtTime(stage.review.at),
+                      })),
+                      stage.review.tracePath === null ? null : h('div', { className: 'rw-mono rw-hint', style: { wordBreak: 'break-all' } },
+                        T('taskDetail.reviewTrace', { path: stage.review.tracePath })),
+                      stage.review.weaknesses.length === 0
+                        ? null
+                        : h('div', { className: 'rw-col', style: { gap: 3, marginTop: 2 } },
+                          stage.review.weaknesses.map((item, index) => h('div', { key: index, className: 'rw-hint' },
+                            h('span', { className: 'rw-tag', 'data-tone': item.severity === 'blocking' ? 'error' : (item.severity === 'minor' ? undefined : 'warn') }, item.severity),
+                            ' ',
+                            h('span', { style: { fontWeight: 500 } }, item.title),
+                            h('span', { className: 'rw-hint' }, `—— ${item.detail}`))))),
+                  h('div', { className: 'rw-row', style: { marginTop: 6 } },
+                    h(Btn, {
+                      size: 'sm',
+                      disabled: busy || (stage.status !== 'done' && stage.status !== 'accepted'),
+                      onClick: async () => {
+                        setBusy(true)
+                        try {
+                          await apiPost('task.stage.review', { taskId, index: stage.index })
+                          await load()
+                          toast(T('toast.reviewed'))
+                        } catch (error) {
+                          toast(String(error.message ?? error), 'error')
+                        } finally {
+                          setBusy(false)
+                        }
+                      },
+                    }, T('taskDetail.reviewRun'))),
                   h('div', { className: 'rw-section', style: { margin: '12px 0 6px' } }, T('taskDetail.auditTitle')),
                   stage.audit === null || stage.audit === undefined
                     ? h('div', { className: 'rw-hint' }, T('taskDetail.auditNone'))

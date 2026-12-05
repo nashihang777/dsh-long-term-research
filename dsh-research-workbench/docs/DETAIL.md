@@ -117,6 +117,8 @@ contracts:              # 三段契约，每段至少 10 字
 - 界面与报告支持中英双语（在设置页切换），两个语言互相独立；内置技能与内置工作流的正文是中文种子，切换语言不会翻译它们——它们是内容而不是界面文案。
 - 切换语言后，**已经生成的校验报告**保留生成时的语言（报告在校验那一刻就把标签翻译好存进任务）；重新校验即可更新为当前语言。任务事件日志同理，历史条目不会被追改。
 - 左侧栏图标名跟随 DSH 宿主语言，不随插件的界面语言设置改变。
-- **评审目前只有 `single` 通道**（一次 `llm.stream`）。设计文档里的 `agent` / `executor` 通道需要宿主 `subagents.startActivation`，而它要求传入 `parent: Agent`；从 Web 面板发起的评审没有 initiator Agent，只有从 `research_workbench` 工具调用里发起才拿得到。这一条已确认为宿主能力边界，不是本插件遗漏。
+- **独立评审**：`review` 会用一个隔离的模型调用（`single` 通道）给环节打分——10 分制、六态裁决（ready / almost / needs-work / despair / escalate / manual）、弱点分 blocking / important / minor，并把评审者模型、族别与完整 trace 写进 `.research/traces/review-*.json`。裁决编号以 `review-` 开头时，验收会要求先有评审记录，不能拿一个不存在的裁决号糊过去。
+- **评审成本**：每次评审是一次真实模型调用。模型账号的 TPM 限流会如实报成「触发速率限制，稍后重试」，不会被当成插件故障。
+- **`agent` 通道为什么不提供**：它需要 `subagents.startActivation` 和一个 `parent: Agent`，而只有工具调用链里才拿得到发起方 Agent（`agents.currentInitiator()`）；Web 面板发起的请求不经过 Agent 链。插件会探测六种失败原因并如实报告（`no-agents-service` / `no-subagents-service` / `no-start-activation` / `no-current-initiator` / `initiator-unreadable` / `no-initiator`），不会假装跑了一次。
 - **心跳（P5 可选）未实现**：DSH 的 `schedule_create` 是模型侧工具，插件自己无法在无 initiator 的情况下唤醒 Agent，因此不加半成品定时器。
 - 删除任务不可撤销（确认框会列出全部受影响的任务与运行中数量）；任务详情里可随时用分叉保留一份继续。

@@ -146,18 +146,27 @@ try {
     JSON.stringify(audit2.report.checks.find(item => item.id === 'artifact-fresh')))
 
   // --- 5e. accept moves the task forward --------------------------------
+  // A verdict id claiming to be a review must point at a real review record.
+  const fakeReview = await post('task.stage.accept', {
+    taskId: parent.taskId,
+    index: 1,
+    reviewer: '人工复核',
+    verdictId: 'review-does-not-exist',
+  })
+  check('声称来自评审的裁决号必须有评审记录', fakeReview.ok === false, fakeReview.error)
+
   const accepted = await post('task.stage.accept', {
     taskId: parent.taskId,
     index: 1,
     reviewer: '异族评审 glm-5-4',
-    verdictId: 'review-e2e-01',
+    verdictId: 'manual-e2e-01',
   })
   check('带裁决把手可以验收', accepted.ok === true, accepted.error)
   check('验收后环节状态为 accepted', accepted.task?.stages?.[0]?.status === 'accepted',
     accepted.task?.stages?.[0]?.status)
   check('验收记录了审阅人与裁决编号',
     accepted.task?.stages?.[0]?.verdict?.reviewer === '异族评审 glm-5-4'
-    && accepted.task?.stages?.[0]?.verdict?.id === 'review-e2e-01')
+    && accepted.task?.stages?.[0]?.verdict?.id === 'manual-e2e-01')
   check('验收后推进到下一环节', accepted.task?.stages?.[1]?.status === 'running',
     accepted.task?.stages?.[1]?.status)
   check('进度现在计入这个环节', accepted.task?.progress?.done === 1,
