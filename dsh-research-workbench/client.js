@@ -62,6 +62,31 @@ window.__ModuleLoader__.load({
     // silently throw away an unsaved language choice.
     let SETTINGS_DRAFT = null
 
+    // The client context, captured in apply() so components can reach services.
+    let CLIENT_CTX = null
+
+    /**
+     * Ask the operating system for a folder.
+     *
+     * `uiWorkspace.pickDirectory()` is the desktop app's own directory dialog: it
+     * runs in the Electron main process and returns an absolute path. In a plain
+     * browser there is no such bridge (the web File System API yields a handle,
+     * not a path), so this reports `null` and the caller falls back to the
+     * built-in browser.
+     */
+    async function pickFolderNative() {
+      const service = CLIENT_CTX === null
+        ? null
+        : (typeof CLIENT_CTX.get === 'function' ? CLIENT_CTX.get('uiWorkspace') : CLIENT_CTX.uiWorkspace)
+      if (service === undefined || service === null || typeof service.pickDirectory !== 'function') return null
+      try {
+        const picked = await service.pickDirectory()
+        return typeof picked === 'string' && picked.trim() !== '' ? picked.trim() : null
+      } catch {
+        return null
+      }
+    }
+
     // -------------------------------------------------------------------- data
 
     async function apiGet(query) {
@@ -591,7 +616,6 @@ window.__ModuleLoader__.load({
     /** Adopt a task from a folder that already carries `.research/run.json`. */
     function ImportDialog({ onClose, onImported, toast }) {
       const [folder, setFolder] = useState('')
-      const [picking, setPicking] = useState(false)
       const [info, setInfo] = useState(null)
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
@@ -642,15 +666,7 @@ window.__ModuleLoader__.load({
           }, T('import.run'))),
       },
       h('div', { className: 'rw-col', style: { gap: 8 } },
-        h('div', { className: 'rw-row' },
-          h('input', {
-            className: 'rw-input rw-mono',
-            value: folder,
-            placeholder: T('dir.placeholder'),
-            onChange: event => { setFolder(event.target.value); setInfo(null) },
-          }),
-          h(Btn, { onClick: () => setPicking(true) }, T('wizard.browse'))),
-        picking ? h(DirPicker, { value: folder, onChange: setFolder, onClose: () => setPicking(false) }) : null,
+        h(FolderField, { value: folder, onChange: next => { setFolder(next); setInfo(null) } }),
         error === null ? null : h('div', { className: 'rw-banner', 'data-tone': 'error' }, error),
         busy ? h(Spinner) : null,
         info === null ? null : (info.hasRun !== true
@@ -826,6 +842,47 @@ window.__ModuleLoader__.load({
 
     // -------------------------------------------------------------------- wizard
 
+    /**
+     * Folder choice: the operating system dialog is the primary path.
+     *
+     * The built-in browser only appears when the desktop bridge is missing, so
+     * the normal experience is the familiar system window rather than a bespoke
+     * tree. A paste field stays available for paths the dialog cannot reach
+     * (network shares, WSL-style paths).
+     */
+    function FolderField({ value, onChange, disabled }) {
+      const [picking, setPicking] = useState(false)
+      const [notice, setNotice] = useState(null)
+
+      const choose = async () => {
+        const picked = await pickFolderNative()
+        if (picked !== null) {
+          onChange(picked)
+          setNotice(null)
+          return
+        }
+        setNotice(T('folder.nativeUnavailable'))
+        setPicking(true)
+      }
+
+      return h('div', { className: 'rw-col', style: { gap: 6 } },
+        h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap' } },
+          h(Btn, { kind: 'primary', disabled, onClick: choose }, T('folder.pick'))),
+        value.trim() === ''
+          ? h('div', { className: 'rw-hint' }, T('wizard.noFolder'))
+          : h('div', { className: 'rw-mono rw-hint', style: { wordBreak: 'break-all' } }, value),
+        notice === null ? null : h('div', { className: 'rw-banner', 'data-tone': 'warn' }, notice),
+        h('div', { className: 'rw-hint' }, T('folder.orType')),
+        h('input', {
+          className: 'rw-input rw-mono',
+          value,
+          disabled,
+          onChange: event => onChange(event.target.value),
+          placeholder: T('dir.placeholder'),
+        }),
+        picking ? h(DirPicker, { value, onChange, onClose: () => setPicking(false) }) : null)
+    }
+
     function DirPicker({ value, onChange, onClose }) {
       const [path, setPath] = useState(value ?? '')
       const [listing, setListing] = useState(null)
@@ -949,7 +1006,6 @@ window.__ModuleLoader__.load({
       const [step, setStep] = useState(0)
       const [name, setName] = useState('')
       const [folder, setFolder] = useState('')
-      const [picking, setPicking] = useState(false)
       const [mode, setMode] = useState('builtin')
       const [workflowId, setWorkflowId] = useState(data.workflows.find(workflow => workflow.builtin)?.id ?? data.workflows[0]?.id ?? '')
       // Workflows declared by files in the chosen folder, loaded on demand.
@@ -1013,7 +1069,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [name, folder, mode, workflowId, skillKeys, wlName, contracts, saveAs, toast, onCreated])
+      }, [name, folder, mode, workflowId, projectFile, skillKeys, wlName, contracts, saveAs, toast, onCreated])
 
       return h(Modal, {
         title: T('wizard.title'),
@@ -1031,10 +1087,7 @@ window.__ModuleLoader__.load({
       step === 0 ? h('div', null,
         h(Field, { label: T('wizard.name') }, h('input', { className: 'rw-input', value: name, onChange: event => setName(event.target.value), placeholder: T('wizard.namePlaceholder') })),
         h(Field, { label: T('wizard.folder'), hint: T('wizard.folderHint') },
-          h('div', { className: 'rw-row' },
-            h('input', { className: 'rw-input rw-mono', value: folder, onChange: event => setFolder(event.target.value), placeholder: T('dir.placeholder') }),
-            h(Btn, { onClick: () => setPicking(true) }, T('wizard.browse')))),
-        picking ? h(DirPicker, { value: folder, onChange: setFolder, onClose: () => setPicking(false) }) : null) : null,
+          h(FolderField, { value: folder, onChange: setFolder }))) : null,
       step === 1 ? h('div', null,
         h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
           h(Btn, { size: 'sm', kind: mode === 'builtin' ? 'primary' : 'default', onClick: () => setMode('builtin') }, T('wizard.useWorkflow')),
@@ -2080,7 +2133,7 @@ window.__ModuleLoader__.load({
         }, option.label)))
     }
 
-    function SettingsView({ data, onSaved, toast, dirtyRef }) {
+    function SettingsView({ data, onSaved, toast, dirtyRef, initialToggleRows }) {
       const settings = data.settings
       const draft = SETTINGS_DRAFT ?? {
         uiLanguage: settings.uiLanguage,
@@ -2091,11 +2144,20 @@ window.__ModuleLoader__.load({
       const [outputLanguage, setOutputLanguage] = useState(draft.outputLanguage)
       const [busy, setBusy] = useState(false)
       const [caps, setCaps] = useState(data.capabilities)
-      const [toggleRows, setToggleRows] = useState([])
+      // `initialToggleRows` exists so the offline render harness can paint the
+      // capability cards, whose rows are otherwise fetched after mount.
+      const [toggleRows, setToggleRows] = useState(Array.isArray(initialToggleRows) ? initialToggleRows : [])
       const [groups, setGroups] = useState(data.settings.enabledGroups ?? ['core'])
-      const dirty = uiLanguage !== settings.uiLanguage
-        || outputLanguage !== settings.outputLanguage
-        || groups.slice().sort().join(',') !== (settings.enabledGroups ?? []).slice().sort().join(',')
+      // Which toggle row has its credential field open, and what is typed in it.
+      const [credentialFor, setCredentialFor] = useState(null)
+      const [credentialValue, setCredentialValue] = useState('')
+
+      // Two independent drafts with two independent save buttons: a user who only
+      // ticks groups must not have to discover a save button in another card, and
+      // switching language must not silently discard a group choice.
+      const languageDirty = uiLanguage !== settings.uiLanguage || outputLanguage !== settings.outputLanguage
+      const groupsDirty = groups.slice().sort().join(',') !== (settings.enabledGroups ?? []).slice().sort().join(',')
+      const dirty = languageDirty || groupsDirty
 
       // Keep the shared draft in step so switching tabs and coming back does not
       // lose an unsaved choice, and let the shell warn before that happens.
@@ -2104,14 +2166,12 @@ window.__ModuleLoader__.load({
         if (dirtyRef !== undefined) dirtyRef.current = dirty
       }, [uiLanguage, outputLanguage, groups, dirty, dirtyRef])
 
-      const save = useCallback(async () => {
+      const saveLanguage = useCallback(async () => {
         setBusy(true)
         try {
-          const result = await apiPost('settings.update', { uiLanguage, outputLanguage, enabledGroups: groups })
-          SETTINGS_DRAFT = null
-          if (dirtyRef !== undefined) dirtyRef.current = false
-          // Tell the user what is about to change before the remount replaces
-          // this page (the toast is rendered by the shell, not by this view).
+          const result = await apiPost('settings.update', { uiLanguage, outputLanguage })
+          SETTINGS_DRAFT = groupsDirty ? { uiLanguage, outputLanguage, groups } : null
+          if (dirtyRef !== undefined) dirtyRef.current = groupsDirty
           toast(T('toast.settingsSaved'))
           const applied = await onSaved(result.settings.uiLanguage)
           if (applied === false) toast(T('toast.localeFailed'), 'error')
@@ -2120,7 +2180,24 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [uiLanguage, outputLanguage, toast, onSaved, dirtyRef])
+      }, [uiLanguage, outputLanguage, groups, groupsDirty, toast, onSaved, dirtyRef])
+
+      // `groups` is a dependency here on purpose: leaving it out kept a stale
+      // array in the closure, so ticking a group and saving wrote the old list.
+      const saveGroups = useCallback(async () => {
+        setBusy(true)
+        try {
+          await apiPost('settings.update', { enabledGroups: groups })
+          SETTINGS_DRAFT = languageDirty ? { uiLanguage, outputLanguage, groups } : null
+          if (dirtyRef !== undefined) dirtyRef.current = languageDirty
+          toast(T('settings.groupsSaved'))
+          await onSaved(settings.uiLanguage)
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [groups, uiLanguage, outputLanguage, languageDirty, toast, onSaved, dirtyRef, settings.uiLanguage])
 
       const refreshCaps = useCallback(async () => {
         setBusy(true)
@@ -2152,6 +2229,37 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }, [toast, onSaved, settings.uiLanguage])
+
+      /** Store a credential through the host, then re-read the row states. */
+      const saveCredential = useCallback(async key => {
+        setBusy(true)
+        try {
+          const result = await apiPost('credential.set', { key, value: credentialValue })
+          setToggleRows(result.rows ?? [])
+          setCredentialValue('')
+          setCredentialFor(null)
+          toast(T('toast.credentialSaved'))
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [credentialValue, toast])
+
+      const clearCredential = useCallback(async key => {
+        setBusy(true)
+        try {
+          const result = await apiPost('credential.clear', { key })
+          setToggleRows(result.rows ?? [])
+          setCredentialValue('')
+          setCredentialFor(null)
+          toast(T('toast.credentialCleared'))
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [toast])
 
       useEffect(() => {
         let cancelled = false
@@ -2189,14 +2297,19 @@ window.__ModuleLoader__.load({
               ui: settings.uiLanguageLabel,
               out: settings.outputLanguageLabel,
             })),
-          dirty ? h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } }, T('settings.dirtyHint')) : null,
+          languageDirty
+            ? h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } }, T('settings.dirtyLanguage'))
+            : null,
           h('div', { className: 'rw-row', style: { justifyContent: 'flex-end' } },
-            h(Btn, { onClick: () => { setUiLanguage(settings.uiLanguage); setOutputLanguage(settings.outputLanguage); setGroups(settings.enabledGroups ?? ['core']) }, disabled: !dirty || busy }, T('settings.reset')),
-            h(Btn, { kind: 'primary', onClick: save, disabled: !dirty || busy }, busy
+            h(Btn, {
+              onClick: () => { setUiLanguage(settings.uiLanguage); setOutputLanguage(settings.outputLanguage) },
+              disabled: !languageDirty || busy,
+            }, T('settings.reset')),
+            h(Btn, { kind: 'primary', onClick: saveLanguage, disabled: !languageDirty || busy }, busy
               ? T('common.saving')
               : (uiLanguage !== settings.uiLanguage
                 ? T('settings.saveAndSwitch', { lang: (data.languages.find(item => item.code === uiLanguage) ?? {}).label ?? uiLanguage })
-                : T('settings.save'))))),
+                : T('settings.languageSave'))))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.groupsTitle')),
           h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('settings.groupsHint')),
@@ -2226,7 +2339,17 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'rw-name', style: { fontWeight: 500 } }, group.label),
                 h('span', { className: 'rw-hint' }, T('settings.groupsCount', { count: group.count })),
                 group.enabled ? null : h(Tag, { tone: 'warn' }, T('settings.groupsOff'))))))),
-          groups.length === 0 ? h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 8 } }, T('settings.groupsEmpty')) : null),
+          groups.length === 0 ? h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 8 } }, T('settings.groupsEmpty')) : null,
+          groupsDirty
+            ? h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginTop: 8 } }, T('settings.dirtyGroups'))
+            : null,
+          h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', marginTop: 8 } },
+            h(Btn, {
+              onClick: () => setGroups(settings.enabledGroups ?? ['core']),
+              disabled: !groupsDirty || busy,
+            }, T('settings.reset')),
+            h(Btn, { kind: 'primary', onClick: saveGroups, disabled: !groupsDirty || busy || groups.length === 0 },
+              busy ? T('common.saving') : T('settings.groupsSave')))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.statusTitle')),
           h('div', { className: 'rw-kv' },
@@ -2254,30 +2377,85 @@ window.__ModuleLoader__.load({
             })))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.togglesTitle')),
-          h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('settings.togglesHint')),
-          h('div', { className: 'rw-col', style: { gap: 2 } },
-            toggleRows.map(row => h('div', { key: row.key, className: 'rw-check' },
-              h('label', { className: 'rw-row', style: { gap: 8, cursor: row.canEnable ? 'pointer' : 'not-allowed', minWidth: 240 } },
-                h('input', {
-                  type: 'checkbox',
-                  checked: row.enabled === true,
-                  disabled: busy || (row.canEnable !== true && row.enabled !== true),
-                  onChange: event => saveToggle(row.key, event.target.checked),
-                }),
-                h('span', { className: 'rw-name', style: { fontWeight: 500 } }, row.label),
-                h(Tag, {
-                  tone: row.state === 'ready' ? (row.enabled ? 'ok' : undefined) : (row.state === 'absent' ? 'error' : 'warn'),
-                }, row.state === 'ready'
-                  ? (row.enabled ? T('settings.toggleOn') : T('settings.toggleOff'))
-                  : (row.state === 'absent'
-                    ? T('settings.toggleAbsent')
-                    : (row.state === 'missing' ? T('settings.toggleMissing') : T('settings.toggleNeedsCredential'))))),
-              h('div', { style: { flex: 1 } },
-                h('div', { className: 'rw-hint', style: { lineHeight: '17px' } }, row.hint),
-                row.probeDetail === null ? null : h('div', { className: 'rw-mono rw-hint' }, T('settings.toggleProbe', { detail: row.probeDetail })),
-                row.affects.length === 0
+          h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('settings.togglesHint')),
+          h('div', { className: 'rw-banner', 'data-tone': 'info', style: { marginBottom: 8 } }, T('settings.togglesHowTo')),
+          h('div', { className: 'rw-col', style: { gap: 8 } },
+            toggleRows.map(row => {
+              const stateLabel = row.state === 'ready'
+                ? (row.enabled ? T('settings.toggleOn') : T('settings.toggleOff'))
+                : (row.state === 'missing'
+                  ? T('settings.toggleMissing')
+                  : (row.state === 'needs-credential' ? T('settings.toggleNeedsCredential') : T('settings.toggleAbsent')))
+              const credentialOpen = credentialFor === row.key
+              const info = row.credentialInfo ?? null
+              return h('div', { key: row.key, className: 'rw-card', style: { padding: '8px 10px' } },
+                h('label', { className: 'rw-row', style: { gap: 8, cursor: row.canEnable || row.enabled ? 'pointer' : 'default', flexWrap: 'wrap' } },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: row.enabled === true,
+                    disabled: busy || (row.canEnable !== true && row.enabled !== true),
+                    onChange: event => saveToggle(row.key, event.target.checked),
+                  }),
+                  h('span', { className: 'rw-name', style: { fontWeight: 500 } }, row.label),
+                  h(Tag, {
+                    tone: row.state === 'ready' ? (row.enabled ? 'ok' : undefined) : 'warn',
+                  }, stateLabel),
+                  h('span', { className: 'rw-mono rw-hint' }, row.key)),
+                h('div', { className: 'rw-col', style: { gap: 3, marginTop: 4 } },
+                  h('div', { className: 'rw-hint', style: { lineHeight: '17px' } }, row.hint),
+                  h('div', { className: 'rw-hint' }, row.nextStep),
+                  row.probeDetail === null
+                    ? null
+                    : h('div', { className: 'rw-mono rw-hint' }, T('settings.toggleProbe', { detail: row.probeDetail })),
+                  row.affects.length === 0
+                    ? null
+                    : h('div', { className: 'rw-hint' }, T('settings.toggleAffects', { list: row.affects.join(', ') }))),
+                row.credentialRef === null
                   ? null
-                  : h('div', { className: 'rw-hint' }, T('settings.toggleAffects', { list: row.affects.join(', ') }))))))),
+                  : h('div', { className: 'rw-col', style: { gap: 4, marginTop: 6 } },
+                    h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+                      h('span', { className: 'rw-hint' }, T('settings.credentialTitle', { ref: row.credentialRef })),
+                      h(Tag, { tone: row.credentialReady ? 'ok' : 'warn' },
+                        row.credentialReady
+                          ? (info !== null && info.masked !== null && info.masked !== undefined
+                            ? T('settings.credentialConfigured', {
+                              masked: info.masked,
+                              source: info.source ?? '-',
+                            })
+                            : T('settings.credentialConfiguredPlain'))
+                          : T('settings.credentialNone')),
+                      h('div', { className: 'rw-spacer' }),
+                      h(Btn, {
+                        size: 'sm',
+                        kind: credentialOpen ? 'primary' : 'default',
+                        disabled: busy,
+                        onClick: () => {
+                          setCredentialFor(credentialOpen ? null : row.key)
+                          setCredentialValue('')
+                        },
+                      }, credentialOpen ? T('common.cancel') : T('settings.credentialSave')),
+                      row.credentialReady
+                        ? h(Btn, { size: 'sm', kind: 'ghost', disabled: busy, onClick: () => clearCredential(row.key) },
+                          T('settings.credentialClear'))
+                        : null),
+                    credentialOpen
+                      ? h('div', { className: 'rw-row', style: { gap: 6, marginTop: 4, flexWrap: 'wrap' } },
+                        h('input', {
+                          className: 'rw-input rw-mono',
+                          type: 'password',
+                          autoComplete: 'off',
+                          value: credentialValue,
+                          placeholder: T('settings.credentialPlaceholder', { ref: row.credentialRef }),
+                          onChange: event => setCredentialValue(event.target.value),
+                        }),
+                        h(Btn, {
+                          kind: 'primary',
+                          size: 'sm',
+                          disabled: busy || credentialValue.trim() === '',
+                          onClick: () => saveCredential(row.key),
+                        }, T('common.save')))
+                      : null))
+            }))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-row', style: { marginBottom: 8 } },
             h('div', { className: 'rw-section', style: { margin: 0 } }, T('settings.capabilitiesTitle')),
@@ -2700,8 +2878,9 @@ window.__ModuleLoader__.load({
       // Test seam: the dialogs are driven by component-local state, which the
       // offline render harness cannot advance, so they are exposed for direct
       // rendering. The Host ignores unknown keys.
-      __test: { WorkflowDetailDialog, Boundary },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField },
       apply(ctx) {
+        CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service
         // only contributes the panel label; the page itself uses T().
         ctx.effect(() => ctx.locale.register(NS, {

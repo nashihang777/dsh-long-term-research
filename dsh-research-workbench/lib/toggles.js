@@ -20,7 +20,9 @@ export const TOGGLE_KINDS = { PROBE: 'probe', OPT_IN: 'opt-in', ABSENT: 'absent'
 
 /**
  * Definitions. `capability` names the probe this toggle depends on, if any;
- * `credential` names the credential key the user must fill before enabling.
+ * `credential` names the credential reference the user must fill before
+ * enabling, and `credentialRef` is the exact name written through the host
+ * credential service (an environment-variable style name).
  */
 export const TOGGLES = [
   {
@@ -64,6 +66,7 @@ export const TOGGLES = [
     kind: TOGGLE_KINDS.OPT_IN,
     capability: null,
     credential: 'exa',
+    credentialRef: 'EXA_API_KEY',
     defaultOn: false,
     affects: [],
     labelKey: 'toggle.exa',
@@ -74,6 +77,7 @@ export const TOGGLES = [
     kind: TOGGLE_KINDS.OPT_IN,
     capability: null,
     credential: 'firecrawl',
+    credentialRef: 'FIRECRAWL_API_KEY',
     defaultOn: false,
     affects: [],
     labelKey: 'toggle.firecrawl',
@@ -84,6 +88,7 @@ export const TOGGLES = [
     kind: TOGGLE_KINDS.OPT_IN,
     capability: null,
     credential: 'semanticScholar',
+    credentialRef: 'SEMANTIC_SCHOLAR_API_KEY',
     defaultOn: false,
     affects: [],
     labelKey: 'toggle.s2',
@@ -94,6 +99,7 @@ export const TOGGLES = [
     kind: TOGGLE_KINDS.OPT_IN,
     capability: null,
     credential: 'feishuWebhook',
+    credentialRef: 'FEISHU_WEBHOOK_URL',
     defaultOn: false,
     affects: ['rh-feishu-notify'],
     labelKey: 'toggle.feishu',
@@ -104,6 +110,7 @@ export const TOGGLES = [
     kind: TOGGLE_KINDS.OPT_IN,
     capability: null,
     credential: 'minimax',
+    credentialRef: 'MINIMAX_API_KEY',
     defaultOn: false,
     affects: ['rh-auto-review-loop-minimax'],
     labelKey: 'toggle.minimax',
@@ -114,6 +121,7 @@ export const TOGGLES = [
     kind: TOGGLE_KINDS.OPT_IN,
     capability: null,
     credential: 'wandb',
+    credentialRef: 'WANDB_API_KEY',
     defaultOn: false,
     affects: [],
     labelKey: 'toggle.wandb',
@@ -124,6 +132,7 @@ export const TOGGLES = [
     kind: TOGGLE_KINDS.OPT_IN,
     capability: null,
     credential: 'overleaf',
+    credentialRef: 'OVERLEAF_TOKEN',
     defaultOn: false,
     affects: ['rh-overleaf-sync'],
     labelKey: 'toggle.overleaf',
@@ -134,28 +143,11 @@ export const TOGGLES = [
     kind: TOGGLE_KINDS.OPT_IN,
     capability: null,
     credential: 'imageApi',
+    credentialRef: 'IMAGE_API_KEY',
     defaultOn: false,
     affects: ['rh-paper-illustration', 'rh-paper-illustration-image2'],
     labelKey: 'toggle.image',
     hintKey: 'toggle.imageHint',
-  },
-  {
-    key: 'gpu.remote',
-    kind: TOGGLE_KINDS.ABSENT,
-    capability: null,
-    defaultOn: false,
-    affects: [],
-    labelKey: 'toggle.gpu',
-    hintKey: 'toggle.gpuHint',
-  },
-  {
-    key: 'poster.chromium',
-    kind: TOGGLE_KINDS.ABSENT,
-    capability: null,
-    defaultOn: false,
-    affects: [],
-    labelKey: 'toggle.poster',
-    hintKey: 'toggle.posterHint',
   },
 ]
 
@@ -279,7 +271,17 @@ export function toggleView(toggles, probes, credentials, t) {
       capability: toggle.capability,
       probeDetail: probe?.detail ?? null,
       credential: toggle.credential ?? null,
+      // The exact name a user can paste into the credential field, and how to
+      // proceed when the row cannot be switched on yet.
+      credentialRef: toggle.credentialRef ?? null,
+      credentialReady: credentialReady === true,
       affects: toggle.affects ?? [],
+      // One line telling the user the next concrete step for this row.
+      nextStep: state === 'missing'
+        ? t('toggle.nextInstall', { detail: probe?.detail ?? '' })
+        : (state === 'needs-credential'
+          ? t('toggle.nextCredential', { ref: toggle.credentialRef ?? '' })
+          : t('toggle.nextReady')),
     }
   })
 }

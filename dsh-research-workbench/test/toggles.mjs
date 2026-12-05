@@ -44,17 +44,16 @@ async function reject(label, changes) {
 try {
   // --- 1. every toggle exists and defaults follow the probe --------------
   const toggles = service.toggles()
-  check('13 条能力开关都有限定值', Object.keys(toggles).length === TOGGLES.length, String(Object.keys(toggles).length))
+  check('每项能力开关都有默认值', Object.keys(toggles).length === TOGGLES.length, String(Object.keys(toggles).length))
+  check('不提供的能力（远端 GPU / Chromium 海报）已从开关表删除',
+    toggles['gpu.remote'] === undefined && toggles['poster.chromium'] === undefined)
   check('缺工具链的探测型开关默认关（matplotlib / lean）',
     toggles['plot.matplotlib'] === false && toggles['proof.lean'] === false)
   check('凭据型开关默认全关',
     TOGGLES.filter(t => t.kind === 'opt-in').every(t => toggles[t.key] === false))
-  check('不提供的能力永远关着',
-    toggles['gpu.remote'] === false && toggles['poster.chromium'] === false)
 
-  // --- 2. an absent capability cannot be enabled -------------------------
-  const gpuMessage = await reject('不提供的能力不能打开', { 'gpu.remote': true })
-  check('错误里说明了「不提供」', gpuMessage.length > 0)
+  // --- 2. a removed capability is unknown, not silently accepted --------
+  await reject('已删除的能力开关不能再打开', { 'gpu.remote': true })
 
   // --- 3. a probe toggle needs its toolchain -----------------------------
   await reject('没有 Lean 工具链时不能打开 proof.lean', { 'proof.lean': true })
@@ -135,10 +134,55 @@ try {
   // --- 11. view rows carry the state the UI paints ----------------------
   const rows = await service.toggleViewRows()
   check('视图给出每行状态', rows.length === TOGGLES.length
-    && rows.find(row => row.key === 'gpu.remote')?.state === 'absent'
     && rows.find(row => row.key === 'search.exa')?.state === 'needs-credential')
+  check('每行都给出下一步提示',
+    rows.every(row => typeof row.nextStep === 'string' && row.nextStep.length > 0))
+  check('凭据型行带出要填的 ref 名',
+    rows.find(row => row.key === 'search.exa')?.credentialRef === 'EXA_API_KEY')
+  check('探测型行给出要装什么',
+    rows.find(row => row.key === 'proof.lean')?.nextStep.length > 0)
   check('视图行带中文标签与提示',
     rows.every(row => typeof row.label === 'string' && row.label !== row.label.length.toString() && row.hint.length > 0))
+
+  // --- 12. filling a credential through the plugin unlocks its toggle ---
+  // A stub credential service behaves like the host one: `set` makes `describe`
+  // report configured, `unset` takes it away again.
+  const credentialStore = new Map()
+  const credentialService = {
+    async describe(ref) {
+      const value = credentialStore.get(ref)
+      return value === undefined
+        ? { configured: false, writable: true }
+        : { configured: true, source: 'stub', writable: true, masked: `${value.slice(0, 2)}***` }
+    },
+    async set(ref, value) { credentialStore.set(ref, value) },
+    async unset(ref) { credentialStore.delete(ref) },
+  }
+  const credDir = mkdtempSync(join(tmpdir(), 'rw-cred-'))
+  const withCred = new ResearchService({
+    store: openStore(credDir, seed),
+    config: {},
+    version: 'test',
+    getLlm: () => stubLlm,
+    getDefaultSelection: () => undefined,
+    getCredentials: () => credentialService,
+  })
+
+  check('未填凭据时 search.exa 打不开', withCred.toggles()['search.exa'] === false)
+  await withCred.setCredential('search.exa', 'exa-secret-123')
+  const afterCredential = await withCred.updateToggles({ 'search.exa': true })
+  check('填完凭据后可以打开开关', afterCredential.toggles['search.exa'] === true)
+  const credRow = (await withCred.toggleViewRows()).find(row => row.key === 'search.exa')
+  check('行状态变成 ready 且带掩码预览', credRow?.state === 'ready'
+    && credRow?.credentialInfo?.masked === 'ex***', JSON.stringify(credRow?.credentialInfo))
+
+  await withCred.clearCredential('search.exa')
+  check('清除凭据后开关自动关闭', withCred.toggles()['search.exa'] === false)
+  const clearedRow = (await withCred.toggleViewRows()).find(row => row.key === 'search.exa')
+  check('清除后回到 needs-credential', clearedRow?.state === 'needs-credential')
+  check('空值会被拒绝', await withCred.setCredential('search.exa', '  ').then(() => false, () => true))
+  check('未知开关会被拒绝', await withCred.setCredential('nope.nope', 'x').then(() => false, () => true))
+  rmSync(credDir, { recursive: true, force: true })
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

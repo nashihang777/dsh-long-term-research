@@ -94,7 +94,7 @@ function workflowSignature(workflow) {
 }
 
 export class ResearchService {
-  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials, getAgentServices, resolveExecutorModel }) {
+  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials, getAgentServices, resolveExecutorModel, logger }) {
     this.store = store
     this.config = config ?? {}
     this.version = version ?? '0.0.0'
@@ -102,6 +102,7 @@ export class ResearchService {
     this.getCredentials = getCredentials
     this.getAgentServices = getAgentServices
     this.resolveExecutorModel = resolveExecutorModel
+    this.logger = logger
     this.getLlm = getLlm
     this.getDefaultSelection = getDefaultSelection
     this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
@@ -172,29 +173,120 @@ export class ResearchService {
   }
 
   /** Which credential keys the user has filled; the plugin never reads values. */
-  async filledCredentials() {
-    const result = {}
-    if (typeof this.getCredentials !== 'function') return result
+  /**
+   * Which credentials are filled, plus enough detail for the settings page.
+   *
+   * The reference half of the host credential service is the right seam here:
+   * `describe` is documented as the call a configuration surface makes, and
+   * `set` is the writable path. The record half is kept as a fallback so a value
+   * stored that way still counts as filled.
+   */
+  async credentialsDetail() {
+    const out = {}
+    if (typeof this.getCredentials !== 'function') return out
     const credentials = this.getCredentials()
-    if (credentials === undefined || credentials === null) return result
+    if (credentials === undefined || credentials === null) return out
     for (const toggle of TOGGLES) {
-      if (toggle.credential === undefined) continue
+      const ref = toggle.credentialRef
+      if (ref === undefined) continue
+      let info = { configured: false, masked: null, source: null, writable: false }
       try {
-        const record = typeof credentials.readRecord === 'function'
-          ? await credentials.readRecord(toggle.credential)
-          : undefined
-        result[toggle.credential] = record !== undefined && record !== null
+        if (typeof credentials.describe === 'function') {
+          const described = await credentials.describe(ref)
+          if (described !== undefined && described !== null) {
+            info = {
+              configured: described.configured === true,
+              masked: described.masked ?? null,
+              source: described.source ?? null,
+              writable: described.writable === true,
+            }
+          }
+        }
+        if (info.configured !== true && typeof credentials.describeRecord === 'function'
+          && typeof toggle.credential === 'string') {
+          const record = await credentials.describeRecord(toggle.credential)
+          if (record !== undefined && record !== null && record.configured === true) {
+            info.configured = true
+            info.source = 'record'
+            info.writable = record.writable === true
+          }
+        }
       } catch {
-        result[toggle.credential] = false
+        // An unreadable credential is reported as unconfigured, never guessed.
       }
+      out[toggle.credential] = info.configured
+      out[`${toggle.credential}:info`] = info
     }
-    return result
+    return out
+  }
+
+  async filledCredentials() {
+    const detail = await this.credentialsDetail()
+    const out = {}
+    for (const [key, value] of Object.entries(detail)) {
+      if (key.endsWith(':info')) continue
+      out[key] = value === true
+    }
+    return out
+  }
+
+  /** Store one credential through the host service. */
+  async setCredential(toggleKey, value) {
+    const t = makeT(this.uiLanguage())
+    const toggle = toggleDefinition(String(toggleKey ?? ''))
+    if (toggle === null || toggle.credentialRef === undefined) throw new Error(t('h.err.unknownToggle'))
+    const text = String(value ?? '').trim()
+    if (text === '') throw new Error(t('h.err.credentialEmpty'))
+    const credentials = typeof this.getCredentials === 'function' ? this.getCredentials() : undefined
+    if (credentials === undefined || credentials === null || typeof credentials.set !== 'function') {
+      throw new Error(t('h.err.credentialUnavailable'))
+    }
+    try {
+      await credentials.set(toggle.credentialRef, text)
+    } catch (error) {
+      throw new Error(t('h.err.credentialWriteFailed', { detail: String(error?.message ?? error) }))
+    }
+    // No task is involved, so this is a plugin-level note on the console rather
+    // than a task event; the credential value itself is never logged.
+    this.logger?.info?.(`credential stored for ${toggle.credentialRef}`)
+    return { ok: true, key: toggle.key, credentialRef: toggle.credentialRef, rows: await this.toggleViewRows() }
+  }
+
+  /** Remove one stored credential. */
+  async clearCredential(toggleKey) {
+    const t = makeT(this.uiLanguage())
+    const toggle = toggleDefinition(String(toggleKey ?? ''))
+    if (toggle === null || toggle.credentialRef === undefined) throw new Error(t('h.err.unknownToggle'))
+    const credentials = typeof this.getCredentials === 'function' ? this.getCredentials() : undefined
+    if (credentials === undefined || credentials === null || typeof credentials.unset !== 'function') {
+      throw new Error(t('h.err.credentialUnavailable'))
+    }
+    try {
+      await credentials.unset(toggle.credentialRef)
+    } catch (error) {
+      throw new Error(t('h.err.credentialWriteFailed', { detail: String(error?.message ?? error) }))
+    }
+    // A capability that just lost its credential must not stay switched on.
+    if (this.toggles()[toggle.key] === true) {
+      const toggles = { ...this.toggles(), [toggle.key]: false }
+      this.db.settings.toggles = toggles
+      this.save()
+      this.onRegistrationChanged()
+    }
+    return { ok: true, rows: await this.toggleViewRows() }
   }
 
   async toggleViewRows() {
     const probes = this.capabilities()
     const credentials = await this.filledCredentials()
-    return toggleView(this.toggles(), probes, credentials, makeT(this.uiLanguage()))
+    const detail = await this.credentialsDetail()
+    const rows = toggleView(this.toggles(), probes, credentials, makeT(this.uiLanguage()))
+    // Attach the live credential detail so the page can show a masked preview
+    // and decide whether to offer "clear" next to the field.
+    return rows.map(row => ({
+      ...row,
+      credentialInfo: row.credential === null ? null : (detail[`${row.credential}:info`] ?? null),
+    }))
   }
 
   async updateToggles(changes) {

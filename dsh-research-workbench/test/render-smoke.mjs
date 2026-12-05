@@ -258,6 +258,43 @@ try {
   console.log('workflow-view-dialog: THREW', error.message)
 }
 
+// 2c. The settings page must offer a save button for skill groups (separate from
+//     languages) and a credential field for every capability that needs one.
+try {
+  const fakeRows = [
+    { key: 'tex.compile', kind: 'probe', label: 'TeX', hint: 'h', state: 'ready', enabled: true, canEnable: true, capability: 'tex', probeDetail: null, credential: null, credentialRef: null, credentialReady: false, credentialInfo: null, affects: [], nextStep: '可以直接打开。' },
+    { key: 'search.exa', kind: 'opt-in', label: 'Exa', hint: 'h', state: 'needs-credential', enabled: false, canEnable: false, capability: null, probeDetail: null, credential: 'exa', credentialRef: 'EXA_API_KEY', credentialReady: false, credentialInfo: { configured: false, masked: null, source: null, writable: true }, affects: [], nextStep: '下一步：在下面填入 EXA_API_KEY 并保存。' },
+  ]
+  const tree = seams.SettingsView({
+    data,
+    toast: () => {},
+    onSaved: async () => true,
+    dirtyRef: { current: false },
+    initialToggleRows: fakeRows,
+  })
+  const text = []
+  const inputs = []
+  walk(tree, node => {
+    for (const child of node.children ?? []) if (typeof child === 'string') text.push(child)
+    if (node.type === 'input') inputs.push(node.props)
+  })
+  const joined = text.join(' ')
+  const expect = (label, condition, detail) => {
+    if (condition) console.log(`PASS  ${label}`)
+    else { failures += 1; console.log(`FAIL  ${label}${detail === undefined ? '' : ` — ${detail}`}`) }
+  }
+  expect('设置页有独立的「保存分组」按钮', joined.includes('settings.groupsSave'))
+  expect('设置页的语言保存按钮单独存在', joined.includes('settings.languageSave') || joined.includes('settings.saveAndSwitch'))
+  expect('能力开关区说明了怎么改', joined.includes('settings.togglesHowTo'))
+  expect('每行能力都显示下一步提示', joined.includes('可以直接打开。')
+    && joined.includes('下一步：在下面填入 EXA_API_KEY 并保存。'))
+  expect('凭据型能力带出要填的 ref 名', joined.includes('EXA_API_KEY'))
+  expect('提示未配置状态', joined.includes('settings.credentialNone'))
+} catch (error) {
+  failures += 1
+  console.log('settings-render: THREW', error.message)
+}
+
 // 3. The task pages need a task. Create one through the real API, render the
 //    list + detail with it, then remove it again so the database stays clean.
 const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'

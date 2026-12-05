@@ -7,6 +7,10 @@
 #    界面词典不得放在 locale/（这条抓到过 ui.en.json 的 metadata 报错）
 node test/bundle-meta.mjs
 
+# 0b. Hook 依赖：useCallback 里读了组件状态就必须列进依赖数组
+#     （这条抓到过「勾了技能分组、点保存却没保存」的 stale closure）
+node test/hook-deps.mjs
+
 # 1. 种子审计：81 条主账技能必须与 lib/seed/SPEC.md 逐条对齐（key/分组/依赖/★/R 级；
 #    辅助技能 rh-contracts 不在主账内），
 #    正文字节数、六节结构、3–6 条可判定断言，缺一即失败

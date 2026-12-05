@@ -264,6 +264,18 @@ try {
     groupState.groups.map(group => `${group.key}:${group.count}`).join(',') === 'core:13,search:15,audit:10,experiment:9,writing:14,patents:10,talks:3,meta:6,optional:1',
     groupState.groups.map(group => `${group.key}:${group.count}`).join(','))
 
+  // Saving only groups (no language change) must persist — the UI used to send a
+  // stale group list because its save callback did not depend on the draft.
+  const groupsOnly = await post('settings.update', { enabledGroups: ['core', 'writing'] })
+  check('只改分组也能保存', groupsOnly.ok === true
+    && groupsOnly.settings.enabledGroups.slice().sort().join(',') === 'core,writing',
+  JSON.stringify(groupsOnly.settings?.enabledGroups))
+  const groupsReread = await get('/state')
+  check('分组保存后重新读取仍然是新值',
+    groupsReread.settings.enabledGroups.slice().sort().join(',') === 'core,writing',
+    groupsReread.settings.enabledGroups.join(','))
+  await post('settings.update', { enabledGroups: ['core'] })
+
   const w1Workflow = groupState.workflows.find(workflow => workflow.key === 'w1')
   const gateTask = await post('task.create', { name: 'Group gate', folder, workflowId: w1Workflow.id })
   if (gateTask.taskId) cleanup.tasks.push(gateTask.taskId)
@@ -322,19 +334,24 @@ try {
 
   // --- 11. Capability toggles -------------------------------------------
   const toggleState = await get('/state')
-  check('设置里带 14 项能力开关', Object.keys(toggleState.settings.toggles).length === 14,
-    String(Object.keys(toggleState.settings.toggles).length))
+  const toggleKeys = Object.keys(toggleState.settings.toggles)
+  check('设置里带能力开关', toggleKeys.length > 0, String(toggleKeys.length))
+  check('不提供的能力已删除',
+    !toggleKeys.includes('gpu.remote') && !toggleKeys.includes('poster.chromium'),
+    toggleKeys.join(','))
   const toggleRows = await post('toggles.get', {})
   check('每行都带状态与能否打开',
-    Array.isArray(toggleRows.rows) && toggleRows.rows.length === 14
+    Array.isArray(toggleRows.rows) && toggleRows.rows.length === toggleKeys.length
     && toggleRows.rows.every(row => typeof row.state === 'string' && typeof row.canEnable === 'boolean'))
-  check('不提供的能力显示 absent',
-    toggleRows.rows.find(row => row.key === 'gpu.remote')?.state === 'absent')
+  check('每行都给出下一步提示',
+    toggleRows.rows.every(row => typeof row.nextStep === 'string' && row.nextStep.length > 0))
   check('缺凭据的显示 needs-credential',
     toggleRows.rows.find(row => row.key === 'search.exa')?.state === 'needs-credential')
+  check('凭据型行带出要填的 ref 名',
+    toggleRows.rows.find(row => row.key === 'search.exa')?.credentialRef === 'EXA_API_KEY')
 
-  const denyAbsent = await post('toggles.update', { changes: { 'poster.chromium': true } })
-  check('不提供的能力不能打开', denyAbsent.ok === false, denyAbsent.error)
+  const removedToggle = await post('toggles.update', { changes: { 'poster.chromium': true } })
+  check('已删除的开关不能打开', removedToggle.ok === false, removedToggle.error)
   const denyCredential = await post('toggles.update', { changes: { 'search.exa': true } })
   check('缺凭据的开关不能打开', denyCredential.ok === false, denyCredential.error)
   const denyProbe = await post('toggles.update', { changes: { 'proof.lean': true } })

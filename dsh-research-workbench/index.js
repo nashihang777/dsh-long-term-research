@@ -108,6 +108,8 @@ function actionHandler(service, ctx) {
       case 'capabilities.refresh': return { ok: true, capabilities: service.capabilities({ force: true }) }
       case 'toggles.update': return service.updateToggles(payload.changes ?? {})
       case 'toggles.get': return { ok: true, rows: await service.toggleViewRows(), toggles: service.toggles() }
+      case 'credential.set': return service.setCredential(payload.key, payload.value)
+      case 'credential.clear': return service.clearCredential(payload.key)
       case 'channel.probe': {
         const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
         const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
@@ -522,6 +524,7 @@ export function apply(ctx, config = {}) {
     store,
     config,
     version: VERSION,
+    logger: ctx.logger,
     registrationChanged: refreshSkills,
     getCredentials: () => (typeof ctx.get === 'function' ? ctx.get('credentials') : undefined),
     getAgentServices: () => ({

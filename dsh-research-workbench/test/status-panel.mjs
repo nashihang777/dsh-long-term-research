@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { openStore } from '../lib/db.js'
 import { ResearchService } from '../lib/service.js'
 import * as seed from '../lib/seed/index.js'
+import { TOGGLES } from '../lib/toggles.js'
 
 const dir = mkdtempSync(join(tmpdir(), 'rw-status-'))
 let failures = 0
@@ -73,7 +74,9 @@ try {
 
   // --- group and toggle summaries ---------------------------------------
   check('分组摘要覆盖九组', panel.groups.length === 9, String(panel.groups.length))
-  check('开关摘要覆盖十四项', panel.toggles.length === 14, String(panel.toggles.length))
+  check('开关摘要逐项对应', panel.toggles.length === TOGGLES.length, String(panel.toggles.length))
+  check('不提供的能力不在摘要里',
+    panel.toggles.every(toggle => toggle.key !== 'gpu.remote' && toggle.key !== 'poster.chromium'))
   check('关掉分组后该组技能在面板上显示为未启用', (() => {
     service.updateSettings({ enabledGroups: ['core'] })
     const next = service.statusPanel()
