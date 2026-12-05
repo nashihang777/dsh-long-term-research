@@ -59,8 +59,14 @@ try {
   check('每项能力开关都有默认值', Object.keys(toggles).length === TOGGLES.length, String(Object.keys(toggles).length))
   check('不提供的能力（远端 GPU / Chromium 海报）已从开关表删除',
     toggles['gpu.remote'] === undefined && toggles['poster.chromium'] === undefined)
-  check('缺工具链的探测型开关默认关（matplotlib / lean）',
-    toggles['plot.matplotlib'] === false && toggles['proof.lean'] === false)
+  // Defaults follow the live probe, so this must be derived rather than asserting
+  // that a particular machine lacks a tool: installing matplotlib locally used to
+  // turn this assertion red for the wrong reason.
+  const liveProbes = service.capabilities()
+  const probeToggles = TOGGLES.filter(toggle => toggle.kind === 'probe' && toggle.capability !== null)
+  check('探测型开关的默认值跟随本机探测',
+    probeToggles.every(toggle => toggles[toggle.key] === (liveProbes[toggle.capability]?.ok === true)),
+    probeToggles.map(toggle => `${toggle.key}=${toggles[toggle.key]}/probe=${liveProbes[toggle.capability]?.ok}`).join(' '))
   check('凭据型开关默认全关',
     TOGGLES.filter(t => t.kind === 'opt-in').every(t => toggles[t.key] === false))
 
@@ -68,8 +74,19 @@ try {
   await reject('已删除的能力开关不能再打开', { 'gpu.remote': true })
 
   // --- 3. a probe toggle needs its toolchain -----------------------------
-  await reject('没有 Lean 工具链时不能打开 proof.lean', { 'proof.lean': true })
-  await reject('没有 matplotlib 时不能打开 plot.matplotlib', { 'plot.matplotlib': true })
+  // A missing toolchain must be refused; a present one must be accepted. Which of
+  // the two a given machine sees is decided by the probe, not by the test.
+  for (const toggle of probeToggles) {
+    const present = liveProbes[toggle.capability]?.ok === true
+    if (present) {
+      const opened = await service.updateToggles({ [toggle.key]: true })
+      check(`工具链已装时 ${toggle.key} 可以打开`, opened.toggles[toggle.key] === true)
+      await service.updateToggles({ [toggle.key]: false })
+    } else {
+      await reject(`缺少工具链时不能打开 ${toggle.key}`, { [toggle.key]: true })
+    }
+  }
+  check('本机至少有一条探测被真实执行', probeToggles.length >= 2, String(probeToggles.length))
 
   // --- 4. an opt-in toggle needs its credential --------------------------
   await reject('没有 key 时不能打开 search.exa', { 'search.exa': true })
@@ -107,15 +124,19 @@ try {
   await service.updateToggles({ 'tex.compile': true })
 
   // --- 9. validation reports the toggle gap -----------------------------
+  // Turn on every toggle whose toolchain is actually present, so "expected pass"
+  // reflects the machine rather than a guess about what it lacks.
+  const probesNow = service.capabilities()
+  for (const toggle of probeToggles) {
+    if (probesNow[toggle.capability]?.ok !== true) continue
+    await service.updateToggles({ [toggle.key]: true })
+  }
   const folder = mkdtempSync(join(tmpdir(), 'rw-tog-proj-'))
   const workflow = service.snapshot().workflows.find(item => item.key === 'w3')
   const created = service.createTask({ name: 'Toggle gate', folder, workflowId: workflow.id, entry: entryFor(workflow) })
   await service.validateTaskPreflight(service.findTask(created.taskId))
   const toggleCheck = (service.findTask(created.taskId).preflight.checks ?? []).find(item => item.id === 'toggles-on')
   check('校验里有 toggles-on 检查项', toggleCheck !== undefined)
-  // matplotlib is absent on this machine, so W3 legitimately fails on it; what
-  // matters is that the check reflects the probe instead of always passing.
-  const probesNow = service.capabilities()
   const expectedPass = probesNow.tex.ok === true && probesNow.matplotlib.ok === true
   check('toggles-on 的结论与本机探测一致',
     expectedPass ? toggleCheck?.status === 'pass' : toggleCheck?.status === 'fail',

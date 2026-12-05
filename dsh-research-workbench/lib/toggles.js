@@ -237,16 +237,18 @@ export function applyToggleChanges(current, changes, { probes, credentials }) {
  */
 export function skillAvailability(skillKey, requires, toggles) {
   const reasons = []
+  const push = toggle => {
+    // A skill can be blocked by the same toggle through two routes (a declared
+    // toolchain plus an explicit per-skill gate); report it once.
+    if (reasons.some(reason => reason.toggle === toggle)) return
+    reasons.push({ code: 'toggle-off', toggle })
+  }
   const need = Array.isArray(requires) ? requires : []
-  if (need.includes('tex') && toggles['tex.compile'] !== true) {
-    reasons.push({ code: 'toggle-off', toggle: 'tex.compile' })
-  }
-  if (need.includes('lean') && toggles['proof.lean'] !== true) {
-    reasons.push({ code: 'toggle-off', toggle: 'proof.lean' })
-  }
+  if (need.includes('tex') && toggles['tex.compile'] !== true) push('tex.compile')
+  if (need.includes('lean') && toggles['proof.lean'] !== true) push('proof.lean')
   for (const toggle of TOGGLES) {
     if (!Array.isArray(toggle.affects) || !toggle.affects.includes(skillKey)) continue
-    if (toggles[toggle.key] !== true) reasons.push({ code: 'toggle-off', toggle: toggle.key })
+    if (toggles[toggle.key] !== true) push(toggle.key)
   }
   return { available: reasons.length === 0, reasons }
 }
