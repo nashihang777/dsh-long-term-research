@@ -12,6 +12,12 @@ import { newId, nowIso } from './db.js'
 import { makeT, normalizeLang, LANG_LABELS, LANGS } from './i18n.js'
 import { auditStage } from './audit.js'
 import {
+  appendGateLog,
+  appendProjectEvent,
+  loadProjectRun,
+  writeProjectState,
+} from './project-state.js'
+import {
   probeCapabilities,
   resetCapabilityCache,
   workflowChecklist,
@@ -89,7 +95,29 @@ export class ResearchService {
 
   get db() { return this.store.db }
 
-  save() { this.store.save() }
+  /**
+   * Persist to the profile database, then mirror every task into its folder.
+   *
+   * The database stays authoritative for reads (it is complete and atomic); the
+   * `.research/` files are the durable record that travels with the project.
+   * Mirroring never throws, so a read-only folder cannot break a mutation.
+   */
+  save() {
+    this.store.save()
+    this.mirrorProjects()
+  }
+
+  /** Write each task's `.research/` state; called after every mutation. */
+  mirrorProjects() {
+    if (this.config?.mirrorProjectState === false) return
+    for (const task of this.db.tasks) {
+      const result = writeProjectState(task, { pluginVersion: this.version })
+      if (result.ok !== true) {
+        this.mirrorFailures = (this.mirrorFailures ?? 0) + 1
+        this.lastMirrorFailure = { taskId: task.id, folder: task.folder, reason: result.reason }
+      }
+    }
+  }
 
   // ---------------------------------------------------------------- settings
 
@@ -264,6 +292,106 @@ export class ResearchService {
     } catch { /* a listener must not break a mutation */ }
   }
 
+  // ------------------------------------------------------------ project files
+
+  /** What a folder currently holds, so the UI can warn before adopting. */
+  inspectProjectFolder(folder) {
+    const target = this.ensureFolder(folder)
+    const run = loadProjectRun(target)
+    return {
+      ok: true,
+      folder: target,
+      hasRun: run !== null,
+      run: run === null ? null : {
+        id: run.id,
+        name: run.name,
+        status: run.status,
+        workflowName: run.workflow?.name ?? '',
+        updatedAt: run.updatedAt,
+        stages: (run.stages ?? []).length,
+        accepted: (run.stages ?? []).filter(stage => stage.status === 'accepted' || stage.status === 'skipped').length,
+      },
+      alreadyImported: run === null ? false : this.db.tasks.some(task => task.id === run.id),
+    }
+  }
+
+  /**
+   * Adopt a task from a folder's `.research/run.json`.
+   *
+   * The imported task keeps the original id when it is free, so re-importing the
+   * same folder updates rather than duplicates; otherwise it gets a fresh id and
+   * is linked to the original through `importedFrom`.
+   */
+  importProjectTask(folder, { replace = false } = {}) {
+    const target = this.ensureFolder(folder)
+    const run = loadProjectRun(target)
+    if (run === null) throw new Error(this.t('h.err.noProjectRun'))
+    const existing = this.db.tasks.find(task => task.id === run.id)
+    if (existing !== undefined && replace !== true) throw new Error(this.t('h.err.projectAlreadyImported'))
+    const at = nowIso()
+    const id = existing === undefined ? run.id : newId('task')
+    const skillsByKey = this.skillsByKey()
+    const stages = (run.stages ?? []).map((stage, index) => ({
+      id: newId('stage'),
+      index: Number.isFinite(Number(stage.index)) ? Number(stage.index) : index + 1,
+      skillKey: String(stage.skillKey ?? ''),
+      title: String(stage.title ?? skillsByKey.get(stage.skillKey)?.name ?? stage.skillKey ?? ''),
+      category: skillsByKey.get(stage.skillKey)?.category ?? 'unknown',
+      status: ['pending', 'running', 'done', 'accepted', 'failed', 'skipped'].includes(stage.status) ? stage.status : 'pending',
+      summary: String(stage.summary ?? ''),
+      artifacts: Array.isArray(stage.artifacts)
+        ? stage.artifacts.map(artifact => ({
+          id: newId('art'),
+          path: String(artifact?.path ?? ''),
+          note: String(artifact?.note ?? ''),
+          sha256: typeof artifact?.sha256 === 'string' ? artifact.sha256 : undefined,
+          at: artifact?.at ?? at,
+        }))
+        : [],
+      startedAt: stage.startedAt ?? null,
+      endedAt: stage.endedAt ?? null,
+      gate: '',
+      inherited: stage.inherited === true,
+      verdict: stage.verdict ?? null,
+      audit: stage.audit ?? null,
+    }))
+    const record = {
+      id,
+      name: String(run.name ?? this.t('h.project.untitled')),
+      folder: target,
+      workflowId: null,
+      workflowKey: String(run.workflow?.key ?? 'imported'),
+      workflowName: String(run.workflow?.name ?? this.t('h.project.importedWorkflow')),
+      workflowSnapshot: {
+        skillKeys: Array.isArray(run.workflow?.skillKeys) ? run.workflow.skillKeys : stages.map(stage => stage.skillKey),
+        contracts: run.workflow?.contracts ?? { review: '', acceptance: '', exit: '' },
+        signature: String(run.workflow?.signature ?? ''),
+      },
+      status: ['draft', 'running', 'completed', 'failed'].includes(run.status) ? run.status : 'draft',
+      parentId: null,
+      rootId: id,
+      forkStage: run.forkStage ?? null,
+      inheritedFrom: run.inheritedFrom ?? null,
+      importedFrom: { originalId: run.id, at },
+      createdAt: run.createdAt ?? at,
+      updatedAt: at,
+      startedAt: run.startedAt ?? null,
+      endedAt: run.endedAt ?? null,
+      stages,
+      validations: [],
+      events: [{ at, kind: 'import', text: this.t('h.event.imported', { name: String(run.name ?? '') }) }],
+      preflight: null,
+    }
+    if (existing !== undefined) {
+      const position = this.db.tasks.findIndex(task => task.id === existing.id)
+      this.db.tasks[position] = record
+    } else {
+      this.db.tasks.push(record)
+    }
+    this.save()
+    return { ok: true, taskId: id, replaced: existing !== undefined, task: this.fullTask(record) }
+  }
+
   // --------------------------------------------------------------------- model
 
   resolveRoute() {
@@ -432,6 +560,7 @@ export class ResearchService {
       rootId: task.rootId ?? task.id,
       forkStage: task.forkStage ?? null,
       inheritedFrom: task.inheritedFrom ?? null,
+      importedFrom: task.importedFrom ?? null,
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       startedAt: task.startedAt ?? null,
@@ -545,9 +674,18 @@ export class ResearchService {
 
   event(task, kind, text) {
     task.events = Array.isArray(task.events) ? task.events : []
-    task.events.push({ at: nowIso(), kind, text })
+    const entry = { at: nowIso(), kind, text }
+    task.events.push(entry)
     if (task.events.length > 500) task.events = task.events.slice(-400)
     task.updatedAt = nowIso()
+    // The append-only project log is written here rather than at save time, so
+    // the ordering of events survives even when several land in one mutation.
+    appendProjectEvent(task, entry)
+  }
+
+  /** One decision line in the project's gate log. */
+  gateLog(task, entry) {
+    appendGateLog(task, entry)
   }
 
   // ------------------------------------------------------------------- folders
@@ -856,9 +994,22 @@ export class ResearchService {
       uiLanguage: this.uiLanguage(),
     }
     task.preflight = report
+    // Keep the probe snapshot beside the task so `.research/capabilities.json`
+    // records what the machine could actually do at validation time.
+    task.capabilitiesSnapshot = caps
+    task.capabilitiesSnapshotAt = report.at
     task.validations = Array.isArray(task.validations) ? task.validations : []
     task.validations.push({ ...report, judge: { used: judge.used, ok: judge.ok, riskCount: judge.risks.length, error: judge.error } })
     this.event(task, 'validate', ok ? this.t('h.event.validateOk') : this.t('h.event.validateFail'))
+    this.gateLog(task, {
+      action: 'validate',
+      taskId: task.id,
+      ok,
+      hardFail,
+      judgeFail,
+      fails: checklist.checks.filter(check => check.status === 'fail').map(check => check.id),
+      riskCount: judge.risks.length,
+    })
     this.save()
     return { ok: true, report }
   }
@@ -1027,6 +1178,15 @@ export class ResearchService {
     this.event(task, 'audit', report.ok
       ? this.t('h.event.auditOk', { index: stage.index, title: stage.title })
       : this.t('h.event.auditFail', { index: stage.index, title: stage.title }))
+    this.gateLog(task, {
+      action: 'audit',
+      taskId: task.id,
+      stageIndex: stage.index,
+      skillKey: stage.skillKey,
+      ok: report.ok,
+      fails: report.checks.filter(item => item.status === 'fail').map(item => item.id),
+      stale: report.stale.map(item => item.path),
+    })
     this.save()
     return { ok: true, report: stage.audit, task: this.fullTask(task) }
   }
@@ -1054,6 +1214,7 @@ export class ResearchService {
       stage.status = 'skipped'
       stage.verdict = { id: verdictId, reviewer, at: nowIso(), skip: true, reason }
       this.event(task, 'skip', this.t('h.event.stageSkipped', { index, title: stage.title, reason }))
+      this.gateLog(task, { action: 'skip', taskId: task.id, stageIndex: index, reviewer, verdictId, reason })
       return this.advanceAfterStage(task)
     }
 
@@ -1073,6 +1234,7 @@ export class ResearchService {
     target.status = 'accepted'
     target.verdict = { id: verdictId, reviewer, at: nowIso(), skip: false, auditOk: true }
     this.event(fresh, 'accept', this.t('h.event.stageAccepted', { index, title: target.title, reviewer }))
+    this.gateLog(fresh, { action: 'accept', taskId: fresh.id, stageIndex: index, reviewer, verdictId, auditOk: true })
     return this.advanceAfterStage(fresh)
   }
 

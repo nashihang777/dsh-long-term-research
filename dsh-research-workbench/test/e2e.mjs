@@ -8,7 +8,7 @@
 const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
 const FOLDER_ROOT = 'F:\\trae_solo_data\\dsh-long-term-research'
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const folder = join(FOLDER_ROOT, 'rw-e2e-scratch')
@@ -269,7 +269,45 @@ try {
   check('不允许把分组全部关掉', emptyGroups.ok === false, emptyGroups.error)
   await post('settings.update', { enabledGroups: ['core'] })
 
-  // --- 10. Running tasks are protected from deletion ---------------------
+  // --- 10. Project state travels with the folder -------------------------
+  const projFolder = join(FOLDER_ROOT, 'rw-e2e-project')
+  mkdirSync(projFolder, { recursive: true })
+  try {
+    const projState = await get('/state')
+    const projWf = projState.workflows.find(workflow => workflow.key === 'wm')
+    const projTask = await post('task.create', { name: 'Project state probe', folder: projFolder, workflowId: projWf.id })
+    if (projTask.taskId) cleanup.tasks.push(projTask.taskId)
+    check('.research/run.json 在研究文件夹里生成',
+      existsSync(join(projFolder, '.research', 'run.json')))
+    const runFile = JSON.parse(readFileSync(join(projFolder, '.research', 'run.json'), 'utf8'))
+    check('run.json 记录 kind/schema/任务名',
+      runFile.kind === 'research-workbench/run' && runFile.schema === 1 && runFile.name === 'Project state probe')
+    check('run.json 记录工作流契约', typeof runFile.workflow?.contracts?.review === 'string')
+
+    const inspect = await post('project.inspect', { folder: projFolder })
+    check('能检查文件夹里的项目', inspect.project?.hasRun === true && inspect.project?.alreadyImported === true,
+      JSON.stringify({ hasRun: inspect.project?.hasRun, already: inspect.project?.alreadyImported }))
+
+    // Deleting the task must leave the project files behind, so it can be restored.
+    await post('task.delete', { taskIds: [projTask.taskId], force: true })
+    check('删除任务后 .research 仍然保留', existsSync(join(projFolder, '.research', 'run.json')))
+    const afterDeleteInspect = await post('project.inspect', { folder: projFolder })
+    check('删除后可以重新发现这个项目', afterDeleteInspect.project?.hasRun === true
+      && afterDeleteInspect.project?.alreadyImported === false)
+
+    const imported = await post('project.import', { folder: projFolder })
+    if (imported.taskId) cleanup.tasks.push(imported.taskId)
+    check('可以从文件夹导入任务', imported.ok === true && typeof imported.taskId === 'string', imported.error)
+    check('导入的任务保留原名', imported.task?.name === 'Project state probe')
+    const again = await post('project.import', { folder: projFolder })
+    check('重复导入默认被拒绝', again.ok === false, again.error)
+    const replaced = await post('project.import', { folder: projFolder, replace: true })
+    check('显式替换可以重新导入', replaced.ok === true && replaced.replaced === true)
+  } finally {
+    rmSync(projFolder, { recursive: true, force: true })
+  }
+
+  // --- 11. Running tasks are protected from deletion ---------------------
   await post('task.start', { taskId: parent.taskId })
   const blockedDelete = await post('task.delete', { taskIds: [parent.taskId] })
   check('正在执行的任务默认不能删除', blockedDelete.ok === false, blockedDelete.error)

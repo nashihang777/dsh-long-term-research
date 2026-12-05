@@ -12,22 +12,27 @@ node test/seed-audit.mjs
 #    自定义工作流用 rh-wf- 前缀；关分组后对应技能消失
 node test/registration.mjs
 
-# 3. 校验子智能体的 JSON 解析（含代码块包裹、两个对象、字符串里的花括号）
+# 3. 项目落盘：任务是否同时写进 <研究文件夹>/.research/（run.json、traces/events.jsonl、
+#    verdicts/、gate.log.jsonl、capabilities.json），文件夹被删掉时镜像失败是否不阻断，
+#    以及能否从 run.json 把任务导入回一个新的 profile
+node test/project-state.mjs
+
+# 4. 校验子智能体的 JSON 解析（含代码块包裹、两个对象、字符串里的花括号）
 node test/judge-parse.mjs
 
-# 4. 词典守护：中英键必须一一对应、占位符一致、禁用 ICU 语法、源码引用的键必须存在
+# 5. 词典守护：中英键必须一一对应、占位符一致、禁用 ICU 语法、源码引用的键必须存在
 node test/locale-tool.mjs check
 node test/locale-tool.mjs add <key> <中文> <English>
 
-# 5. 用极简 React 替身把每个视图（含设置页）渲染一遍，检查会不会抛错、表格列数是否一致
+# 6. 用极简 React 替身把每个视图（含设置页）渲染一遍，检查会不会抛错、表格列数是否一致
 node test/render-smoke.mjs
 
-# 6. 真实 API 端到端：中文名工作流 key 去重、默认工作流另存、分叉拒绝、契约编辑、
+# 7. 真实 API 端到端：中文名工作流 key 去重、默认工作流另存、分叉拒绝、契约编辑、
 #    done/accepted 分离、审计（产物/STALE/数字回溯）、验收需裁决把手、resume 重审、
-#    语言切换、分组门、运行中任务删除保护。跑完按 createdAt 清掉自己创建的行，
-#    并把语言与分组复位成默认。
+#    语言切换、分组门、项目落盘与导入、运行中任务删除保护。跑完按 createdAt 清掉
+#    自己创建的行，并把语言与分组复位成默认。
 node test/e2e.mjs
 ```
 
-`5` 与 `6` 需要 DSH 正在运行（默认 `http://127.0.0.1:2468`，如需改动请改脚本顶部的 `API` 常量）。
-`6` 会临时在工作区同级建一个 `rw-e2e-scratch` 文件夹，结束时删除。
+`6` 与 `7` 需要 DSH 正在运行（默认 `http://127.0.0.1:2468`，如需改动请改脚本顶部的 `API` 常量）。
+`7` 会临时在工作区同级建 `rw-e2e-scratch` 与 `rw-e2e-project` 两个文件夹，结束时删除。

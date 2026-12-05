@@ -87,6 +87,11 @@ function actionHandler(service) {
         return service.validateTaskPreflight(task)
       }
       case 'task.fork': return service.forkTask(payload.taskId, payload)
+      case 'project.inspect': {
+        const inspected = service.inspectProjectFolder(payload.folder)
+        return { ...inspected, project: inspected }
+      }
+      case 'project.import': return service.importProjectTask(payload.folder, { replace: payload.replace === true })
       case 'workflow.validate': return service.validateWorkflowDraft(payload)
       case 'skill.create': return service.createSkill(payload)
       case 'skill.update': return service.updateSkill(payload)
@@ -133,6 +138,7 @@ function toolDefinition(service) {
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
             'complete_stage', 'audit_stage', 'accept_stage', 'resume_task',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
+            'inspect_project', 'import_project',
             'list_skills', 'list_workflows', 'validate_workflow',
           ],
           description: 'Operation to perform.',
@@ -160,6 +166,7 @@ function toolDefinition(service) {
         },
         failed: { type: 'boolean', description: 'For complete_stage: mark the stage failed instead of done.' },
         stageIndex: { type: 'number', description: 'For fork_task: inherit stages 1..stageIndex.' },
+        replace: { type: 'boolean', description: 'For import_project: overwrite an already imported task.' },
         reviewer: { type: 'string', description: 'For accept_stage: who judged the stage (required).' },
         verdictId: { type: 'string', description: 'For accept_stage: the verdict handle this acceptance rests on (required).' },
         skip: { type: 'boolean', description: 'For accept_stage: mark the stage skipped instead of accepted.' },
@@ -324,6 +331,30 @@ function toolDefinition(service) {
             state: result.report.ok ? service.t('h.tool.forkStateOk') : service.t('h.tool.forkStateRisk'),
             warnings: result.report.warnings.length,
           }),
+        }
+      }
+      if (action === 'inspect_project') {
+        const result = service.inspectProjectFolder(String(args?.folder ?? ''))
+        return {
+          ok: true,
+          project: result,
+          summary: result.hasRun
+            ? service.t('h.tool.projectFound', {
+              name: result.run.name,
+              accepted: result.run.accepted,
+              total: result.run.stages,
+              imported: result.alreadyImported ? service.t('h.tool.projectAlready') : service.t('h.tool.projectNew'),
+            })
+            : service.t('h.tool.projectEmpty'),
+        }
+      }
+      if (action === 'import_project') {
+        const result = service.importProjectTask(String(args?.folder ?? ''), { replace: args?.replace === true })
+        return {
+          ok: true,
+          taskId: result.taskId,
+          task: result.task,
+          summary: service.t('h.tool.imported', { folder: args?.folder ?? '', taskId: result.taskId, status: result.task.status }),
         }
       }
       if (action === 'validate_workflow') {

@@ -588,6 +588,87 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------------ tasks view
 
+    /** Adopt a task from a folder that already carries `.research/run.json`. */
+    function ImportDialog({ onClose, onImported, toast }) {
+      const [folder, setFolder] = useState('')
+      const [picking, setPicking] = useState(false)
+      const [info, setInfo] = useState(null)
+      const [error, setError] = useState(null)
+      const [busy, setBusy] = useState(false)
+
+      const inspect = useCallback(async target => {
+        setBusy(true)
+        setError(null)
+        try {
+          const result = await apiPost('project.inspect', { folder: target })
+          setInfo(result.project)
+        } catch (err) {
+          setInfo(null)
+          setError(String(err.message ?? err))
+        } finally {
+          setBusy(false)
+        }
+      }, [])
+
+      const run = useCallback(async replace => {
+        if (folder.trim() === '') return
+        setBusy(true)
+        try {
+          const result = await apiPost('project.import', { folder: folder.trim(), replace })
+          toast(T('toast.imported'))
+          onImported(result.taskId)
+        } catch (err) {
+          toast(String(err.message ?? err), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [folder, toast, onImported])
+
+      return h(Modal, {
+        title: T('import.title'),
+        subtitle: T('import.subtitle'),
+        onClose,
+        width: 'min(700px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onClose }, T('common.cancel')),
+          h(Btn, {
+            disabled: busy || folder.trim() === '',
+            onClick: () => inspect(folder.trim()),
+          }, T('import.inspect')),
+          h(Btn, {
+            kind: 'primary',
+            disabled: busy || info === null || info.hasRun !== true || info.alreadyImported === true,
+            onClick: () => run(false),
+          }, T('import.run'))),
+      },
+      h('div', { className: 'rw-col', style: { gap: 8 } },
+        h('div', { className: 'rw-row' },
+          h('input', {
+            className: 'rw-input rw-mono',
+            value: folder,
+            placeholder: T('dir.placeholder'),
+            onChange: event => { setFolder(event.target.value); setInfo(null) },
+          }),
+          h(Btn, { onClick: () => setPicking(true) }, T('wizard.browse'))),
+        picking ? h(DirPicker, { value: folder, onChange: setFolder, onClose: () => setPicking(false) }) : null,
+        error === null ? null : h('div', { className: 'rw-banner', 'data-tone': 'error' }, error),
+        busy ? h(Spinner) : null,
+        info === null ? null : (info.hasRun !== true
+          ? h('div', { className: 'rw-banner', 'data-tone': 'warn' }, T('import.none'))
+          : h('div', { className: 'rw-col', style: { gap: 6 } },
+            h('div', { className: 'rw-card', style: { padding: '8px 10px' } },
+              h('div', { className: 'rw-name' }, info.run.name),
+              h('div', { className: 'rw-hint' }, `${info.run.workflowName} · ${info.run.status}`),
+              h('div', { className: 'rw-hint' }, T('import.progress', { accepted: info.run.accepted, total: info.run.stages })),
+              h('div', { className: 'rw-mono rw-hint', style: { wordBreak: 'break-all' } }, fmtTime(info.run.updatedAt))),
+            info.alreadyImported === true
+              ? h('div', { className: 'rw-banner', 'data-tone': 'warn' },
+                T('import.already'),
+                h('div', { style: { marginTop: 8 } },
+                  h(Btn, { size: 'sm', kind: 'danger', disabled: busy, onClick: () => run(true) }, T('import.replace'))))
+              : h('div', { className: 'rw-hint' }, T('import.hint'))))))
+    }
+
     function DeleteDialog({ impact, onCancel, onConfirm, busy }) {
       const [force, setForce] = useState(false)
       const blocked = impact.running > 0 && force !== true
@@ -627,6 +708,7 @@ window.__ModuleLoader__.load({
       const [wizard, setWizard] = useState(false)
       const [preview, setPreview] = useState(null)
       const [pendingDelete, setPendingDelete] = useState(null)
+      const [importing, setImporting] = useState(false)
 
       const tasks = data.tasks
       const toggle = useCallback(id => {
@@ -657,6 +739,7 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         h('div', { className: 'rw-toolbar' },
           h(Btn, { kind: 'primary', onClick: () => setWizard(true) }, T('tasks.new')),
+          h(Btn, { onClick: () => setImporting(true) }, T('tasks.import')),
           h('div', { className: 'rw-row', style: { gap: 4 } },
             h(Btn, { size: 'sm', kind: mode === 'list' ? 'primary' : 'default', onClick: () => setMode('list') }, T('tasks.list')),
             h(Btn, { size: 'sm', kind: mode === 'flow' ? 'primary' : 'default', onClick: () => setMode('flow') }, T('tasks.flow'))),
@@ -715,6 +798,11 @@ window.__ModuleLoader__.load({
             h('div', null, preview.lastValidation === null
               ? T('preview.neverValidated')
               : T('preview.validatedAt', { result: preview.lastValidation.ok ? T('preview.passed') : T('preview.failed'), at: fmtTime(preview.lastValidation.at) }))))),
+        importing ? h(ImportDialog, {
+          onClose: () => setImporting(false),
+          onImported: taskId => { setImporting(false); onRefresh(); onOpen(taskId) },
+          toast,
+        }) : null,
         pendingDelete === null ? null : h(DeleteDialog, {
           impact: pendingDelete.impact,
           busy,
@@ -1164,7 +1252,8 @@ window.__ModuleLoader__.load({
           h(Btn, { kind: 'ghost', onClick: onBack }, `← ${T('common.back')}`),
           h('div', null,
             h('div', { className: 'rw-title' }, detail.name),
-            h('div', { className: 'rw-subtitle' }, `${detail.workflowName} · ${detail.folder}`)),
+            h('div', { className: 'rw-subtitle' }, `${detail.workflowName} · ${detail.folder}`),
+            h('div', { className: 'rw-hint' }, T('taskDetail.projectState', { path: `${detail.folder}\\.research` }))),
           h('div', { className: 'rw-spacer' }),
           h(Tag, { tone: STATUS_TONE[detail.status] }, taskStatus(detail.status)),
           detail.inheritedFrom === null ? null : h(Tag, { tone: 'brand' }, T('taskDetail.inheritedTag', { index: detail.inheritedFrom.stageIndex })),
