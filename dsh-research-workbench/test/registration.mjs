@@ -41,8 +41,20 @@ try {
   check('默认只发布 core 分组的 13 条主账技能（+1 条辅助）',
     skillRows.length === 13 + auxiliaryCount,
     `${skillRows.length} (auxiliary ${auxiliaryCount})`)
-  check('只发布分组齐全的工作流入口（仅 W M）',
-    entryRows.length === 1 && entryRows[0].name === 'rh-wm',
+  // Compute the expectation instead of hard-coding it: an entry skill appears
+  // when every step's skill is in an enabled group and currently available.
+  const expectedCoreEntries = service.db.workflows.filter(workflow => workflow.skillKeys.every(key => {
+    const skill = service.db.skills.find(item => item.key === key)
+    return skill !== undefined
+      && skill.category === 'core'
+      && skillAvailability(skill.key, skill.requires, service.toggles()).available === true
+  })).map(workflow => workflow.key)
+  check('只发布分组齐全的工作流入口',
+    entryRows.length === expectedCoreEntries.length
+    && entryRows.every(row => expectedCoreEntries.includes(row.metadata.workflowKey)),
+    `实际 ${entryRows.map(row => row.metadata.workflowKey).join(',')} vs 预期 ${expectedCoreEntries.join(',')}`)
+  check('默认分组下入口技能不含跨组工作流',
+    entryRows.every(row => !['rh-w1', 'rh-w1-5', 'rh-w3', 'rh-w6', 'rh-w7'].includes(row.name)),
     entryRows.map(row => row.name).join(','))
 
   const names = coreOnly.map(row => row.name)

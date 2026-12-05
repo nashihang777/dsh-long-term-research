@@ -30,49 +30,72 @@ export const WORKFLOWS = [
   {
     key: 'w2',
     name: 'W2 自动科研循环',
-    description: '评审→解析→修复→复评的自动循环，直到达标或到轮次上限。适合已有初稿/初版结果、需要反复打磨的场景，可以过夜跑。',
-    skillKeys: ['rh-auto-review-loop', 'rh-result-to-claim'],
+    description: '评审→解析→修复→复评的自动循环，直到达标或到轮次上限。适合已有初稿/初版结果、需要反复打磨的场景，可以过夜跑。只做打磨，不负责把结果翻译成结论。',
+    skillKeys: ['rh-auto-review-loop'],
     requires: ['llm'],
     contracts: {
       review: '停止门为三者取与：score>=6、verdict∈{ready, almost}、评审者为异族。MAX_ROUNDS=4，到上限只能 escalate，不允许把「轮次用完」当成通过。评审后端不可用时 fail-closed，不得退回同族自评。',
-      acceptance: '每轮必须落盘 score、verdict、reviewer_model、reviewer_family；每轮修复必须留下改动清单；循环结束后产出 AUTO_REVIEW.md，冲突项逐条列出。',
-      exit: '满足停止门 → 完成；达到 MAX_ROUNDS → 停轮并升级人工；评审后端不可用 → 立即停并报错。结果到结论的映射必须标记 supported / partial / unsupported 三态，不允许含糊。',
+      acceptance: '每轮必须落盘 score、verdict、reviewer_model、reviewer_family；每轮修复必须留下改动清单；循环结束后产出 AUTO_REVIEW.md，冲突项逐条列出。待评审产物必须是已存在的初稿或初版结果——本工作流不生成初稿，也不把实验结果翻译成结论。',
+      exit: '满足停止门 → 完成；达到 MAX_ROUNDS → 停轮并升级人工；评审后端不可用 → 立即停并报错。需要「结果→结论」对齐时改用 rh-result-to-claim 单独跑：它与本循环没有数据依赖，硬串在循环之后只会让两条链都失去判据。',
     },
   },
   {
     key: 'w3',
     name: 'W3 论文写作流水线',
-    description: '从结论到可投递 PDF：结构规划→图表→逐节写作→编译→改进循环→数字对账→引用核查→双盲核对→红队拒稿→取证。需要本机 TeX。',
-    skillKeys: ['rh-paper-plan', 'rh-paper-figure', 'rh-paper-write', 'rh-paper-compile', 'rh-auto-paper-improvement-loop', 'rh-paper-claim-audit', 'rh-citation-audit', 'rh-citation-crosscheck', 'rh-kill-argument', 'rh-integrity-forensics'],
+    description: '从结论到可投递 PDF：结构规划→图表→逐节写作→编译→数字对账→改进循环→终稿对账→拒稿压测→引用核查→双盲核对→取证。需要本机 TeX。',
+    // Order follows the original paper-writing pipeline: the claim audit runs once
+    // before the improvement loop (so the loop fixes wrong numbers instead of
+    // polishing them) and again as the mandatory submission gate; the adversarial
+    // review sits before the citation checks, not after them.
+    skillKeys: [
+      'rh-paper-plan',
+      'rh-paper-figure',
+      'rh-paper-write',
+      'rh-paper-compile',
+      'rh-paper-claim-audit',
+      'rh-auto-paper-improvement-loop',
+      'rh-paper-claim-audit',
+      'rh-kill-argument',
+      'rh-citation-audit',
+      'rh-integrity-forensics',
+    ],
     requires: ['tex', 'python', 'llm', 'git'],
     contracts: {
-      review: '动笔前先谈 10–20 条可检验断言，谈不拢不开写；每轮评审由异族模型执行，产出 blocking/important/minor 分档意见。改进循环最多 2 轮；双盲核对由确定性脚本裁决，不确定即 fail-closed。',
-      acceptance: '摘要中每个数字都能在结果目录找到出处；每个引用键在 .bib 中存在且元数据与网络来源一致；图表数据可从结果文件重算；编译退出码为 0 且无未定义引用；取证台账里没有未关闭的 blocking 项。',
-      exit: '全部环节 accepted 且验证器退出码为 0 才允许出终稿。任一项 fail-closed、编译失败、或引用无法核实，停止并列出缺口，不允许「先出稿再说」。',
+      review: '动笔前先谈 10–20 条可检验断言，谈不拢不开写；每轮评审由异族模型执行，产出 blocking/important/minor 分档意见。改进循环最多 2 轮；拒稿压测由异族写最强拒稿理由、再由互不相邻的裁判逐点裁定；双盲核对由确定性脚本裁决，不确定即 fail-closed。',
+      acceptance: '摘要中每个数字都能在结果目录找到出处；每个引用键在 .bib 中存在且元数据与网络来源一致；图表数据可从结果文件重算；编译退出码为 0 且无未定义引用；取证台账里没有未关闭的 blocking 项；数字对账跑两次（改进循环前一次定位错误、提交门一次确认没有引入新数字），两次都不得有未裁决的 fail 项。',
+      exit: '全部环节 accepted、编译退出码为 0、且拒稿压测的裁定为已回应或明确不适用，才允许出终稿。任一项 fail-closed、编译失败、或引用无法核实，停止并列出缺口，不允许「先出稿再说」。理论类论文必须另外跑 rh-proof-checker 并拿到 PROOF_AUDIT 裁决，缺失时写作流程不得声称可投。',
     },
   },
   {
     key: 'w4',
     name: 'W4 Rebuttal 回复',
-    description: '解析审稿意见、定策略、起草回复，并过 provenance / commitment / coverage 三道门，输出可直接粘贴的双版本回复。',
-    skillKeys: ['rh-rebuttal', 'rh-citation-audit'],
+    description: '解析审稿意见、定策略、起草回复，并过 provenance / commitment / coverage 三道门，输出可直接粘贴的双版本回复。引文防伪在技能内部完成，不额外挂论文层面的引文核对。',
+    // No citation-audit step: that skill audits the paper's .bib against the
+    // network, while a rebuttal's own anti-fabrication duty is DBLP → CrossRef →
+    // [VERIFY] inside the skill. Appending it checked the wrong artifact.
+    skillKeys: ['rh-rebuttal'],
     requires: ['llm'],
     contracts: {
       review: '三重门由异族评审与用户共同裁决：provenance 要求每个论断能指回论文/审稿意见/用户确认的结果；commitment 要求每个承诺经用户批准并进台账；coverage 要求每条审稿意见都有对应回应。任一门不过即不许定稿。',
-      acceptance: '产出 PASTE_READY.txt（纯文本版）与 REBUTTAL_DRAFT_rich.md（带格式版）；承诺台账里每条承诺标注「已批准 / 待批准」；覆盖表逐条列出审稿意见编号与回应位置。',
-      exit: '三门全过才定稿。出现无法回溯的论断、未经批准的承诺、或未被回应的审稿意见，停止并交回用户。',
+      acceptance: '产出 PASTE_READY.txt（纯文本版）与 REBUTTAL_DRAFT_rich.md（带格式版）；承诺台账里每条承诺标注「已批准 / 待批准」；覆盖表逐条列出审稿意见编号与回应位置；回复中新增的每一条文献都经过 DBLP → CrossRef → [VERIFY] 三级核验并留下记录。',
+      exit: '三门全过才定稿。出现无法回溯的论断、未经批准的承诺、或未被回应的审稿意见，停止并交回用户。回复里如果需要引用论文层面引用数据的真伪，另跑 rh-citation-audit（它针对 .bib 与正文，不针对回复草稿）。',
     },
   },
   {
     key: 'w5',
     name: 'W5 Resubmit 换场重投',
-    description: '把已成稿论文按「只改文本」移植到另一个会场：工作树隔离→匿名检查→白名单微改→红队→重新编译。不加实验、不改引用结论。',
-    skillKeys: ['rh-resubmit-pipeline', 'rh-citation-crosscheck', 'rh-kill-argument', 'rh-paper-compile'],
+    description: '把已成稿论文按「只改文本」移植到另一个会场：工作树隔离→匿名检查→内部三审计→白名单微改→拒稿压测→重新编译并出差异报告。不加实验、不改引用结论。',
+    // The original resubmit-pipeline is not a chain of four skills: it runs three
+    // audits in parallel inside itself (proof-checker / paper-claim-audit /
+    // citation-audit --soft-only), then the whitelisted micro-edits, then its own
+    // adversarial gate (which IS /kill-argument), then the final compile. Appending
+    // kill-argument and paper-compile again re-ran the same two phases.
+    skillKeys: ['rh-resubmit-pipeline'],
     requires: ['tex', 'llm', 'python', 'git'],
     contracts: {
-      review: '改动必须落在白名单内（.tex/.bib/.sty 的文本改动）；越界即停并报告。红队环节由异族模型写最强拒稿理由，再由独立裁判裁定是否已被现有文本回应。',
-      acceptance: '产生 RESUBMIT_REPORT.json，含 7 态台账（每个改动文件的状态）；匿名检查无作者/单位/致谢泄漏；引用双盲核对无非 MISMATCH 项；新会场模板编译通过。',
-      exit: '白名单越界、匿名泄漏、引用不一致、或编译失败，任一项出现即停止，不允许带着已知问题投出去。全部通过即完成。',
+      review: '改动必须落在白名单内（.tex/.bib/.sty 的文本改动）；越界即停并报告。内部三审计（proof restatement、数字对账、引文语境）全部 detect-only、零改动，其中引文核对必须用「只改句子、不改 bib」的软改口径——用会要求改 bib 的口径与白名单约束冲突。拒稿压测在内部跑一次，由异族写最强拒稿理由、再由独立裁判判定哪些能在纯文本约束下修掉、哪些必须交人。',
+      acceptance: '产生 RESUBMIT_REPORT.json，含 7 态台账（每个改动文件的状态）；匿名检查无作者/单位/致谢泄漏；引用核对无非 MISMATCH 项；新会场模板编译通过；拒稿压测的裁定表里每条 critical 项都已归入「可在文本内修复」或「需人工升级」之一。',
+      exit: '白名单越界、匿名泄漏、引用不一致、或编译失败，任一项出现即停止，不允许带着已知问题投出去。裁定的「需人工升级」项非空时必须先把清单交回用户，不允许自行决定投递。全部通过即完成。',
     },
   },
   {
