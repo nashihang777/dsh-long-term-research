@@ -250,10 +250,13 @@ try {
   check('切回后报告语言同步', backState.settings.outputLanguage === 'zh')
 
   // --- 9. Group gate: workflows that need off groups are blocked ---------
+  // Normalize first: this section asserts the shipped default, and a previous
+  // interrupted run could have left other groups on.
+  await post('settings.update', { enabledGroups: ['core'] })
   const groupState = await get('/state')
   check('库里有 81 条主账技能（另 1 条辅助）',
     groupState.stats.skills === 81 && groupState.stats.auxiliary === 1,
-    `skills= auxiliary=`)
+    `skills=${groupState.stats.skills} auxiliary=${groupState.stats.auxiliary}`)
   check('库里有 10 个工作流', groupState.workflows.filter(workflow => workflow.builtin).length === 10,
     String(groupState.workflows.filter(workflow => workflow.builtin).length))
   check('默认只启用 core 分组', groupState.settings.enabledGroups.join(',') === 'core', groupState.settings.enabledGroups.join(','))

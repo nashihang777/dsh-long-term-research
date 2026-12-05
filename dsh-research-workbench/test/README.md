@@ -38,6 +38,10 @@ node test/status-panel.mjs
 #    字段校验逐条报错、发现 .research/workflows/、用文件建任务、改文件即改流程
 node test/workflow-dsl.mjs
 
+# 6b. 技能库 / 工作流库的检索与筛选：多词 AND 匹配、分组计数与筛选结果一致、
+#     辅助技能不与 core 混算、只看可跑的判断依据、搜不到时为空
+node test/library-filter.mjs
+
 # 7. 评审通道：提示词内容、六态裁决解析（容忍代码块、拒绝越界分数）、
 #    族别识别、trace 落盘、agent 通道的六种不可用原因
 node test/review.mjs

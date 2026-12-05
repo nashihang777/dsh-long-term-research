@@ -62,6 +62,11 @@ window.__ModuleLoader__.load({
     // silently throw away an unsaved language choice.
     let SETTINGS_DRAFT = null
 
+    // Library filters, kept at module scope so switching tabs and coming back
+    // does not silently reset what the user was looking at.
+    let SKILL_FILTER = { query: '', category: 'all', source: 'all', onlyRecommended: false, onlyUnavailable: false }
+    let WORKFLOW_FILTER = { query: '', source: 'all', group: 'all', onlyRunnable: false }
+
     // The client context, captured in apply() so components can reach services.
     let CLIENT_CTX = null
 
@@ -1805,6 +1810,114 @@ window.__ModuleLoader__.load({
           h('textarea', { className: 'rw-textarea', style: { minHeight: 220 }, 'data-mono': '1', value: form.content, onChange: event => setForm({ ...form, content: event.target.value }) }))))
     }
 
+    // ------------------------------------------------------------------ filtering
+
+    /**
+     * Search + filter primitives shared by the skill and workflow libraries.
+     *
+     * With 82 skills in nine groups, scrolling is not a usable way to find one,
+     * so both libraries get a search box and a few dropdowns. Matching is
+     * case-insensitive and multi-term: "论文 评审" requires both words, which is
+     * how people actually narrow a list down.
+     */
+    function matchTerms(haystack, terms) {
+      if (terms.length === 0) return true
+      const text = String(haystack ?? '').toLowerCase()
+      return terms.every(term => text.includes(term))
+    }
+
+    function splitTerms(query) {
+      return String(query ?? '').trim().toLowerCase().split(/\s+/).filter(term => term !== '')
+    }
+
+    /** One labelled dropdown; `options` is `[{ value, label }]`. */
+    function FilterSelect({ label, value, options, onChange }) {
+      return h('label', { className: 'rw-row', style: { gap: 4 } },
+        h('span', { className: 'rw-hint' }, label),
+        h('select', {
+          className: 'rw-select',
+          value,
+          onChange: event => onChange(event.target.value),
+        }, options.map(option => h('option', { key: option.value, value: option.value }, option.label))))
+    }
+
+    /**
+     * The bar itself: search box, extra controls, then "showing N of M" and a
+     * clear button that only appears when something is actually filtered out.
+     */
+    function FilterBar({ query, onQuery, placeholder, children, shown, total, onClear, clearLabel }) {
+      const active = shown !== total || String(query ?? '').trim() !== ''
+      return h('div', { className: 'rw-toolbar', style: { gap: 8, flexWrap: 'wrap' } },
+        h('input', {
+          className: 'rw-input',
+          style: { maxWidth: 300 },
+          type: 'search',
+          value: query,
+          placeholder,
+          onChange: event => onQuery(event.target.value),
+        }),
+        ...(children ?? []),
+        h('div', { className: 'rw-spacer' }),
+        h('span', { className: 'rw-hint' }, T('filter.count', { shown, total })),
+        active ? h(Btn, { size: 'sm', kind: 'ghost', onClick: onClear }, clearLabel ?? T('filter.clear')) : null)
+    }
+
+    /** What to show when the filters exclude everything. */
+    function NoMatches({ hint }) {
+      return h('div', { className: 'rw-empty' },
+        h('div', { className: 'rw-name' }, T('filter.none')),
+        h('div', { className: 'rw-hint', style: { marginTop: 4 } }, hint ?? T('filter.noneHint')))
+    }
+
+    /** One skill row. Extracted so the library table stays readable. */
+    function SkillLibraryRow({ skill, onView, onCopy, onEdit, onRemove }) {
+      return h('tr', null,
+        h('td', null,
+          h('div', { className: 'rw-row', style: { gap: 6 } },
+            h('span', { className: 'rw-name' }, skill.name),
+            skill.recommended === true ? h(Tag, { tone: 'brand' }, T('skill.recommended')) : null,
+            skill.auxiliary === true ? h(Tag, null, T('skill.auxiliary')) : null,
+            skill.enabled === false ? h(Tag, { tone: 'warn' }, T('skills.groupOff')) : null),
+          h('div', { className: 'rw-mono rw-hint' }, skill.key),
+          h('div', { className: 'rw-hint', style: { marginTop: 2, maxWidth: 460, lineHeight: '17px' } },
+            skill.description || T('common.noDescription')),
+          String(skill.whenToUse ?? '').trim() === ''
+            ? null
+            : h('div', { className: 'rw-hint', style: { maxWidth: 460 } }, T('skills.whenToUse', { text: skill.whenToUse }))),
+        h('td', null, h(Tag, null, skill.categoryLabel ?? skill.category)),
+        h('td', null, skill.builtin ? h(Tag, { tone: 'brand' }, T('skill.builtin')) : h(Tag, null, T('common.custom'))),
+        h('td', { className: 'rw-hint' }, `v${skill.version}`),
+        h('td', { className: 'rw-hint' }, fmtTime(skill.updatedAt)),
+        h('td', null, h('div', { className: 'rw-row', style: { gap: 4 } },
+          h(Btn, { size: 'sm', onClick: onView }, T('common.view')),
+          skill.builtin
+            ? h(Btn, { size: 'sm', onClick: onCopy }, T('common.copy'))
+            : h(Btn, { size: 'sm', onClick: onEdit }, T('common.edit')),
+          skill.builtin
+            ? h('span', { className: 'rw-hint', title: T('skills.builtinReadonlyHint') }, T('skills.readonly'))
+            : h(Btn, { size: 'sm', kind: 'danger', onClick: onRemove }, T('common.delete')))))
+    }
+
+    /** One workflow row. */
+    function WorkflowLibraryRow({ workflow, onView, onEdit, onCopy, onRemove }) {
+      return h('tr', null,
+        h('td', null,
+          h('div', { className: 'rw-name' }, workflow.name),
+          h('div', { className: 'rw-mono rw-hint' }, workflow.key)),
+        h('td', null,
+          h('div', { className: 'rw-hint' }, T('workflows.stepCount', { count: workflow.steps.length })),
+          h('div', { className: 'rw-hint' }, workflow.steps.map(step => step.title).join(' → '))),
+        h('td', null, workflow.builtin ? h(Tag, { tone: 'brand' }, T('workflow.builtin')) : h(Tag, null, T('common.custom'))),
+        h('td', { className: 'rw-hint' }, `v${workflow.version}`),
+        h('td', null, h('div', { className: 'rw-row', style: { gap: 4 } },
+          h(Btn, { size: 'sm', onClick: onView }, T('common.view')),
+          h(Btn, { size: 'sm', onClick: onEdit }, workflow.builtin ? T('workflows.saveAsNew') : T('common.edit')),
+          h(Btn, { size: 'sm', onClick: onCopy }, T('common.copy')),
+          workflow.builtin
+            ? h('span', { className: 'rw-hint', title: T('workflows.builtinReadonlyHint') }, T('workflows.readonly'))
+            : h(Btn, { size: 'sm', kind: 'danger', onClick: onRemove }, T('common.delete')))))
+    }
+
     function SkillsView({ data, toast, onRefresh }) {
       const [editing, setEditing] = useState(null)
       const [viewing, setViewing] = useState(null)
@@ -1866,40 +1979,133 @@ window.__ModuleLoader__.load({
         }
       }, [toast, onRefresh])
 
+      // Filters survive a tab switch through module state, so coming back to the
+      // library does not silently reset what the user was looking at.
+      const [query, setQuery] = useState(SKILL_FILTER.query)
+      const [category, setCategory] = useState(SKILL_FILTER.category)
+      const [source, setSource] = useState(SKILL_FILTER.source)
+      const [onlyRecommended, setOnlyRecommended] = useState(SKILL_FILTER.onlyRecommended)
+      const [onlyUnavailable, setOnlyUnavailable] = useState(SKILL_FILTER.onlyUnavailable)
+
+      useEffect(() => {
+        SKILL_FILTER = { query, category, source, onlyRecommended, onlyUnavailable }
+      }, [query, category, source, onlyRecommended, onlyUnavailable])
+
+      const terms = useMemo(() => splitTerms(query), [query])
+      const filtered = useMemo(() => data.skills.filter(skill => {
+        // A group filter means that group's ledger rows. The auxiliary rules
+        // skill sits in `core` but is not one of its 13, so it gets its own
+        // option instead of inflating the count behind the label.
+        if (category === 'auxiliary') {
+          if (skill.auxiliary !== true) return false
+        } else if (category !== 'all') {
+          if (skill.category !== category || skill.auxiliary === true) return false
+        }
+        if (source === 'builtin' && skill.builtin !== true) return false
+        if (source === 'custom' && skill.builtin === true) return false
+        if (onlyRecommended && skill.recommended !== true) return false
+        if (onlyUnavailable && skill.availability?.available !== false) return false
+        return matchTerms([
+          skill.name,
+          skill.key,
+          skill.description,
+          skill.whenToUse,
+          skill.categoryLabel,
+          skill.category,
+        ].join(' '), terms)
+      }), [data.skills, category, source, onlyRecommended, onlyUnavailable, terms])
+
+      const categoryOptions = useMemo(() => {
+        const options = [
+          { value: 'all', label: T('filter.allCategories') },
+          ...(data.groups ?? []).map(group => ({
+            value: group.key,
+            label: `${group.label} (${group.count})`,
+          })),
+        ]
+        const auxiliary = (data.skills ?? []).filter(skill => skill.auxiliary === true).length
+        if (auxiliary > 0) {
+          options.push({ value: 'auxiliary', label: `${T('filter.auxiliary')} (${auxiliary})` })
+        }
+        return options
+      }, [data.groups, data.skills])
+
+      const clearFilters = useCallback(() => {
+        setQuery('')
+        setCategory('all')
+        setSource('all')
+        setOnlyRecommended(false)
+        setOnlyUnavailable(false)
+      }, [])
+
       return h(React.Fragment, null,
         h('div', { className: 'rw-toolbar' },
           h(Btn, { kind: 'primary', onClick: () => setEditing({ ...BLANK_SKILL }) }, T('skills.new')),
           h('span', { className: 'rw-hint' }, T('skills.summary', { total: data.stats.skills, custom: data.stats.customSkills })),
           h('div', { className: 'rw-spacer' }),
           h(Btn, { kind: 'ghost', onClick: onRefresh }, T('common.refresh'))),
-        h('table', { className: 'rw-table' },
-          h('thead', null, h('tr', null,
-            h('th', { style: { width: '36%' } }, T('table.skill')),
-            h('th', { style: { width: 130 } }, T('table.category')),
-            h('th', { style: { width: 110 } }, T('table.source')),
-            h('th', { style: { width: 70 } }, T('table.version')),
-            h('th', { style: { width: 130 } }, T('table.updated')),
-            h('th', { style: { width: 170 } }, T('table.actions')))),
-          h('tbody', null, data.skills.map(skill => h('tr', { key: skill.id },
-            h('td', null,
-              h('div', { className: 'rw-row', style: { gap: 6 } },
-                h('span', { className: 'rw-name' }, skill.name),
-                skill.recommended === true ? h(Tag, { tone: 'brand' }, T('skill.recommended')) : null),
-              h('div', { className: 'rw-mono rw-hint' }, skill.key),
-              h('div', { className: 'rw-hint', style: { marginTop: 2, maxWidth: 460, lineHeight: '17px' } }, skill.description || T('common.noDescription')),
-              String(skill.whenToUse ?? '').trim() === '' ? null : h('div', { className: 'rw-hint', style: { maxWidth: 460 } }, T('skills.whenToUse', { text: skill.whenToUse }))),
-            h('td', null, h(Tag, null, skill.categoryLabel ?? skill.category)),
-            h('td', null, skill.builtin ? h(Tag, { tone: 'brand' }, T('skill.builtin')) : h(Tag, null, T('common.custom'))),
-            h('td', { className: 'rw-hint' }, `v${skill.version}`),
-            h('td', { className: 'rw-hint' }, fmtTime(skill.updatedAt)),
-            h('td', null, h('div', { className: 'rw-row', style: { gap: 4 } },
-              h(Btn, { size: 'sm', onClick: () => { setViewing(skill); open(skill.id) } }, T('common.view')),
-              skill.builtin
-                ? h(Btn, { size: 'sm', onClick: () => copy(skill.id) }, T('common.copy'))
-                : h(Btn, { size: 'sm', onClick: () => openEdit(skill) }, T('common.edit')),
-              skill.builtin
-                ? h('span', { className: 'rw-hint', title: T('skills.builtinReadonlyHint') }, T('skills.readonly'))
-                : h(Btn, { size: 'sm', kind: 'danger', onClick: () => { if (window.confirm(T('skills.deleteConfirm', { name: skill.name }))) remove(skill.id) } }, T('common.delete')))))))),
+        h(FilterBar, {
+          query,
+          onQuery: setQuery,
+          placeholder: T('filter.skillsPlaceholder'),
+          shown: filtered.length,
+          total: data.skills.length,
+          onClear: clearFilters,
+        },
+        [
+          h(FilterSelect, {
+            key: 'category',
+            label: T('filter.category'),
+            value: category,
+            options: categoryOptions,
+            onChange: setCategory,
+          }),
+          h(FilterSelect, {
+            key: 'source',
+            label: T('filter.source'),
+            value: source,
+            options: [
+              { value: 'all', label: T('filter.allSources') },
+              { value: 'builtin', label: T('skill.builtin') },
+              { value: 'custom', label: T('common.custom') },
+            ],
+            onChange: setSource,
+          }),
+          h('label', { key: 'rec', className: 'rw-check', style: { cursor: 'pointer' } },
+            h('input', {
+              type: 'checkbox',
+              checked: onlyRecommended,
+              onChange: event => setOnlyRecommended(event.target.checked),
+            }),
+            h('span', { className: 'rw-hint' }, T('filter.recommendedOnly'))),
+          h('label', { key: 'unavail', className: 'rw-check', style: { cursor: 'pointer' } },
+            h('input', {
+              type: 'checkbox',
+              checked: onlyUnavailable,
+              onChange: event => setOnlyUnavailable(event.target.checked),
+            }),
+            h('span', { className: 'rw-hint' }, T('filter.unavailableOnly'))),
+        ]),
+        filtered.length === 0
+          ? h(NoMatches, { hint: T('filter.skillsNoneHint') })
+          : h('table', { className: 'rw-table' },
+            h('thead', null, h('tr', null,
+              h('th', { style: { width: '36%' } }, T('table.skill')),
+              h('th', { style: { width: 130 } }, T('table.category')),
+              h('th', { style: { width: 110 } }, T('table.source')),
+              h('th', { style: { width: 70 } }, T('table.version')),
+              h('th', { style: { width: 130 } }, T('table.updated')),
+              h('th', { style: { width: 170 } }, T('table.actions')))),
+            h('tbody', null, filtered.map(skill => h(SkillLibraryRow, {
+              key: skill.id,
+              skill,
+              onView: () => { setViewing(skill); open(skill.id) },
+              onCopy: () => copy(skill.id),
+              onEdit: () => openEdit(skill),
+              onRemove: () => {
+                if (window.confirm(T('skills.deleteConfirm', { name: skill.name }))) remove(skill.id)
+              },
+            })))),
         viewing === null ? null : h(Modal, {
           title: viewing.name,
           subtitle: `${viewing.key} · ${viewing.builtin ? T('skills.builtinReadonly') : T('common.custom')}`,
@@ -2011,42 +2217,122 @@ window.__ModuleLoader__.load({
         try { await apiPost('workflow.copy', { workflowId }); toast(T('toast.workflowCopied')); onRefresh() } catch (error) { toast(String(error.message ?? error), 'error') }
       }, [toast, onRefresh])
 
+      const remove = useCallback(async workflowId => {
+        try {
+          await apiPost('workflow.delete', { workflowId })
+          toast(T('toast.workflowDeleted'))
+          setViewing(null)
+          setDetail(null)
+          onRefresh()
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        }
+      }, [toast, onRefresh])
+
+      const [query, setQuery] = useState(WORKFLOW_FILTER.query)
+      const [source, setSource] = useState(WORKFLOW_FILTER.source)
+      const [group, setGroup] = useState(WORKFLOW_FILTER.group)
+      const [onlyRunnable, setOnlyRunnable] = useState(WORKFLOW_FILTER.onlyRunnable)
+
+      useEffect(() => {
+        WORKFLOW_FILTER = { query, source, group, onlyRunnable }
+      }, [query, source, group, onlyRunnable])
+
+      const terms = useMemo(() => splitTerms(query), [query])
+      // Which skills are switched on right now, so "only runnable" is a fact and
+      // not a guess: a workflow is runnable when every step's skill is enabled.
+      const enabledSkills = useMemo(() => new Set(
+        (data.skills ?? []).filter(skill => skill.enabled !== false).map(skill => skill.key),
+      ), [data.skills])
+      const runnable = useCallback(workflow => (workflow.skillKeys ?? [])
+        .every(key => enabledSkills.has(key)), [enabledSkills])
+
+      const filtered = useMemo(() => data.workflows.filter(workflow => {
+        if (source === 'builtin' && workflow.builtin !== true) return false
+        if (source === 'custom' && workflow.builtin === true) return false
+        if (group !== 'all' && !(workflow.groups ?? []).includes(group)) return false
+        if (onlyRunnable && !runnable(workflow)) return false
+        return matchTerms([
+          workflow.name,
+          workflow.key,
+          workflow.description,
+          (workflow.groups ?? []).map(key => data.categoryLabels?.[key] ?? key).join(' '),
+          workflow.steps.map(step => `${step.title} ${step.skillKey}`).join(' '),
+        ].join(' '), terms)
+      }), [data.workflows, data.categoryLabels, source, group, onlyRunnable, runnable, terms])
+
+      const groupOptions = useMemo(() => [
+        { value: 'all', label: T('filter.allCategories') },
+        ...(data.groups ?? []).map(item => ({ value: item.key, label: item.label })),
+      ], [data.groups])
+
+      const clearFilters = useCallback(() => {
+        setQuery('')
+        setSource('all')
+        setGroup('all')
+        setOnlyRunnable(false)
+      }, [])
+
       return h(React.Fragment, null,
         h('div', { className: 'rw-toolbar' },
           h(Btn, { kind: 'primary', onClick: () => setEditing(null) }, T('workflows.new')),
           h('span', { className: 'rw-hint' }, T('workflows.summary', { total: data.stats.workflows, custom: data.stats.customWorkflows })),
           h('div', { className: 'rw-spacer' }),
           h(Btn, { kind: 'ghost', onClick: onRefresh }, T('common.refresh'))),
-        h('table', { className: 'rw-table' },
-          h('thead', null, h('tr', null,
-            h('th', { style: { width: '26%' } }, T('table.workflow')),
-            h('th', null, T('table.steps')),
-            h('th', { style: { width: 120 } }, T('table.source')),
-            h('th', { style: { width: 70 } }, T('table.version')),
-            h('th', { style: { width: 220 } }, T('table.actions')))),
-          h('tbody', null, data.workflows.map(workflow => h('tr', { key: workflow.id },
-            h('td', null,
-              h('div', { className: 'rw-name' }, workflow.name),
-              h('div', { className: 'rw-mono rw-hint' }, workflow.key)),
-            h('td', null,
-              h('div', { className: 'rw-hint' }, T('workflows.stepCount', { count: workflow.steps.length })),
-              h('div', { className: 'rw-hint' }, workflow.steps.map(step => step.title).join(' → '))),
-            h('td', null, workflow.builtin ? h(Tag, { tone: 'brand' }, T('workflow.builtin')) : h(Tag, null, T('common.custom'))),
-            h('td', { className: 'rw-hint' }, `v${workflow.version}`),
-            h('td', null, h('div', { className: 'rw-row', style: { gap: 4 } },
-              h(Btn, { size: 'sm', onClick: () => open(workflow) }, T('common.view')),
-              h(Btn, { size: 'sm', onClick: () => setEditing(workflow) }, workflow.builtin ? T('workflows.saveAsNew') : T('common.edit')),
-              h(Btn, { size: 'sm', onClick: () => copy(workflow.id) }, T('common.copy')),
-              workflow.builtin
-                ? h('span', { className: 'rw-hint', title: T('workflows.builtinReadonlyHint') }, T('workflows.readonly'))
-                : h(Btn, {
-                  size: 'sm',
-                  kind: 'danger',
-                  onClick: async () => {
-                    if (!window.confirm(T('workflows.deleteConfirm', { name: workflow.name }))) return
-                    try { await apiPost('workflow.delete', { workflowId: workflow.id }); toast(T('toast.workflowDeleted')); onRefresh() } catch (error) { toast(String(error.message ?? error), 'error') }
-                  },
-                }, T('common.delete')))))))),
+        h(FilterBar, {
+          query,
+          onQuery: setQuery,
+          placeholder: T('filter.workflowsPlaceholder'),
+          shown: filtered.length,
+          total: data.workflows.length,
+          onClear: clearFilters,
+        },
+        [
+          h(FilterSelect, {
+            key: 'group',
+            label: T('filter.group'),
+            value: group,
+            options: groupOptions,
+            onChange: setGroup,
+          }),
+          h(FilterSelect, {
+            key: 'source',
+            label: T('filter.source'),
+            value: source,
+            options: [
+              { value: 'all', label: T('filter.allSources') },
+              { value: 'builtin', label: T('workflow.builtin') },
+              { value: 'custom', label: T('common.custom') },
+            ],
+            onChange: setSource,
+          }),
+          h('label', { key: 'runnable', className: 'rw-check', style: { cursor: 'pointer' } },
+            h('input', {
+              type: 'checkbox',
+              checked: onlyRunnable,
+              onChange: event => setOnlyRunnable(event.target.checked),
+            }),
+            h('span', { className: 'rw-hint' }, T('filter.runnableOnly'))),
+        ]),
+        filtered.length === 0
+          ? h(NoMatches, { hint: T('filter.workflowsNoneHint') })
+          : h('table', { className: 'rw-table' },
+            h('thead', null, h('tr', null,
+              h('th', { style: { width: '26%' } }, T('table.workflow')),
+              h('th', null, T('table.steps')),
+              h('th', { style: { width: 120 } }, T('table.source')),
+              h('th', { style: { width: 70 } }, T('table.version')),
+              h('th', { style: { width: 220 } }, T('table.actions')))),
+            h('tbody', null, filtered.map(workflow => h(WorkflowLibraryRow, {
+              key: workflow.id,
+              workflow,
+              onView: () => open(workflow),
+              onEdit: () => setEditing(workflow),
+              onCopy: () => copy(workflow.id),
+              onRemove: () => {
+                if (window.confirm(T('workflows.deleteConfirm', { name: workflow.name }))) remove(workflow.id)
+              },
+            })))),
         editing === null ? null : h(WorkflowEditor, {
           initial: editing,
           skills: data.skills,
