@@ -111,22 +111,24 @@ CLAIM_MAP.md、支撑矩阵、缺口清单。
 让正文每个数字都能在结果目录落地，落不了地就 fail。
 
 ## 输入契约
-论文正文、结果目录、图与表清单；对账时不读作者的解释性说明。
+论文正文（默认取上游产出的 paper/main.tex）、结果目录、图与表清单；对账时不读作者的解释性说明。
 
 ## 步骤
 1. 抽取正文、表、图注中的全部数字，建成待核清单；
 2. 逐个数字到结果目录检索同名指标与同值记录；
 3. 找不到来源即标 fail，找到但数值不一致标 mismatch；
-4. 输出逐数字对账表，单列 fail 与 mismatch 条目。
+4. 输出逐数字对账表，单列 fail 与 mismatch 条目；
+5. 写机器可读裁决 PAPER_CLAIM_AUDIT.json：verdict 只取 PASS、WARN、FAIL、NOT_APPLICABLE、BLOCKED、ERROR 之一，附 fail 数、mismatch 数与审计时的输入哈希。
 
 ## 产物
-CLAIM_AUDIT.md、逐数字对账表、fail 清单。
+PAPER_CLAIM_AUDIT.json（含 verdict 与计数）、PAPER_CLAIM_AUDIT.md、逐数字对账表、fail 清单。
 
 ## 验收断言
 - 每个数字在对账表中恰好一行；
 - 每个数字的判定只能为 ok、mismatch 或 fail；
 - 判定依据只允许结果目录文件，不得引用正文自证；
-- 存在任一 fail 项时整体不得标记通过。
+- 存在任一 fail 项时整体不得标记通过，JSON 里的 verdict 不得为 PASS 或 WARN；
+- JSON 的计数与对账表逐项相加一致。
 
 ## 失败处理
 结果目录缺失即整体 fail，不许用近似值或模型记忆补数。`,
@@ -144,22 +146,24 @@ CLAIM_AUDIT.md、逐数字对账表、fail 清单。
 把引用核对拆成存在性、元数据、语境三层，任一层不成立即失败。
 
 ## 输入契约
-bib 文件或引文清单、正文引用位置、可用的网络检索通道。
+bib 文件（默认取上游产出的 paper/references.bib）或引文清单、正文引用位置、可用的网络检索通道。
 
 ## 步骤
 1. 逐条检索确认文献存在，记 DOI 或稳定 URL；
 2. 核对作者、年份、标题、会场四项元数据；
 3. 读引用处上下文，核对被引文献是否支持该说法；
-4. 每条给 pass、minor 或 fail 三级结论并写明依据。
+4. 每条给 pass、minor 或 fail 三级结论并写明依据；
+5. 写机器可读裁决 CITATION_AUDIT.json：verdict 只取 PASS、WARN、FAIL、NOT_APPLICABLE、BLOCKED、ERROR 之一，附 fail 数、未核实数与审计时的输入哈希。
 
 ## 产物
-CITATION_AUDIT.md、逐条结论表、fail 清单。
+CITATION_AUDIT.json（含 verdict 与计数）、CITATION_AUDIT.md、逐条结论表、fail 清单。
 
 ## 验收断言
 - 每个引用键在结论表中恰好一行；
 - 存在性结论必须附 DOI 或稳定 URL；
 - 语境层结论须引用被引文献的具体位置；
-- 任一 fail 项存在时整体不得标记通过。
+- 任一 fail 项存在时整体不得标记通过，JSON 里的 verdict 不得为 PASS；
+- 检索通道不可用时记 unverified 并让 verdict 为 BLOCKED，不得写 PASS。
 
 ## 失败处理
 检索通道不可用时记 unverified 并 fail-closed，不许靠记忆写元数据。`,
@@ -177,22 +181,25 @@ CITATION_AUDIT.md、逐条结论表、fail 清单。
 把证明拆成义务台账，每条义务要么 closed 要么 blocked。
 
 ## 输入契约
-命题陈述、证明或推导文本、已知引理清单；引理须给出出处。
+命题陈述、证明或推导文本（默认取上游产出的 proof.tex）、已知引理清单；引理须给出出处。缺证明文本时只做命题可证性判断，并在裁决里写 reason_code=no_proof_text。
 
 ## 步骤
 1. 把论断拆成若干条证明义务，逐条编号写入台账；
 2. 逐条判定 closed 或 blocked，closed 须指明依据行号；
 3. 跑反例红队：为 blocked 义务构造最小反例或记录反例失败；
-4. 输出台账与红队记录，禁止静默删除义务。
+4. 输出台账与红队记录，禁止静默删除义务；
+5. 写机器可读裁决 PROOF_AUDIT.json：verdict 只取 PASS、WARN、FAIL、NOT_APPLICABLE、BLOCKED、ERROR 之一，附 reason_code、open 义务数、审计时的输入哈希。
 
 ## 产物
-PROOF_CHECK.md、义务台账、红队记录。
+PROOF_AUDIT.json（含 verdict 与 open 义务数）、PROOF_CHECK.md、义务台账、红队记录。
 
 ## 验收断言
 - 台账中每条义务状态为 closed 或 blocked；
 - 每条 closed 义务附具体依据位置；
 - 反例红队覆盖全部 blocked 义务；
-- 台账条目不因未闭合而被删除。
+- 台账条目不因未闭合而被删除；
+- 存在 open 的致命或严重义务时 PROOF_AUDIT.json 的 verdict 必为 FAIL，不得以 WARN 放行；
+- 非理论稿件写 NOT_APPLICABLE 并给 reason_code，留空不算。
 
 ## 失败处理
 证据不足即标 blocked 并说明缺哪一步，不许把跳过写成已证。`,
@@ -210,22 +217,24 @@ PROOF_CHECK.md、义务台账、红队记录。
 用最强拒稿理由压测稿件，再由独立裁判裁定是否站得住。
 
 ## 输入契约
-论文或方案全文、评审者与裁判两个互不相邻的调用；裁判不得读写信过程。
+论文或方案全文、评审者与裁判两个互不相邻的调用；裁判不得读写信过程。需要区分触发档位：提交场景必做，内部草稿按需做但必须在裁决里写 reason_code。
 
 ## 步骤
 1. 评审者写一封不超过 200 词的最强拒稿信，只挑最致命理由；
 2. 把拒稿信与全文交给独立裁判，裁判不复用写信方上下文；
 3. 裁判逐点回应：成立、部分成立或不成立，各附证据位置；
-4. 汇总裁定为 reject、borderline 或 defend，并列出必改项。
+4. 汇总裁定为 reject、borderline 或 defend，并列出必改项；
+5. 写机器可读裁决 KILL_ARGUMENT.json：verdict 只取 PASS、WARN、FAIL、NOT_APPLICABLE、BLOCKED、ERROR 之一；每个被拆解的理由带 verdict 与 severity，未在提交场景跑时写 NOT_APPLICABLE 并给 reason_code，不能留空。
 
 ## 产物
-KILL_ARGUMENT.md、拒稿信、裁判逐点裁定、必改项清单。
+KILL_ARGUMENT.json（含 verdict、逐点裁定与触发档位）、KILL_ARGUMENT.md、拒稿信、裁判逐点裁定、必改项清单。
 
 ## 验收断言
 - 拒稿信词数不超过 200 且理由不超过三条；
 - 裁判标识与评审者标识不同，且未读取写信过程；
-- 每条拒稿理由都有对应裁定；
-- 裁定为 defend 时须逐点给出反驳证据。
+- 每条拒稿理由都有对应裁定，JSON 里的条数与裁定表一致；
+- 裁定为 defend 时须逐点给出反驳证据；
+- 未在提交场景执行时 JSON 的 verdict 为 NOT_APPLICABLE 且 reason_code 非空，不得缺文件。
 
 ## 失败处理
 裁判与写信方同一方即判本次无效，重开一次独立裁判。`,
@@ -309,22 +318,24 @@ REVIEW_STATE.json、AUTO_REVIEW.md、逐轮 trace、gate 日志。
 按评审点名的位置定点修补，两轮内容一轮格式，把低分推到高分。
 
 ## 输入契约
-论文初稿、当前评分与评审意见、目标分（默认 8.5）、允许改动的文件清单。
+论文初稿（paper/main.pdf 与对应 LaTeX 源）、当前评分与评审意见、目标分（默认 8.5）、允许改动的文件清单。评审意见可来自本技能内部的评审调用，不必由上游环节提供；改完必须重新编译，否则下游读到的是旧 PDF。
 
 ## 步骤
 1. 第一轮内容评审：按意见定位段落，只改被点名处；
-2. 第二轮内容评审：复核改动是否引入新问题，未引入才继续；
-3. 格式检查：章节齐、图表编号连续、引用键都存在；
-4. 记录每轮分数变化，未达目标分则列出剩余差距。
+2. 每轮改动后重新编译：latexmk -C && latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex，编译失败即回滚本轮改动并记录；
+3. 第二轮内容评审：复核改动是否引入新问题，未引入才继续；
+4. 格式检查：章节齐、图表编号连续、引用键都存在；
+5. 记录每轮分数与编译结果，未达目标分则列出剩余差距。
 
 ## 产物
-改后稿件、IMPROVEMENT_LOG.md、逐轮评分记录。
+改后稿件、每轮编译产物 main_round1.pdf 与 main_round2.pdf、PAPER_IMPROVEMENT_LOG.md、逐轮评分与编译记录。
 
 ## 验收断言
 - 仅改动被评审点名的位置，白名单外文件哈希不变；
 - 内容评审恰好两轮，格式检查恰好一轮；
-- 每轮都记录评审分数，分数变化可追溯；
-- 格式检查三项全过才标记完成。
+- 每轮都能给出该轮的编译产物，且其生成时间晚于该轮改动时间——PDF 与 tex 不得脱节；
+- 每轮都记录评审分数与编译退出码，分数变化可追溯；
+- 格式检查三项全过且末轮编译退出码为 0 才标记完成。
 
 ## 失败处理
 两轮后仍未达目标分即停并报剩余差距，不许无限加轮。`,

@@ -11,8 +11,8 @@ export const WORKFLOWS = [
     requires: ['web', 'llm'],
     contracts: {
       review: '新颖性裁决由异族评审承担：score>=6 且裁决为 novel 才算过；同族评审只写建议、不改变阶段状态。每阶段最多 2 轮评审，第 3 轮起必须升级人工。回退到想法生成也算一轮，累计到 2 轮仍不过就停。',
-      acceptance: '第一步产出证据表，每条含来源与检索时间，去重后不少于 15 条；第二步产出 8 到 12 个候选并按可行性排序，每个候选含一句可检验的核心假设；第三步为每个候选给出最近先行工作表；第四步评审意见分 blocking/important/minor 三档；第五步精化后的问题陈述含明确的失败判据；第六步实验计划里每条 claim 至少对应一个实验与判据。',
-      exit: '六个环节全部 accepted 才结束。任一阶段 2 轮评审仍不过、证据条数不足下限、或评审后端不可用，立即停轮，把缺口写进未完成清单，由人工决定是否降级为单点调研。',
+      acceptance: '第一步产出证据表，每条含来源与检索时间，去重后不少于 15 条；第二步产出 8 到 12 个候选并按可行性排序，每个候选含一句可检验的核心假设，且交付 PILOT_LOG.md：每个候选预估耗时、实际耗时、是否因超预算放弃；第三步为每个候选给出最近先行工作表；第四步评审意见分 blocking/important/minor 三档；第五步精化后的问题陈述含明确的失败判据；第六步实验计划里每条 claim 至少对应一个实验与判据。试跑预算：单候选最多 2 小时、硬超时 3 小时、并行最多 3 个、累计不超过 8 GPU 小时；任何一项触顶都要在记录里写明哪些候选因此没跑，最终排序必须按试跑信号给出，没有试跑的候选须标注依据是判断而非证据。',
+      exit: '六个环节全部 accepted 才结束。任一阶段 2 轮评审仍不过、证据条数不足下限、试跑预算耗尽且无候选拿到正向信号、或评审后端不可用，立即停轮，把缺口写进未完成清单，由人工决定是否降级为单点调研。预算耗尽不等于失败，但不得在无试跑证据时声称候选已被验证。',
     },
   },
   {
@@ -22,9 +22,9 @@ export const WORKFLOWS = [
     skillKeys: ['rh-research-implement-feature', 'rh-experiment-bridge', 'rh-analyze-results', 'rh-ablation-planner'],
     requires: ['llm', 'python', 'filesystem'],
     contracts: {
-      review: '代码评审与结果评审都用异族模型；评审只对「是否可运行、是否有结果落地」负责，不对想法好坏负责。每个环节最多 2 轮，超过则升级人工。',
-      acceptance: '实现环节必须给出可执行入口与一次真实运行的日志；sanity 环节必须在小样本上跑通并记录耗时与显存；结果环节产出 EXPERIMENT_RESULTS.md，含每个实验的随机种子、轮次与指标；消融环节每条消融对应一个「如果结论反了会怎样」的问题。',
-      exit: 'sanity 未通过不得进入全量；全量跑完且结果文件齐备才算完成。重试上限 3 次，到上限必须停下报告失败原因，不允许无限重试。',
+      review: '代码评审与结果评审都用异族模型；评审只对「是否可运行、是否有结果落地」负责，不对想法好坏负责。每个环节最多 2 轮，超过则升级人工。消融环节的评审额外看一条：每条消融是否对应一个会被审稿人追问的反问，且是否已回写进计划与跟踪文件。',
+      acceptance: '实现环节必须给出可执行入口与一次真实运行的日志；sanity 环节必须在小样本上跑通并记录耗时与显存；结果环节产出 EXPERIMENT_RESULTS.md（由 bridge 产出并负全责，analyze-results 只读不写），含每个实验的随机种子、轮次与指标；批量运行必须有 QUEUE_MANIFEST.json，写明 max_parallel、oom_retry、depends_on 与每作业 GPU 小时预估，且并发与总小时不超预算；消融环节的条目必须回写进 EXPERIMENT_PLAN.md 与 EXPERIMENT_TRACKER.md，不得只产一份没人读的计划文件。',
+      exit: 'sanity 未通过不得进入全量；全量跑完且结果文件齐备才算完成。重试上限 3 次、OOM 重试不超过清单里的 oom_retry、累计 GPU 小时不超计划预算；任一触顶必须停下报告失败原因与未跑作业清单，不允许无限重试。结论到证据的对齐不属本工作流：需要 claim 级判定时另跑 rh-result-to-claim。',
     },
   },
   {
@@ -62,8 +62,8 @@ export const WORKFLOWS = [
     requires: ['tex', 'python', 'llm', 'git'],
     contracts: {
       review: '动笔前先谈 10–20 条可检验断言，谈不拢不开写；每轮评审由异族模型执行，产出 blocking/important/minor 分档意见。改进循环最多 2 轮；拒稿压测由异族写最强拒稿理由、再由互不相邻的裁判逐点裁定；双盲核对由确定性脚本裁决，不确定即 fail-closed。',
-      acceptance: '摘要中每个数字都能在结果目录找到出处；每个引用键在 .bib 中存在且元数据与网络来源一致；图表数据可从结果文件重算；编译退出码为 0 且无未定义引用；取证台账里没有未关闭的 blocking 项；数字对账跑两次（改进循环前一次定位错误、提交门一次确认没有引入新数字），两次都不得有未裁决的 fail 项。',
-      exit: '全部环节 accepted、编译退出码为 0、且拒稿压测的裁定为已回应或明确不适用，才允许出终稿。任一项 fail-closed、编译失败、或引用无法核实，停止并列出缺口，不允许「先出稿再说」。理论类论文必须另外跑 rh-proof-checker 并拿到 PROOF_AUDIT 裁决，缺失时写作流程不得声称可投。',
+      acceptance: '摘要中每个数字都能在结果目录找到出处；每个引用键在 .bib 中存在且元数据与网络来源一致；图表数据可从结果文件重算；编译退出码为 0 且无未定义引用；取证台账里没有未关闭的 blocking 项；数字对账跑两次（改进循环前一次定位错误、提交门一次确认没有引入新数字），两次都不得有未裁决的 fail 项。四份机器可读裁决必须齐备：PROOF_AUDIT.json、PAPER_CLAIM_AUDIT.json、CITATION_AUDIT.json、KILL_ARGUMENT.json，各自的 verdict 只能取 PASS / WARN / FAIL / NOT_APPLICABLE / BLOCKED / ERROR 六值之一。',
+      exit: '出终稿的唯一判据是验证器认账，不是「人都看过了」：跑 verify_paper_audits.sh（或本插件等价校验）针对 paper/ 目录，要求退出码为 0、overall_assurance 为 accepted、四份裁决 JSON 齐备且无 FAIL / BLOCKED / ERROR、审计记录里的输入哈希重算后与当前文件一致（哈希不符即 STALE，一律阻断）、forensics gate.json 未过期。理论稿缺失 PROOF_AUDIT 时不得声称可投；非理论稿须写 NOT_APPLICABLE 并给 reason_code，留空不算。任一条件不满足即停止并列出缺口，不允许「先出稿再说」。',
     },
   },
   {

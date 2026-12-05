@@ -405,13 +405,14 @@ run 目录、PROOF_LEDGER、逐轮尝试记录、交接包。
 5. 输出 BLOCK 与 WARN 分级清单。
 
 ## 产物
-取证台账、分级发现清单、复扫记录。
+forensics/gate.json（含 conclusion 与发现计数）、取证台账、分级发现清单、复扫记录。
 
 ## 验收断言
 - 台账只增不删，记录行数单调不减；
 - 结论字段只取 NO_NEW_BLOCKER、BLOCK、WARN、SKIPPED，禁出现 PASS；
 - 消失的发现全部带 UNRESOLVED_DISAPPEARANCE 标记；
-- 任一历史 BLOCK 未关闭时，整体结论不得升级为通过。
+- 任一历史 BLOCK 未关闭时，整体结论不得升级为通过；
+- gate.json 写入时的论文输入哈希可被重算，论文在此之后被改动即视为过期。
 
 ## 失败处理
 工具或数据缺失记 SKIPPED 并保留义务，不当作通过。`,
@@ -429,22 +430,25 @@ run 目录、PROOF_LEDGER、逐轮尝试记录、交接包。
 先花最小代价验证环境与假设，再上全量；失败调试有上限，到顶就停下报告。
 
 ## 输入契约
-EXPERIMENT_PLAN.md、代码入口、数据与输出目录、重试上限 3。
+EXPERIMENT_PLAN.md、代码入口、数据与输出目录、重试上限 3、并发上限与总 GPU 小时预算（取自计划的预算表）。
 
 ## 步骤
 1. 读计划，列出成功判据与最小可跑配置；
 2. SANITY_FIRST：先跑小样本，验证加载、指标与日志；
 3. sanity 通过才放全量，参数写进运行记录；
-4. 失败进自动调试，每次记假设与改动；
-5. 到 3 次上限停下，输出卡点与报告。
+4. 批量运行必须走队列清单：写 QUEUE_MANIFEST.json，含 max_parallel（并发上限）、oom_retry（显存不足重试次数）、depends_on（波次依赖）、gpu_hours_estimate（每作业预估）；按波次推进，前一波全部终止才放下一波；
+5. 失败进自动调试，每次记假设与改动；显存不足先按 oom_retry 降 batch 重试，不重试到无限；
+6. 到 3 次上限停下，输出卡点与报告；累计 GPU 小时触顶同样停下，并列出未跑作业。
 
 ## 产物
-可跑代码与脚本、运行日志、EXPERIMENT_RESULTS.md、EXPERIMENT_TRACKER.md。
+可跑代码与脚本、QUEUE_MANIFEST.json、运行日志、EXPERIMENT_RESULTS.md、EXPERIMENT_TRACKER.md。
 
 ## 验收断言
 - sanity 记录时间早于全量运行，且结论为通过；
 - 全量配置与计划中的基线与指标逐项一致；
-- 自动调试次数不超过 3，超限有明确报告；
+- 并发数不超过计划的 max_parallel，波次依赖按 depends_on 满足后才启动；
+- 自动调试次数不超过 3，OOM 重试不超过 oom_retry，超限有明确报告；
+- 累计 GPU 小时不超过计划预算，触顶后停下的作业在清单里可见；
 - 完成以产物为准，expected_output 文件存在才算跑完。
 
 ## 失败处理

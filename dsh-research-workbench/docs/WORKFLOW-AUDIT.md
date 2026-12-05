@@ -115,23 +115,34 @@ Phase 4  Final Compile + Diff Report + Overleaf Push
 
 ---
 
-## 五、待做清单（P1 / P2，未实施）
+## 五、P1 修复记录（已完成）
 
-**P1**
-1. 补齐机器可读裁决：`PROOF_AUDIT.json`、`KILL_ARGUMENT.json`、`PAPER_CLAIM_AUDIT.json`、`CITATION_AUDIT.json`，并让 W3 exit 契约引用 `verify_paper_audits.sh` + `overall_assurance=accepted` + 哈希非 STALE
-2. W1 接入 `rh-idea-discovery`（或补 pilot/rank 环节），把 2h/3h/3 个/8 GPU-h 写进契约
-3. W1.5 补排队技能（`experiment-queue` 等价物），消融移进 bridge 内部并改回写
-4. `rh-auto-paper-improvement-loop` 补回编译步骤（原版每轮重编，插件版不编译会导致 PDF 与 tex 脱节）
+| # | 修复 | 文件 |
+|---|---|---|
+| 5 | 四个审计技能补出机器可读裁决：`PROOF_AUDIT.json`、`PAPER_CLAIM_AUDIT.json`、`CITATION_AUDIT.json`、`KILL_ARGUMENT.json`，verdict 统一六值（PASS/WARN/FAIL/NOT_APPLICABLE/BLOCKED/ERROR）；`rh-integrity-forensics` 补 `forensics/gate.json` 与输入哈希过期判定 | `skills-audit.js`、`skills-core.js` |
+| 6 | W3 的 exit 契约改为「验证器认账」：退出码 0 + `overall_assurance=accepted` + 四份 JSON 齐备无 FAIL/BLOCKED/ERROR + 哈希重算一致（不符即 STALE）+ gate 未过期；非理论稿须写 NOT_APPLICABLE 与 reason_code | `workflows.js` w3 |
+| 7 | W1 补试跑与预算：`rh-idea-creator` 新增 `PILOT_LOG.md` 产物与 2h/3h/3 个/8 GPU-h 四条预算断言，排序须按试跑信号；W1 契约同步写入预算并明确「预算耗尽不等于失败，但不得在无试跑证据时声称已验证」 | `skills-search.js`、`workflows.js` w1 |
+| 8 | W1.5 补排队：`rh-experiment-bridge` 新增强制队列清单 `QUEUE_MANIFEST.json`（max_parallel、oom_retry、depends_on、gpu_hours_estimate）与波次推进、OOM 重试上限、预算触顶停止 | `skills-core.js` |
+| 9 | W1.5 修消融：`rh-ablation-planner` 产物从孤儿 `ABLATION_PLAN.md` 改为回写 `EXPERIMENT_PLAN.md` / `EXPERIMENT_TRACKER.md`，输入点名 `EXPERIMENT_RESULTS.md` 与 `SUMMARY.md`，无 `CLAIM_MAP.md` 时降级并标注「依据为推断」 | `skills-experiment.js`、`workflows.js` w1-5 |
+| 10 | 修 RESULTS 归属冲突：明确 `EXPERIMENT_RESULTS.md` 由 bridge 产出并负全责、`analyze-results` 只读不写 | `skills-experiment.js`、`workflows.js` w1-5 |
+| 11 | `rh-auto-paper-improvement-loop` 补回编译：每轮改动后 `latexmk` 重编，产物加 `main_round1.pdf` / `main_round2.pdf`，断言要求「编译产物生成时间晚于该轮改动时间」，避免 PDF 与 tex 脱节 | `skills-audit.js` |
 
-**P2**
-5. 47 条孤儿技能：至少把两个编排者作为「全管线」工作流接入；专利组补一条工作流
-6. Wiki 改回横切服务（补四钩子调用契约），或明确它是「建库启动流」并修正描述
-7. WM 补遥测生产者说明 + provenance 盖章
-8. 所有环节输入契约改成点名上游文件（`#锚点` 形式）
+审计当时的三条 P1 待做因此全部落地。剩余为 P2（见下）。
 
 ---
 
-## 六、复验方式
+## 六、待做清单（P2，未实施）
+
+5. 47 条孤儿技能：至少把两个编排者（`rh-research-pipeline`、`rh-paper-writing`）作为「全管线」工作流接入；专利组（10 条）补一条工作流
+6. Wiki 改回横切服务（补四钩子调用契约），或明确它是「建库启动流」并修正描述；把 claim 的 PROOF 轴六值状态与「只由 proof-checker 创建 claim」写进契约
+7. WM 补遥测生产者说明（`.research/meta/events.jsonl` 的事件模式与写入时机）+ provenance 盖章与 `optimizations.jsonl` 落地台账
+8. 所有环节输入契约改成点名上游文件（`#锚点` 形式）；W3 补 Phase 0 assurance 档位与 Phase 1.5 断言契约两个环节
+9. W6：`rh-paper-talk` 的「讲稿页数=幻灯片页数」断言时序倒挂，应下移到 `rh-paper-slides`；`rh-slides-polish` 补回参考件必填、备注字节稳定、`_polished`/`_pre_polish` 版本化三条硬约束
+10. W7：`rh-proof-writer` 输入应点名 `PROOF_LEDGER` 与 run 目录；补 13 态标签与不可信内容规则
+
+---
+
+## 七、复验方式
 
 ```bash
 node test/seed-audit.mjs        # 81 条技能与 SPEC 逐条对齐、工作流引用可解析
@@ -140,4 +151,4 @@ node test/library-filter.mjs    # 技能库/工作流库筛选
 node test/e2e.mjs               # 真实 API 端到端
 ```
 
-审计结论本身不随代码自动复验：修复某项后，请把上面对应条目从「待做清单」移到「P0 修复记录」，并说明依据。
+审计结论本身不随代码自动复验：修复某项后，请把对应条目从「待做清单」移到修复记录，并说明依据。
