@@ -149,6 +149,47 @@ const BASE_WORKFLOWS = [
     },
   },
   {
+    key: 'survey',
+    name: 'W9 自动调研（调研报告）',
+    description: '从调研任务到一份可直接上报的调研报告：调研方案→情况与材料采集→报告成文→批判评审→引用核对。适合政策、行业、专项工作类的调查研究，不是学术论文。',
+    // 调研报告是「情况—分析—观点—建议」的体裁：先定方案（含四条原则的落地做法），
+    // 再采材料（台账要能回溯），再成文（十个有），最后过评审与引用核对。
+    skillKeys: [
+      'rh-survey-design',
+      'rh-survey-collect',
+      'rh-survey-write',
+      'rh-research-review',
+      'rh-citation-audit',
+    ],
+    requires: ['llm', 'web', 'filesystem'],
+    contracts: {
+      review: '评审由异族模型执行，只按调研报告的标准判事：情况是否实在、分析是否见规律、观点是否立得住、建议是否可执行、比较是否到位。同族评审只写建议不改变阶段状态。每环节最多 2 轮，超限升级人工。评审意见分 blocking / important / minor 三档，blocking 必须指明是哪一段、哪一条建议、缺什么依据。',
+      acceptance: '方案环节给出编号的调研目标清单、四条原则（领导关心、中心工作、解决问题、前瞻性）各自的落地做法、分节证据清单；采集环节的材料台账每条带来源与取回时间，数据带口径，案例带主体与地点；成文环节的报告做到十个有——有情况（内容充实）、有分析（总结规律）、有观点（观点统领材料）、有建议（可执行）、有可行性（符合现实条件）、有灵气（结构与可读性）、有质量（语言精练准确）、有速度（体现时效）、有配图（必要时图文并茂）、有立体感（通过比较找准定位）；每条建议对应调研目标编号并写明实施主体、依据、成本与失败风险；引用核对环节对报告中引用的每条外部文献或数据源给出 pass / minor / fail 结论。',
+      exit: '五个环节全部 accepted 才结束。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处、有建议缺实施主体或成本、调研目标编号与结论对不上、引用核对存在 fail、或四类原则有一条未被落到提纲上。没有材料时不靠形容词凑成文——材料不足就退回采集环节，而不是降低验收标准。',
+    },
+  },
+  {
+    key: 'litreview',
+    name: 'W10 自动文献综述',
+    description: '从综述主题到一篇可投的文献综述：范围与检索式→多源检索去重→归纳脉络→成文与引言规范→引用双盲核对→批判评审。产出是文献综述，不是原创论文。',
+    // 综述的成败在范围与归纳：先定可复现的检索式与可判定的纳排标准，再用去重后的
+    // 证据表做归纳，最后成文——引言按五条规范写，引用必须全部可核实。
+    skillKeys: [
+      'rh-review-scope',
+      'rh-research-lit',
+      'rh-review-synthesize',
+      'rh-review-write',
+      'rh-citation-crosscheck',
+      'rh-research-review',
+    ],
+    requires: ['llm', 'web', 'filesystem'],
+    contracts: {
+      review: '评审由异族模型执行，按综述标准判事：范围与检索式是否可复现、纳排标准是否可判定、归纳是否区分了共识与分歧、引言是否守规矩、引用是否可核实。每环节最多 2 轮，超限升级人工。意见分 blocking / important / minor，blocking 必须指明是哪一节、缺哪类证据。',
+      acceptance: '范围环节给出可原样复现的检索式、每条都能对着题名摘要判真假的纳排标准、3 到 4 个后文复用的分类维度；检索环节去重后不少于 15 条且每条带 DOI 或 arXiv id 与检索时间；归纳环节的共识条目至少挂三篇独立文献、分歧给双方代表文献、空白区分「没人做」与「没做成」；成文环节遵守引言五条规范（开门见山不铺陈历史、言简意赅不写常识、回顾历史紧扣标题不写成小综述、评价恰如其分不使用「首创/首次/填补空白/领先水平」等自我评语、不与摘要雷同不用客套话且引言不分段不图表不推导），每个结论句都挂引文编号；引用双盲核对给出三值裁决且无未裁决 MISMATCH。',
+      exit: '六个环节全部 accepted 才结束。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、或存在编造文献与数据的迹象。综述的取舍可以商量，引用真实性不能商量——任何不确定的引用一律 fail-closed 交人工。',
+    },
+  },
+  {
     key: 'wiki',
     name: 'Research Wiki 知识库维护',
     description: '不是独立流水线，而是横切服务：把论文、想法、实验、结论沉淀成可检索、可校验的结构化知识库，供其他工作流读写。',
@@ -185,6 +226,20 @@ const BASE_WORKFLOWS = [
  * required 为 true 时未填不许创建任务；placeholder 是输入框提示。
  */
 export const ENTRY_INPUTS = {
+  survey: [
+    { key: 'topic', label: '调研问题或方向', hint: '这次要弄清什么。一句话即可，后面由调研方案环节展开成提纲。', required: true, placeholder: '例如：县域产业园区闲置厂房的盘活路径' },
+    { key: 'goals', label: '调研目标', hint: '要回答的具体问题，用分号分隔。这些目标会被编号，最终报告的结论要一一对应。', required: true, placeholder: '例如：摸清闲置现状；找出主要堵点；提出三条可落地建议' },
+    { key: 'vision', label: '调研设想', hint: '你对这次调研的大致设想，含初步判断与想走的路径。它会被当作待验证的假设，不会直接当结论。', required: true },
+    { key: 'principles', label: '调研原则', hint: '四选一或多选，用分号分隔：领导关心原则（对准决策者当前要定的事）、中心工作原则（服务当前中心工作）、解决问题原则（落到能提建议的层面）、前瞻性原则（给趋势不只复述现状）。', required: true, placeholder: '例如：领导关心原则；解决问题原则' },
+    { key: 'keywords', label: '关键词与同义词', hint: '选填。给出能提高检索命中率的词。', required: false },
+    { key: 'window', label: '时间窗', hint: '选填。数据与材料的时间范围，默认近三年。', required: false },
+  ],
+  litreview: [
+    { key: 'topic', label: '综述主题/问题与研究领域', hint: '写清综述要回答什么问题、落在哪个研究领域。领域越明确，过滤越准。', required: true, placeholder: '例如：湿法冶金中稀土萃取剂的选择性调控机制' },
+    { key: 'purpose', label: '写作目的', hint: '用分号分隔，可写多个。它会影响取舍：给决策者看偏应用与效果，学术综述偏方法与证据强度。', required: true, placeholder: '例如：梳理方法脉络；指出尚未解决的空白' },
+    { key: 'keywords', label: '关键词与同义词', hint: '选填。中英文与常用缩写都给上，会直接影响检索式质量。', required: false },
+    { key: 'scope', label: '学科范围与时间范围', hint: '选填。例如「材料化学；2015-2026」。', required: false },
+  ],
   w1: [
     { key: 'topic', label: '研究问题或方向', hint: '一句话说明你想弄清什么。可以是模糊方向，本工作流负责把它收敛成选题。', required: true, placeholder: '例如：离散扩散语言模型的因子化缺口' },
     { key: 'keywords', label: '关键词与同义词', hint: '选填。给了能提高检索命中率。', required: false, placeholder: '例如：discrete diffusion, masked LM, factorization gap' },
@@ -256,6 +311,8 @@ const CONTINUATION = {
   w4: '常接着 W3 的投稿跑：paper 指向投出去的那份',
   w5: '常接着 W3 或 W4 的成稿跑：source 指向已成稿目录',
   w6: '常接着 W3 的终稿跑：paper 指向 main.pdf',
+  survey: '常单独使用；若已有前期材料，可先跑一次 rh-research-lit 把文献底子铺好',
+  litreview: '常接着 W1 或 W9 跑：把已有检索结果指过来可省一次检索',
 }
 
 export const WORKFLOWS = BASE_WORKFLOWS.map(workflow => ({

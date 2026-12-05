@@ -15,15 +15,17 @@ import { SKILLS as TALKS } from './skills-talks.js'
 import { SKILLS as META } from './skills-meta.js'
 import { SKILLS as OPTIONAL } from './skills-optional.js'
 import { SKILLS as CONTRACTS } from './skills-contracts.js'
+import { SKILLS as SEARCH_EXTRA } from './skills-search-extra.js'
+import { SKILLS as WRITING_EXTRA } from './skills-writing-extra.js'
 import { WORKFLOWS } from './workflows.js'
 
 /** Group keys in display order, with the expected member count. */
 export const GROUPS = [
   { key: 'core', count: 13 },
-  { key: 'search', count: 15 },
+  { key: 'search', count: 17 },
   { key: 'audit', count: 10 },
   { key: 'experiment', count: 9 },
-  { key: 'writing', count: 14 },
+  { key: 'writing', count: 18 },
   { key: 'patents', count: 10 },
   { key: 'talks', count: 3 },
   { key: 'meta', count: 6 },
@@ -43,10 +45,10 @@ export const DEFAULT_DISABLED_SKILLS = [
 
 const BY_GROUP = {
   core: CORE,
-  search: SEARCH,
+  search: [...SEARCH, ...SEARCH_EXTRA],
   audit: AUDIT,
   experiment: EXPERIMENT,
-  writing: WRITING,
+  writing: [...WRITING, ...WRITING_EXTRA],
   patents: PATENTS,
   talks: TALKS,
   meta: META,

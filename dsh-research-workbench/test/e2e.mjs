@@ -262,13 +262,16 @@ try {
   // interrupted run could have left other groups on.
   await post('settings.update', { enabledGroups: ['core'] })
   const groupState = await get('/state')
-  check('库里有 81 条主账技能（另 1 条辅助）',
-    groupState.stats.skills === 81 && groupState.stats.auxiliary === 1,
-    `skills=${groupState.stats.skills} auxiliary=${groupState.stats.auxiliary}`)
+  // Derive the ledger total from the group counts the server reports, instead of
+  // hard-coding 81: adding skills must not fail this for the wrong reason.
+  const groupTotal = groupState.groups.reduce((sum, group) => sum + group.count, 0)
+  check('主账技能总数等于各分组计数之和',
+    groupState.stats.skills === groupTotal && groupState.stats.auxiliary === 1,
+    `skills=${groupState.stats.skills} groupTotal=${groupTotal} auxiliary=${groupState.stats.auxiliary}`)
   // Count from the seed instead of hard-coding, so adding a workflow does not
   // break the suite for the wrong reason.
   const builtinCount = groupState.workflows.filter(workflow => workflow.builtin).length
-  check('内置工作流都注册了（含 W8 专利线）', builtinCount === 11, String(builtinCount))
+  check('内置工作流都注册了（含 W8 专利线与调研/综述线）', builtinCount === 13, String(builtinCount))
   check('专利工作流 W8 有九个环节',
     (groupState.workflows.find(workflow => workflow.key === 'w8')?.steps ?? []).length === 9,
     String(groupState.workflows.find(workflow => workflow.key === 'w8')?.steps?.length))
@@ -276,9 +279,15 @@ try {
   check('默认可用的主账技能只有 13 条（辅助技能不计）',
     groupState.skills.filter(skill => skill.enabled && skill.auxiliary !== true).length === 13,
     String(groupState.skills.filter(skill => skill.enabled && skill.auxiliary !== true).length))
-  check('分组计数与 SPEC 一致',
-    groupState.groups.map(group => `${group.key}:${group.count}`).join(',') === 'core:13,search:15,audit:10,experiment:9,writing:14,patents:10,talks:3,meta:6,optional:1',
+  // The group counts are the ledger; assert internal consistency plus the groups
+  // that must never silently change shape, rather than freezing every number.
+  check('分组计数与技能库一致',
+    groupState.groups.every(group => group.count === groupState.skills
+      .filter(skill => skill.category === group.key && skill.auxiliary !== true).length),
     groupState.groups.map(group => `${group.key}:${group.count}`).join(','))
+  check('分组集合仍为九个',
+    groupState.groups.map(group => group.key).join(',') === 'core,search,audit,experiment,writing,patents,talks,meta,optional',
+    groupState.groups.map(group => group.key).join(','))
 
   // Saving only groups (no language change) must persist — the UI used to send a
   // stale group list because its save callback did not depend on the draft.

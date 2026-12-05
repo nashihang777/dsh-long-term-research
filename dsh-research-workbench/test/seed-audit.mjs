@@ -3,7 +3,7 @@
  *
  * Run with: node test/seed-audit.mjs
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
@@ -58,6 +58,9 @@ let total = 0
 
 for (const group of GROUPS) {
   const file = join(seedDir, `skills-${group}.js`)
+  // A group may be split across a base file and an `-extra` file; both are audited
+  // the same way, so adding skills does not mean editing one fat module.
+  const extraFile = join(seedDir, `skills-${group}-extra.js`)
   let mod
   try {
     mod = await import(`file://${file.replace(/\\/g, '/')}`)
@@ -65,8 +68,16 @@ for (const group of GROUPS) {
     problems.push(`${group}: cannot import (${error.message})`)
     continue
   }
-  const list = mod.SKILLS
-  if (!Array.isArray(list)) { problems.push(`${group}: SKILLS is not an array`); continue }
+  const list = [...(mod.SKILLS ?? [])]
+  if (existsSync(extraFile)) {
+    try {
+      const extra = await import(`file://${extraFile.replace(/\\/g, '/')}`)
+      list.push(...(extra.SKILLS ?? []))
+    } catch (error) {
+      problems.push(`${group}-extra: cannot import (${error.message})`)
+    }
+  }
+  if (!Array.isArray(mod.SKILLS)) { problems.push(`${group}: SKILLS is not an array`); continue }
   total += list.length
 
   const raw = readFileSync(file, 'utf8')

@@ -28,7 +28,7 @@
 | integrity-forensics | ★ | git filesystem | R2 | 取证台账：报警≠赦免，义务只增不减 |
 | experiment-bridge | ★ | llm filesystem | R2 | sanity 优先 + 有界重试（上限 3 次） |
 
-## search（15）
+## search（17）
 
 | key | requires | rLevel | 一句话职责 |
 |---|---|:--:|---|
@@ -47,6 +47,8 @@
 | novelty-check | llm web | R2 | 查新：最近先行工作表 + 结论 |
 | idea-creator | llm | R2 | 头脑风暴 8–12 个想法并按可行性排序 |
 | research-refine | llm | R2 | 围绕问题锚点迭代精化，最多 5 轮 |
+| survey-collect | web filesystem | R2 | 调研情况与材料采集：台账带来源与取回时间，数据带口径 |
+| review-scope | llm | R2 | 综述范围界定：检索式、可判定的纳排标准、分类维度 |
 
 ## audit（10）
 
@@ -77,7 +79,7 @@
 | training-check | filesystem python | R4 | 训练期读本地日志判 NaN/发散（W&B 为可选增强） |
 | ablation-planner | llm | R2 | 以审稿人视角设计消融实验 |
 
-## writing（14）
+## writing（18）
 
 | key | ★ | requires | rLevel | 一句话职责 |
 |---|---|:--:|:--:|---|
@@ -95,6 +97,10 @@
 | paper-illustration | | web filesystem | R4 | 图像模型生成方法示意图（默认关） |
 | paper-illustration-image2 | | web filesystem | R4 | 同上（并入统一图像通道，默认关） |
 | rebuttal | ★ | llm filesystem | R2 | 解析审稿意见 → 三重安全门 → 双版本输出 |
+| survey-design | | llm | R1 | 调研方案与提纲：目标编号、四条原则落地、证据清单 |
+| survey-write | | filesystem | R1 | 调研报告成文：十个有、四条写作要求、建议—目标对应 |
+| review-synthesize | | filesystem | R2 | 综述归纳：共识需三篇独立文献、分歧对照、空白归类 |
+| review-write | | filesystem | R2 | 综述成文：引言五条规范、引用全部可核实、不自我评价 |
 
 ## patents（10）
 

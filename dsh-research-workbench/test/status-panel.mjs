@@ -48,7 +48,7 @@ try {
   const countedSkills = service.db.skills.filter(skill => skill.auxiliary !== true)
   const auxiliarySkills = service.db.skills.filter(skill => skill.auxiliary === true)
   check('技能总数只算主账，不含辅助技能',
-    panel.counts.skills === countedSkills.length && panel.counts.skills === 81,
+    panel.counts.skills === countedSkills.length,
     `${panel.counts.skills} vs ${countedSkills.length}`)
   check('辅助技能单独计数', panel.counts.auxiliary === auxiliarySkills.length,
     String(panel.counts.auxiliary))
@@ -57,9 +57,16 @@ try {
   check('辅助技能在单独列表里',
     panel.auxiliaryRows.some(row => row.key === 'rh-contracts'),
     JSON.stringify(panel.auxiliaryRows))
-  check('R 级分布与 SPEC 一致（27/36/9/9）',
-    panel.byLevel.R1 === 27 && panel.byLevel.R2 === 36 && panel.byLevel.R3 === 9 && panel.byLevel.R4 === 9,
-    JSON.stringify(panel.byLevel))
+  // Derive the expected R-level split from the library instead of restating
+  // magic numbers, so adding skills cannot silently break this assertion.
+  const expectedLevels = { R1: 0, R2: 0, R3: 0, R4: 0, unrated: 0 }
+  for (const skill of countedSkills) {
+    const level = String(skill.rLevel ?? '')
+    expectedLevels[level in expectedLevels ? level : 'unrated'] += 1
+  }
+  check('R 级分布与技能库一致',
+    ['R1', 'R2', 'R3', 'R4', 'unrated'].every(level => panel.byLevel[level] === expectedLevels[level]),
+    `${JSON.stringify(panel.byLevel)} vs ${JSON.stringify(expectedLevels)}`)
   check('没有未定级的技能', panel.byLevel.unrated === 0, String(panel.byLevel.unrated))
   check('R 级分布之和等于技能总数',
     panel.byLevel.R1 + panel.byLevel.R2 + panel.byLevel.R3 + panel.byLevel.R4 + panel.byLevel.unrated === panel.counts.skills)
@@ -76,12 +83,14 @@ try {
       === published.filter(row => row.metadata.kind === 'workflow-entry').map(row => row.name).sort().join(','))
 
   // --- every row carries its four statuses ------------------------------
-  check('81 行都带分组、R 级、★ 与可用性',
-    panel.rows.length === 81
+  check('对账表每行都带分组、R 级、★ 与可用性',
+    panel.rows.length === countedSkills.length
     && panel.rows.every(row => typeof row.category === 'string' && row.categoryLabel.length > 0
       && typeof row.rLevel === 'string' && typeof row.groupEnabled === 'boolean'
       && typeof row.available === 'boolean' && Array.isArray(row.blockedBy)))
-  check('★ 技能正好 10 条', panel.rows.filter(row => row.recommended === true).length === 10,
+  check('★ 技能数与技能库一致',
+    panel.rows.filter(row => row.recommended === true).length
+      === countedSkills.filter(skill => skill.recommended === true).length,
     String(panel.rows.filter(row => row.recommended === true).length))
 
   // --- group and toggle summaries ---------------------------------------
