@@ -119,6 +119,6 @@ contracts:              # 三段契约，每段至少 10 字
 - 左侧栏图标名跟随 DSH 宿主语言，不随插件的界面语言设置改变。
 - **独立评审**：`review` 会用一个隔离的模型调用（`single` 通道）给环节打分——10 分制、六态裁决（ready / almost / needs-work / despair / escalate / manual）、弱点分 blocking / important / minor，并把评审者模型、族别与完整 trace 写进 `.research/traces/review-*.json`。裁决编号以 `review-` 开头时，验收会要求先有评审记录，不能拿一个不存在的裁决号糊过去。
 - **评审成本**：每次评审是一次真实模型调用。模型账号的 TPM 限流会如实报成「触发速率限制，稍后重试」，不会被当成插件故障。
-- **`agent` 通道为什么不提供**：它需要 `subagents.startActivation` 和一个 `parent: Agent`，而只有工具调用链里才拿得到发起方 Agent（`agents.currentInitiator()`）；Web 面板发起的请求不经过 Agent 链。插件会探测六种失败原因并如实报告（`no-agents-service` / `no-subagents-service` / `no-start-activation` / `no-current-initiator` / `initiator-unreadable` / `no-initiator`），不会假装跑了一次。
+- **`agent` 通道为什么不做（已决策，2026-12-05）**：宿主的接口声明是 `SubagentStartRequest { prompt, parent: Agent, signal, provider, delivery, … }`，其中 **`parent: Agent` 是必填**且必须是活的 Agent；而 `agents.currentInitiator()` 只在工具调用链里返回 Agent，面板/HTTP 路径实测为 `no-initiator`。要跑通还得确定这份 profile 实际注册的 provider 名，以及本地子代理的 `childId` 预留方式（接口注释提到“预留身份”，但未在服务方法里找到对应 API）。结合“每次评审 = 一次完整子代理运行、成本 5–20 倍”，**决定不实现**，只保留 `single` 通道，并把探测入口留作以后复验：`research_workbench { action: "channel_probe" }` 或 `POST /dsh-research-workbench/api/action { type: "channel.probe" }`，它会如实报出六种不可用原因。
 - **心跳（P5 可选）未实现**：DSH 的 `schedule_create` 是模型侧工具，插件自己无法在无 initiator 的情况下唤醒 Agent，因此不加半成品定时器。
 - 删除任务不可撤销（确认框会列出全部受影响的任务与运行中数量）；任务详情里可随时用分叉保留一份继续。
