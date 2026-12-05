@@ -91,6 +91,7 @@ function actionHandler(service) {
         const inspected = service.inspectProjectFolder(payload.folder)
         return { ...inspected, project: inspected }
       }
+      case 'project.workflows': return { ok: true, workflows: service.projectWorkflows(payload.folder) }
       case 'project.import': return service.importProjectTask(payload.folder, { replace: payload.replace === true })
       case 'workflow.validate': return service.validateWorkflowDraft(payload)
       case 'skill.create': return service.createSkill(payload)
@@ -140,7 +141,7 @@ function toolDefinition(service) {
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
             'complete_stage', 'audit_stage', 'accept_stage', 'resume_task',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
-            'inspect_project', 'import_project',
+            'inspect_project', 'import_project', 'project_workflows',
             'list_skills', 'list_workflows', 'validate_workflow',
           ],
           description: 'Operation to perform.',
@@ -172,6 +173,7 @@ function toolDefinition(service) {
         reviewer: { type: 'string', description: 'For accept_stage: who judged the stage (required).' },
         verdictId: { type: 'string', description: 'For accept_stage: the verdict handle this acceptance rests on (required).' },
         skip: { type: 'boolean', description: 'For accept_stage: mark the stage skipped instead of accepted.' },
+        workflowFile: { type: 'string', description: 'For create_task: absolute path of a workflow DSL file under the project .research/workflows/.' },
         reason: { type: 'string', description: 'For accept_stage with skip: why it is skipped (required, >=10 chars).' },
       },
       required: ['action'],
@@ -225,6 +227,7 @@ function toolDefinition(service) {
           name: args?.name,
           folder: args?.folder,
           workflowId: args?.workflowId,
+          workflowFile: args?.workflowFile,
           skillKeys: args?.skillKeys,
           contracts: args?.contracts,
         })
@@ -348,6 +351,20 @@ function toolDefinition(service) {
               imported: result.alreadyImported ? service.t('h.tool.projectAlready') : service.t('h.tool.projectNew'),
             })
             : service.t('h.tool.projectEmpty'),
+        }
+      }
+      if (action === 'project_workflows') {
+        const found = service.projectWorkflows(String(args?.folder ?? ''))
+        const usable = found.filter(entry => entry.ok === true)
+        return {
+          ok: true,
+          workflows: found,
+          summary: found.length === 0
+            ? service.t('h.tool.projectWorkflowsNone')
+            : service.t('h.tool.projectWorkflowsFound', {
+              usable: usable.map(entry => entry.key).join(', '),
+              broken: found.length - usable.length,
+            }),
         }
       }
       if (action === 'import_project') {

@@ -26,6 +26,7 @@ import {
   toggleDefinition,
   toggleView,
 } from './toggles.js'
+import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
 import {
   probeCapabilities,
   resetCapabilityCache,
@@ -458,6 +459,88 @@ export class ResearchService {
 
   // ------------------------------------------------------------ project files
 
+  /**
+   * Workflows the project defines itself, read from `.research/workflows/`.
+   *
+   * These are read on demand and never written into the database: the file is
+   * the source of truth, so editing it in the repository changes the workflow.
+   * A file that fails validation is still listed, with its problems, so the user
+   * can see why it is not offered.
+   */
+  projectWorkflows(folder) {
+    const target = this.ensureFolder(folder)
+    const found = discoverWorkflowFiles(target)
+    const skillsByKey = this.skillsByKey()
+    return found.map(entry => {
+      const doc = entry.doc ?? {}
+      const skillKeys = Array.isArray(doc.steps) ? doc.steps.map(step => String(step?.skill ?? '')) : []
+      const missing = skillKeys.filter(key => key !== '' && !skillsByKey.has(key))
+      const problems = [...entry.problems]
+      if (missing.length > 0) {
+        problems.push({
+          code: 'missing-skills',
+          detail: this.t('h.err.missingSkills', { list: missing.join(', ') }),
+        })
+      }
+      const contracts = doc.contracts !== null && typeof doc.contracts === 'object' ? doc.contracts : {}
+      return {
+        key: String(doc.id ?? entry.file.replace(/\.(ya?ml|json)$/i, '')),
+        name: String(doc.name ?? entry.file),
+        description: String(doc.description ?? ''),
+        source: 'file',
+        file: entry.file,
+        path: entry.path,
+        ok: problems.length === 0,
+        problems,
+        skillKeys,
+        steps: skillKeys.map((key, index) => ({
+          index: index + 1,
+          skillKey: key,
+          title: skillsByKey.get(key)?.name ?? key,
+          category: skillsByKey.get(key)?.category ?? 'unknown',
+          missing: !skillsByKey.has(key),
+          produces: Array.isArray(doc.steps) ? String(doc.steps[index]?.produces ?? '') : '',
+        })),
+        contracts: {
+          review: String(contracts.review ?? ''),
+          acceptance: String(contracts.acceptance ?? ''),
+          exit: String(contracts.exit ?? ''),
+        },
+        requires: Array.isArray(doc.requires) ? doc.requires.map(String) : ['none'],
+      }
+    })
+  }
+
+  /** A DSL file by absolute path, validated the same way. */
+  projectWorkflowByPath(path) {
+    const result = readWorkflowFile(path)
+    const doc = result.doc ?? {}
+    const skillsByKey = this.skillsByKey()
+    const skillKeys = Array.isArray(doc.steps) ? doc.steps.map(step => String(step?.skill ?? '')) : []
+    const missing = skillKeys.filter(key => key !== '' && !skillsByKey.has(key))
+    const problems = [...result.problems]
+    if (missing.length > 0) {
+      problems.push({ code: 'missing-skills', detail: this.t('h.err.missingSkills', { list: missing.join(', ') }) })
+    }
+    const contracts = doc.contracts !== null && typeof doc.contracts === 'object' ? doc.contracts : {}
+    return {
+      key: String(doc.id ?? 'file'),
+      name: String(doc.name ?? path),
+      description: String(doc.description ?? ''),
+      source: 'file',
+      path,
+      ok: problems.length === 0,
+      problems,
+      skillKeys,
+      contracts: {
+        review: String(contracts.review ?? ''),
+        acceptance: String(contracts.acceptance ?? ''),
+        exit: String(contracts.exit ?? ''),
+      },
+      requires: Array.isArray(doc.requires) ? doc.requires.map(String) : ['none'],
+    }
+  }
+
   /** What a folder currently holds, so the UI can warn before adopting. */
   inspectProjectFolder(folder) {
     const target = this.ensureFolder(folder)
@@ -726,6 +809,8 @@ export class ResearchService {
       workflowId: task.workflowId,
       workflowName: task.workflowName,
       workflowKey: task.workflowKey,
+      workflowSource: task.workflowSource ?? null,
+      workflowPath: task.workflowPath ?? null,
       status: task.status,
       parentId: task.parentId ?? null,
       rootId: task.rootId ?? task.id,
@@ -911,7 +996,24 @@ export class ResearchService {
     const folder = this.ensureFolder(payload.folder)
     let workflow = null
     let customWorkflow = null
-    if (typeof payload.workflowId === 'string' && payload.workflowId !== '') {
+    if (typeof payload.workflowFile === 'string' && payload.workflowFile !== '') {
+      // A workflow declared by a DSL file in the project folder.
+      const loaded = this.projectWorkflowByPath(payload.workflowFile)
+      if (loaded.ok !== true) {
+        throw new Error(this.t('h.err.workflowFileInvalid', {
+          list: loaded.problems.map(problem => problem.detail).join('; '),
+        }))
+      }
+      customWorkflow = {
+        key: loaded.key,
+        name: loaded.name,
+        description: loaded.description,
+        skillKeys: loaded.skillKeys,
+        contracts: loaded.contracts,
+        source: 'file',
+        path: loaded.path,
+      }
+    } else if (typeof payload.workflowId === 'string' && payload.workflowId !== '') {
       workflow = this.findWorkflow(payload.workflowId)
     } else if (Array.isArray(payload.skillKeys) && payload.skillKeys.length > 0) {
       const skillKeys = asStringArray(payload.skillKeys)
@@ -969,6 +1071,10 @@ export class ResearchService {
       workflowId: workflow?.id ?? null,
       workflowKey: effective.key ?? 'custom',
       workflowName: effective.name,
+      // A DSL file in the project is the workflow's source of truth; record its
+      // path so the task is traceable back to the file that produced it.
+      workflowSource: effective.source === 'file' ? 'file' : (workflow === null ? 'composed' : 'library'),
+      workflowPath: effective.source === 'file' ? String(effective.path ?? '') : null,
       workflowSnapshot: {
         skillKeys,
         contracts: effective.contracts,

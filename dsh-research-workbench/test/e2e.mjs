@@ -336,7 +336,55 @@ try {
   const texOn = await post('toggles.update', { changes: { 'tex.compile': true } })
   check('打开 tex.compile 后恢复', texOn.ok === true && texOn.toggles['tex.compile'] === true)
 
-  // --- 12. Running tasks are protected from deletion ---------------------
+  // --- 12. Project workflow DSL files ------------------------------------
+  const dslFolder = join(FOLDER_ROOT, 'rw-e2e-dsl')
+  const dslDir = join(dslFolder, '.research', 'workflows')
+  mkdirSync(dslDir, { recursive: true })
+  try {
+    writeFileSync(join(dslDir, 'two-step.yml'), [
+      '# project workflow',
+      'id: w-e2e-two-step',
+      'name: E2E two step',
+      'description: search then novelty',
+      'requires:',
+      '  - web',
+      'steps:',
+      '  - skill: rh-research-lit',
+      '    produces: notes/lit.md',
+      '  - skill: rh-novelty-check',
+      '    produces: notes/novelty.md',
+      'contracts:',
+      '  review: 每步由异族评审打分，score 不低于 6 才算过，最多 2 轮',
+      '  acceptance: 每步产出带来源与检索时间的证据表，去重后至少 15 条',
+      '  exit: 两步都 accepted 才结束；2 轮不过或评审不可用即停轮升级',
+      '',
+    ].join('\n'), 'utf8')
+    writeFileSync(join(dslDir, 'broken.yml'), 'id: BAD ID\nname:\nsteps: []\n', 'utf8')
+
+    const listed = await post('project.workflows', { folder: dslFolder })
+    check('能发现项目里的工作流文件', listed.ok === true && listed.workflows.length === 2,
+      String(listed.workflows?.length))
+    const good = listed.workflows.find(entry => entry.file === 'two-step.yml')
+    check('合法文件解析出技能链', good?.ok === true && good.skillKeys.join(',') === 'rh-research-lit,rh-novelty-check',
+      JSON.stringify(good?.problems))
+    check('合法文件解析出三段契约', good?.contracts?.review?.length > 10)
+    const bad = listed.workflows.find(entry => entry.file === 'broken.yml')
+    check('坏文件列出问题而不是被静默跳过', bad?.ok === false && bad.problems.length > 0,
+      JSON.stringify(bad?.problems))
+
+    const dslTask = await post('task.create', { name: 'DSL task', folder: dslFolder, workflowFile: good.path })
+    if (dslTask.taskId) cleanup.tasks.push(dslTask.taskId)
+    check('可以用项目文件创建工作流', dslTask.ok === true, dslTask.error)
+    check('任务记录来源为文件', dslTask.task?.workflowSource === 'file', dslTask.task?.workflowSource)
+    check('任务环节来自文件', dslTask.task?.stages?.map(stage => stage.skillKey).join(',')
+      === 'rh-research-lit,rh-novelty-check')
+    const refuse = await post('task.create', { name: 'Broken', folder: dslFolder, workflowFile: bad.path })
+    check('坏文件不能用来建任务', refuse.ok === false, refuse.error)
+  } finally {
+    rmSync(dslFolder, { recursive: true, force: true })
+  }
+
+  // --- 13. Running tasks are protected from deletion ---------------------
   await post('task.start', { taskId: parent.taskId })
   const blockedDelete = await post('task.delete', { taskIds: [parent.taskId] })
   check('正在执行的任务默认不能删除', blockedDelete.ok === false, blockedDelete.error)

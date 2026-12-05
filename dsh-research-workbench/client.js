@@ -952,6 +952,10 @@ window.__ModuleLoader__.load({
       const [picking, setPicking] = useState(false)
       const [mode, setMode] = useState('builtin')
       const [workflowId, setWorkflowId] = useState(data.workflows.find(workflow => workflow.builtin)?.id ?? data.workflows[0]?.id ?? '')
+      // Workflows declared by files in the chosen folder, loaded on demand.
+      const [projectWorkflows, setProjectWorkflows] = useState([])
+      const [projectLoading, setProjectLoading] = useState(false)
+      const [projectFile, setProjectFile] = useState(null)
       const [skillKeys, setSkillKeys] = useState([])
       const [wlName, setWlName] = useState('')
       const [saveAs, setSaveAs] = useState(true)
@@ -960,21 +964,47 @@ window.__ModuleLoader__.load({
 
       const chosen = data.workflows.find(workflow => workflow.id === workflowId)
       const ready = name.trim() !== '' && folder.trim() !== ''
-      const canGoNext = step === 0 ? ready : (step === 1 ? (mode === 'builtin' ? chosen !== undefined : skillKeys.length > 0) : true)
+      const canGoNext = step === 0
+        ? ready
+        : (step === 1
+          ? (mode === 'builtin'
+            ? chosen !== undefined
+            : (mode === 'file' ? projectFile !== null : skillKeys.length > 0))
+          : true)
+
+      // Load the folder's `.research/workflows/` files whenever a folder is set.
+      useEffect(() => {
+        if (folder.trim() === '') { setProjectWorkflows([]); return }
+        let cancelled = false
+        setProjectLoading(true)
+        ;(async () => {
+          try {
+            const result = await apiPost('project.workflows', { folder: folder.trim() })
+            if (!cancelled) setProjectWorkflows(result.workflows ?? [])
+          } catch {
+            if (!cancelled) setProjectWorkflows([])
+          } finally {
+            if (!cancelled) setProjectLoading(false)
+          }
+        })()
+        return () => { cancelled = true }
+      }, [folder])
 
       const submit = useCallback(async () => {
         setBusy(true)
         try {
           const payload = mode === 'builtin'
             ? { name: name.trim(), folder: folder.trim(), workflowId }
-            : {
-              name: name.trim(),
-              folder: folder.trim(),
-              skillKeys,
-              workflowName: wlName.trim() || T('wizard.defaultComboName', { name: name.trim() }),
-              contracts,
-              saveWorkflow: saveAs,
-            }
+            : (mode === 'file'
+              ? { name: name.trim(), folder: folder.trim(), workflowFile: projectFile.path }
+              : {
+                name: name.trim(),
+                folder: folder.trim(),
+                skillKeys,
+                workflowName: wlName.trim() || T('wizard.defaultComboName', { name: name.trim() }),
+                contracts,
+                saveWorkflow: saveAs,
+              })
           const result = await apiPost('task.create', payload)
           toast(T('toast.taskCreated'))
           onCreated(result.taskId)
@@ -1006,9 +1036,43 @@ window.__ModuleLoader__.load({
             h(Btn, { onClick: () => setPicking(true) }, T('wizard.browse')))),
         picking ? h(DirPicker, { value: folder, onChange: setFolder, onClose: () => setPicking(false) }) : null) : null,
       step === 1 ? h('div', null,
-        h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 8 } },
+        h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
           h(Btn, { size: 'sm', kind: mode === 'builtin' ? 'primary' : 'default', onClick: () => setMode('builtin') }, T('wizard.useWorkflow')),
-          h(Btn, { size: 'sm', kind: mode === 'custom' ? 'primary' : 'default', onClick: () => setMode('custom') }, T('wizard.compose'))),
+          h(Btn, { size: 'sm', kind: mode === 'custom' ? 'primary' : 'default', onClick: () => setMode('custom') }, T('wizard.compose')),
+          h(Btn, {
+            size: 'sm',
+            kind: mode === 'file' ? 'primary' : 'default',
+            onClick: () => setMode('file'),
+          }, T('tasks.projectWorkflows'))),
+        mode === 'file'
+          ? h('div', { className: 'rw-col', style: { gap: 6 } },
+            h('div', { className: 'rw-hint' }, T('wizard.projectWorkflows')),
+            projectLoading ? h(Spinner) : null,
+            projectWorkflows.length === 0 && projectLoading !== true
+              ? h('div', { className: 'rw-hint' }, T('wizard.projectNone'))
+              : projectWorkflows.map(entry => h('div', {
+                key: entry.path,
+                className: 'rw-card',
+                style: {
+                  cursor: entry.ok === true ? 'pointer' : 'not-allowed',
+                  opacity: entry.ok === true ? 1 : 0.7,
+                  borderColor: projectFile?.path === entry.path ? 'var(--dsw-alias-brand-primary)' : undefined,
+                  boxShadow: projectFile?.path === entry.path ? '0 0 0 1px var(--dsw-alias-brand-primary) inset' : undefined,
+                },
+                onClick: () => { if (entry.ok === true) setProjectFile(entry) },
+              },
+              h('div', { className: 'rw-row', style: { gap: 6 } },
+                h('span', { className: 'rw-name' }, entry.name),
+                h(Tag, { tone: entry.ok === true ? 'ok' : 'error' }, entry.file),
+                entry.ok === true ? null : h(Tag, { tone: 'warn' }, T('workflow.source.file'))),
+              h('div', { className: 'rw-hint', style: { marginTop: 4 } }, entry.description || T('common.noDescription')),
+              h('div', { className: 'rw-hint' }, T('wizard.stepsSummary', {
+                count: entry.skillKeys.length,
+                chain: entry.steps.map(step => step.title).join(' → '),
+              })),
+              entry.ok === true ? null : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 6 } },
+                T('wizard.projectBroken', { list: entry.problems.map(problem => problem.detail).join('; ') })))))
+          : null,
         mode === 'builtin'
           ? h('div', { className: 'rw-grid', style: { gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' } },
             data.workflows.map(workflow => h('div', {
@@ -1047,10 +1111,21 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rw-mono rw-muted', style: { marginTop: 4, wordBreak: 'break-all' } }, folder || T('wizard.noFolder'))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-label' }, T('wizard.summaryWorkflow')),
-          h('div', { className: 'rw-name' }, mode === 'builtin' ? (chosen?.name ?? '—') : (wlName.trim() || T('wizard.defaultComboName', { name: name.trim() }))),
+          mode === 'builtin'
+            ? h('div', { className: 'rw-name' }, chosen?.name ?? '—')
+            : (mode === 'file'
+              ? h('div', null,
+                h('div', { className: 'rw-name' }, projectFile?.name ?? '—'),
+                h('div', { className: 'rw-mono rw-hint', style: { wordBreak: 'break-all' } }, projectFile?.path ?? ''))
+              : h('div', { className: 'rw-name' }, wlName.trim() || T('wizard.defaultComboName', { name: name.trim() }))),
           h('div', { className: 'rw-hint', style: { marginTop: 4 } },
-            (mode === 'builtin' ? (chosen?.steps ?? []).map(step => step.title) : skillKeys.map(key => data.skills.find(skill => skill.key === key)?.name ?? key)).join(' → ')),
-          mode === 'custom' ? h('div', { className: 'rw-hint', style: { marginTop: 4 } }, saveAs ? T('wizard.savedHint') : T('wizard.notSavedHint')) : null),
+            (mode === 'builtin'
+              ? (chosen?.steps ?? []).map(step => step.title)
+              : (mode === 'file'
+                ? (projectFile?.steps ?? []).map(step => step.title)
+                : skillKeys.map(key => data.skills.find(skill => skill.key === key)?.name ?? key))).join(' → ')),
+          mode === 'custom' ? h('div', { className: 'rw-hint', style: { marginTop: 4 } }, saveAs ? T('wizard.savedHint') : T('wizard.notSavedHint')) : null,
+          mode === 'file' ? h('div', { className: 'rw-hint', style: { marginTop: 4 } }, T('wizard.fileHint')) : null),
         h('div', { className: 'rw-banner', 'data-tone': 'warn' }, T('wizard.warning'))) : null)
     }
 
