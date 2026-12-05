@@ -38,6 +38,11 @@ node test/status-panel.mjs
 #    字段校验逐条报错、发现 .research/workflows/、用文件建任务、改文件即改流程
 node test/workflow-dsl.mjs
 
+# 5b. 阶段门禁：每个工作流都声明 stagePolicy（评审轮次/重做次数/回退边）、
+#     轮次由插件计数并在超限时拒绝、显式 reopen 计入 attempts、escalate 会暂停流程
+#     并阻止开工与验收、resolve 后回到可工作状态、五类判定都进 gate.log.jsonl
+node test/stage-gates.mjs
+
 # 6a. 工作流入口入参：每个工作流声明 entryInputs、缺必填不能建任务、
 #     BRIEF.md 落盘内容正确、旧任务能被识别出缺必填
 node test/entry-inputs.mjs

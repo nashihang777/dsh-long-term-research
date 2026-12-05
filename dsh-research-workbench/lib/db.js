@@ -139,6 +139,11 @@ function seedWorkflow(seed) {
       placeholder: String(input?.placeholder ?? ''),
     })).filter(input => input.key !== ''),
     continuesFrom: String(seed.continuesFrom ?? ''),
+    stagePolicy: {
+      maxRounds: Number(seed.stagePolicy?.maxRounds) > 0 ? Number(seed.stagePolicy.maxRounds) : 2,
+      maxAttempts: Number(seed.stagePolicy?.maxAttempts) > 0 ? Number(seed.stagePolicy.maxAttempts) : 3,
+      backEdges: asArray(seed.stagePolicy?.backEdges),
+    },
     createdAt: at,
     updatedAt: at,
     versions: [{
@@ -215,6 +220,11 @@ function applySeeds(db, seed) {
       placeholder: String(input?.placeholder ?? ''),
     })).filter(input => input.key !== '')
     existing.continuesFrom = String(entry.continuesFrom ?? '')
+    existing.stagePolicy = {
+      maxRounds: Number(entry.stagePolicy?.maxRounds) > 0 ? Number(entry.stagePolicy.maxRounds) : 2,
+      maxAttempts: Number(entry.stagePolicy?.maxAttempts) > 0 ? Number(entry.stagePolicy.maxAttempts) : 3,
+      backEdges: asArray(entry.stagePolicy?.backEdges),
+    }
     existing.updatedAt = nowIso()
   }
 }

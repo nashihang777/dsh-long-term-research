@@ -122,6 +122,7 @@ window.__ModuleLoader__.load({
       if (status === 'accepted') return 'ok'
       if (status === 'done') return 'warn'
       if (status === 'failed') return 'error'
+      if (status === 'escalated') return 'error'
       if (status === 'running') return 'brand'
       return undefined
     }
@@ -224,6 +225,7 @@ window.__ModuleLoader__.load({
       .rw-stage[data-status="done"] { border-color: var(--dsw-alias-state-success-primary); }
       .rw-stage[data-status="failed"] { border-color: var(--dsw-alias-state-error-primary); }
       .rw-stage[data-status="running"] { border-color: var(--dsw-alias-brand-primary); }
+      .rw-stage[data-status="escalated"] { border-color: var(--dsw-alias-state-error-primary); border-style: dashed; }
       .rw-stage-idx { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
       .rw-flow-canvas { position: relative; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); overflow: auto; padding: 10px; }
       .rw-flow-card { position: absolute; width: 248px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
@@ -1608,6 +1610,83 @@ window.__ModuleLoader__.load({
                         }
                       },
                     }, T('taskDetail.reviewRun'))),
+                  // Round counters belong to the plugin; showing them next to the
+                  // buttons is what makes "at most N rounds" observable.
+                  h('div', { className: 'rw-row', style: { marginTop: 6, gap: 8, flexWrap: 'wrap' } },
+                    h('span', { className: 'rw-hint' }, T('taskDetail.rounds', {
+                      count: stage.reviewRounds ?? 0,
+                      max: detail.stagePolicy?.maxRounds ?? 2,
+                      attempts: stage.attempts ?? 0,
+                      maxAttempts: detail.stagePolicy?.maxAttempts ?? 3,
+                    })),
+                    h('div', { className: 'rw-spacer' }),
+                    stage.status === 'accepted' || stage.status === 'skipped'
+                      ? null
+                      : h(Btn, {
+                        size: 'sm',
+                        disabled: busy,
+                        onClick: async () => {
+                          const reason = window.prompt(T('taskDetail.reopenPrompt'))
+                          if (reason === null) return
+                          setBusy(true)
+                          try {
+                            await apiPost('task.stage.reopen', {
+                              taskId,
+                              index: stage.index,
+                              reason,
+                              force: stage.status === 'accepted',
+                            })
+                            await load()
+                            toast(T('toast.reopened'))
+                          } catch (error) {
+                            toast(String(error.message ?? error), 'error')
+                          } finally {
+                            setBusy(false)
+                          }
+                        },
+                      }, T('taskDetail.reopen')),
+                    stage.escalation === null || stage.escalation === undefined
+                      ? h(Btn, {
+                        size: 'sm',
+                        disabled: busy,
+                        onClick: async () => {
+                          const reason = window.prompt(T('taskDetail.escalatePrompt'))
+                          if (reason === null) return
+                          setBusy(true)
+                          try {
+                            await apiPost('task.stage.escalate', { taskId, index: stage.index, reason })
+                            await load()
+                            toast(T('toast.escalated'))
+                          } catch (error) {
+                            toast(String(error.message ?? error), 'error')
+                          } finally {
+                            setBusy(false)
+                          }
+                        },
+                      }, T('taskDetail.escalate'))
+                      : h(Btn, {
+                        size: 'sm',
+                        kind: 'primary',
+                        disabled: busy,
+                        onClick: async () => {
+                          const reason = window.prompt(T('taskDetail.resolvePrompt'))
+                          if (reason === null) return
+                          setBusy(true)
+                          try {
+                            await apiPost('task.stage.resolve', { taskId, index: stage.index, reason })
+                            await load()
+                            toast(T('toast.resolved'))
+                          } catch (error) {
+                            toast(String(error.message ?? error), 'error')
+                          } finally {
+                            setBusy(false)
+                          }
+                        },
+                      }, T('taskDetail.resolve'))),
+                  stage.escalation === null || stage.escalation === undefined
+                    ? null
+                    : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 6 } },
+                      T('taskDetail.escalatedBanner', { reason: stage.escalation.reason })),
                   h('div', { className: 'rw-section', style: { margin: '12px 0 6px' } }, T('taskDetail.auditTitle')),
                   stage.audit === null || stage.audit === undefined
                     ? h('div', { className: 'rw-hint' }, T('taskDetail.auditNone'))

@@ -1,0 +1,261 @@
+/**
+ * Stage governance test: the contract's stop conditions must be enforceable.
+ *
+ *   node test/stage-gates.mjs
+ *
+ * Two defects this locks down, both found by reading a real task's contracts:
+ *   1. "every stage accepted" was undecidable for stages that had no reviewer and
+ *      no criteria — acceptance must always mean audit + a review record.
+ *   2. "at most 2 rounds" and "go back to collection" had no owner: no counter, no
+ *      action, no record. Now the plugin counts rounds and attempts, reopen is an
+ *      explicit action, and escalation parks the stage.
+ */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openStore } from '../lib/db.js'
+import { ResearchService } from '../lib/service.js'
+import * as seed from '../lib/seed/index.js'
+import { WORKFLOWS } from '../lib/seed/workflows.js'
+
+let failures = 0
+function check(label, condition, detail) {
+  if (condition) console.log(`PASS  ${label}`)
+  else { failures += 1; console.log(`FAIL  ${label}${detail === undefined ? '' : ` — ${detail}`}`) }
+}
+
+// --- 1. every workflow now states the decision protocol --------------------
+check('每个工作流都声明了 stagePolicy',
+  WORKFLOWS.every(workflow => workflow.stagePolicy !== undefined))
+check('stagePolicy 的轮次上限是正整数',
+  WORKFLOWS.every(workflow => Number(workflow.stagePolicy?.maxRounds) > 0
+    && Number(workflow.stagePolicy?.maxAttempts) > 0),
+  JSON.stringify(WORKFLOWS.filter(w => !(Number(w.stagePolicy?.maxRounds) > 0)).map(w => w.key)))
+
+for (const workflow of WORKFLOWS) {
+  const all = `${workflow.contracts.review}\n${workflow.contracts.acceptance}\n${workflow.contracts.exit}`
+  check(`${workflow.key} 契约写明评审计数由插件持有`, all.includes('reviewRounds'))
+  check(`${workflow.key} 契约写明重做次数上限`, all.includes('maxAttempts'))
+  check(`${workflow.key} 契约写明回退是显式动作`, all.includes('reopen'))
+  check(`${workflow.key} 契约写明升级是显式动作`, all.includes('escalate'))
+  check(`${workflow.key} 契约写明判定记录落盘位置`, all.includes('verdicts'))
+}
+
+// The two workflows the user tested must judge every stage, not just the last one.
+for (const key of ['survey', 'litreview']) {
+  const workflow = WORKFLOWS.find(item => item.key === key)
+  const stages = workflow.skillKeys.length
+  // Count distinct verdict paths instead of prose mentions: each stage must say
+  // where its own decision record lands.
+  const judged = new Set(workflow.contracts.acceptance.match(/verdicts\/\d\d-/g) ?? [])
+  check(`${key} 的每个环节都有独立判据与落盘路径`, judged.size === stages,
+    `${judged.size} 条 vs ${stages} 环`)
+  check(`${key} 的回退边预算与契约一致`,
+    Array.isArray(workflow.stagePolicy.backEdges) && workflow.stagePolicy.backEdges.length >= 1,
+    JSON.stringify(workflow.stagePolicy.backEdges))
+}
+
+// --- 2. the service enforces rounds, reopen and escalation ---------------
+const dir = mkdtempSync(join(tmpdir(), 'rw-gates-'))
+const folder = mkdtempSync(join(tmpdir(), 'rw-gates-proj-'))
+const store = openStore(dir, seed)
+const stubLlm = {
+  // One deterministic completion is enough: the reviewer only parses JSON.
+  stream: () => (async function* stream() {
+    yield { type: 'text-delta', text: '{"score":7,"verdict":"almost","weaknesses":[],"notes":[]}' }
+    yield { type: 'finish', reason: { kind: 'completed' } }
+  })(),
+}
+const service = new ResearchService({
+  store,
+  config: {},
+  version: 'test',
+  getLlm: () => stubLlm,
+  getDefaultSelection: () => ({ provider: 'stub', model: 'stub-reviewer' }),
+  getCredentials: () => undefined,
+})
+
+function entryFor(workflow) {
+  const entry = {}
+  for (const input of workflow.entryInputs ?? []) {
+    if (input.required === true) entry[input.key] = `占位-${input.key}`
+  }
+  return entry
+}
+
+try {
+  // W9 spans the search and writing groups, so enable them before validating.
+  service.updateSettings({ enabledGroups: ['core', 'search', 'writing', 'audit'] })
+  const workflow = service.snapshot().workflows.find(item => item.key === 'survey')
+  check('W9 的阶段策略进入任务快照', workflow !== undefined)
+  const created = service.createTask({
+    name: '门禁测试',
+    folder,
+    workflowId: workflow.id,
+    entry: entryFor(workflow),
+  })
+  const taskId = created.taskId
+  const task = service.findTask(taskId)
+  check('任务的 stagePolicy 有默认 2 轮 / 3 次',
+    task.workflowSnapshot.stagePolicy.maxRounds === 2
+    && task.workflowSnapshot.stagePolicy.maxAttempts === 3,
+    JSON.stringify(task.workflowSnapshot.stagePolicy))
+
+  await service.validateTaskPreflight(task)
+  const preflight = service.findTask(taskId).preflight
+  if (preflight.ok !== true) service.acknowledgeRisks(taskId)
+  service.startTask(taskId)
+
+  // Finish stage 1 with a real artifact so the audit can pass.
+  const artifact = join(folder, 'SURVEY_DESIGN.md')
+  const { writeFileSync } = await import('node:fs')
+  writeFileSync(artifact, '# 调研方案\n\n目标 1；目标 2\n', 'utf8')
+  service.completeStage(taskId, {
+    index: 1,
+    summary: '产出调研方案：调研目标逐条编号为 1-3，四条原则各自的落地做法已写清，分节证据清单覆盖六个分节，调研设想标注为待验证假设。',
+    artifacts: [{ path: artifact }],
+  })
+
+  // --- rounds are counted and capped by the plugin ---------------------
+  const first = await service.reviewStage(taskId, { index: 1 })
+  check('第 1 轮评审成功并计数为 1', first.review.round === 1,
+    String(first.review.round))
+  const second = await service.reviewStage(taskId, { index: 1 })
+  check('第 2 轮评审成功并计数为 2', second.review.round === 2)
+  const third = await (async () => {
+    try {
+      await service.reviewStage(taskId, { index: 1 })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, message: String(error.message) }
+    }
+  })()
+  check('第 3 轮被拒（上限 2）', third.ok === false)
+  check('拒绝信息说明轮次上限并指向升级', third.ok === false && /升级/.test(third.message), third.message)
+
+  // --- acceptance needs both the audit and a review ---------------------
+  const accepted = service.acceptStage(taskId, {
+    index: 1,
+    reviewer: 'test-reviewer',
+    verdictId: 'manual-gate-01',
+  })
+  check('审计 + 评审都在时可以验收', accepted.ok === true)
+  check('验收后 reviewRounds 保留在环节上',
+    service.findTask(taskId).stages[0].reviewRounds === 2)
+
+  // --- reopen is explicit and counted ----------------------------------
+  const reopened = service.reopenStage(taskId, {
+    index: 1,
+    reason: '目标编号与结论对不上，需要重写提纲',
+    force: true,
+  })
+  check('已验收的环节需要 force 才能退回', reopened.ok === true)
+  check('退回后 attempts 为 1', service.findTask(taskId).stages[0].attempts === 1)
+  check('退回后环节回到 running', service.findTask(taskId).stages[0].status === 'running')
+  check('退回后清空了上一轮的验收与评审', service.findTask(taskId).stages[0].verdict === null
+    && service.findTask(taskId).stages[0].audit === null)
+  check('退回没有消耗评审轮次（轮次仍是 2）',
+    service.findTask(taskId).stages[0].reviewRounds === 2)
+  check('退回记录了历史', (service.findTask(taskId).stages[0].history ?? []).length === 1)
+
+  // Reopening without a reason is refused.
+  const noReason = (() => {
+    try {
+      service.reopenStage(taskId, { index: 1, reason: '短' })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, message: String(error.message) }
+    }
+  })()
+  check('退回必须写明理由', noReason.ok === false && /理由/.test(noReason.message), noReason.message)
+
+  // --- escalation parks the stage and blocks progress ------------------
+  const escalated = service.escalateStage(taskId, {
+    index: 1,
+    reason: '四条原则里有一条无法落到提纲，需要人来定口径',
+  })
+  check('升级成功', escalated.ok === true)
+  check('环节状态变为 escalated',
+    service.findTask(taskId).stages[0].status === 'escalated')
+  const startBlocked = (() => {
+    try {
+      service.startTask(taskId)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, message: String(error.message) }
+    }
+  })()
+  check('升级后不能再开工', startBlocked.ok === false)
+  const acceptBlocked = (() => {
+    try {
+      service.acceptStage(taskId, { index: 1, reviewer: 'x', verdictId: 'manual-02' })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, message: String(error.message) }
+    }
+  })()
+  check('升级后不能直接验收', acceptBlocked.ok === false)
+  const reviewBlocked = await (async () => {
+    try {
+      await service.reviewStage(taskId, { index: 1 })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, message: String(error.message) }
+    }
+  })()
+  check('升级后不能继续评审', reviewBlocked.ok === false)
+  check('任务视图暴露升级信息',
+    service.taskView(service.findTask(taskId)).escalatedStage?.index === 1)
+
+  // --- resolving returns the stage to work -----------------------------
+  service.resolveEscalation(taskId, {
+    index: 1,
+    reason: '人工确认按「领导关心原则」优先，重写提纲第一条',
+  })
+  check('处理升级后回到 running',
+    service.findTask(taskId).stages[0].status === 'running')
+  check('处理升级后清空升级标记',
+    service.findTask(taskId).stages[0].escalation === null)
+  check('处理升级不额外消耗重做次数',
+    service.findTask(taskId).stages[0].attempts === 1)
+
+  // --- attempts are capped too ----------------------------------------
+  for (let round = 0; round < 2; round += 1) {
+    service.completeStage(taskId, { index: 1, summary: `第 ${round + 2} 次产出`, artifacts: [{ path: artifact }] })
+    service.reopenStage(taskId, { index: 1, reason: `第 ${round + 2} 次重做，目标仍然对不上` })
+  }
+  const attemptsNow = service.findTask(taskId).stages[0].attempts
+  check('重做次数累计到上限 3', attemptsNow === 3, String(attemptsNow))
+  service.completeStage(taskId, { index: 1, summary: '再产出一次：按人工确认的口径重写目标编号与原则落地做法，证据清单同步更新到六节。', artifacts: [{ path: artifact }] })
+  const overLimit = (() => {
+    try {
+      service.reopenStage(taskId, { index: 1, reason: '第四次重做，理由同样要给够十个字' })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, message: String(error.message) }
+    }
+  })()
+  check('超过重做上限被拒', overLimit.ok === false && /升级/.test(overLimit.message), overLimit.message)
+
+  // --- the gate log records every decision ------------------------------
+  const gateLog = (() => {
+    try {
+      return readFileSync(join(folder, '.research', 'gate.log.jsonl'), 'utf8')
+        .split('\n').filter(Boolean).map(line => JSON.parse(line))
+    } catch {
+      return []
+    }
+  })()
+  const actions = new Set(gateLog.map(entry => entry.action))
+  check('门禁日志记下了 review', actions.has('review'), [...actions].join(','))
+  check('门禁日志记下了 accept', actions.has('accept'))
+  check('门禁日志记下了 reopen', actions.has('reopen'))
+  check('门禁日志记下了 escalate', actions.has('escalate'))
+  check('门禁日志记下了 resolve', actions.has('resolve'))
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+  rmSync(folder, { recursive: true, force: true })
+}
+
+console.log(failures === 0 ? '\nSTAGE GATES OK' : `\nSTAGE GATES FAILURES ${failures}`)
+process.exit(failures === 0 ? 0 : 1)

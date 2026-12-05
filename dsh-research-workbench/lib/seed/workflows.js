@@ -33,6 +33,8 @@ const BASE_WORKFLOWS = [
     description: '评审→解析→修复→复评的自动循环，直到达标或到轮次上限。适合已有初稿/初版结果、需要反复打磨的场景，可以过夜跑。只做打磨，不负责把结果翻译成结论。',
     skillKeys: ['rh-auto-review-loop'],
     requires: ['llm'],
+    // 该工作流自身的停止门就是 MAX_ROUNDS=4，插件层面的评审上限与之一致。
+    stagePolicy: { maxRounds: 4, maxAttempts: 3 },
     contracts: {
       review: '停止门为三者取与：score>=6、verdict∈{ready, almost}、评审者为异族。MAX_ROUNDS=4，到上限只能 escalate，不允许把「轮次用完」当成通过。评审后端不可用时 fail-closed，不得退回同族自评。',
       acceptance: '每轮必须落盘 score、verdict、reviewer_model、reviewer_family；每轮修复必须留下改动清单；循环结束后产出 AUTO_REVIEW.md，冲突项逐条列出。待评审产物必须是已存在的初稿或初版结果——本工作流不生成初稿，也不把实验结果翻译成结论。',
@@ -162,10 +164,19 @@ const BASE_WORKFLOWS = [
       'rh-citation-audit',
     ],
     requires: ['llm', 'web', 'filesystem'],
+    // 调研报告允许一次「退回采集」：报告里数字找不到出处时退回第 2 环而不是从头再来。
+    stagePolicy: { maxRounds: 2, maxAttempts: 3, backEdges: [{ from: 3, to: 2, when: '报告中的数字或案例在材料台账里找不到出处' }] },
     contracts: {
-      review: '评审由异族模型执行，只按调研报告的标准判事：情况是否实在、分析是否见规律、观点是否立得住、建议是否可执行、比较是否到位。同族评审只写建议不改变阶段状态。每环节最多 2 轮，超限升级人工。评审意见分 blocking / important / minor 三档，blocking 必须指明是哪一段、哪一条建议、缺什么依据。',
-      acceptance: '方案环节给出编号的调研目标清单、四条原则（领导关心、中心工作、解决问题、前瞻性）各自的落地做法、分节证据清单；采集环节的材料台账每条带来源与取回时间，数据带口径，案例带主体与地点；成文环节的报告做到十个有——有情况（内容充实）、有分析（总结规律）、有观点（观点统领材料）、有建议（可执行）、有可行性（符合现实条件）、有灵气（结构与可读性）、有质量（语言精练准确）、有速度（体现时效）、有配图（必要时图文并茂）、有立体感（通过比较找准定位）；每条建议对应调研目标编号并写明实施主体、依据、成本与失败风险；引用核对环节对报告中引用的每条外部文献或数据源给出 pass / minor / fail 结论。',
-      exit: '五个环节全部 accepted 才结束。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处、有建议缺实施主体或成本、调研目标编号与结论对不上、引用核对存在 fail、或四类原则有一条未被落到提纲上。没有材料时不靠形容词凑成文——材料不足就退回采集环节，而不是降低验收标准。',
+      review: '评审由异族模型执行，只按调研报告的标准判事：情况是否实在、分析是否见规律、观点是否立得住、建议是否可执行、比较是否到位。同族评审只写建议不改变阶段状态。评审意见分 blocking / important / minor 三档，blocking 必须指明是哪一段、哪一条建议、缺什么依据。',
+      // 逐环节判据：每个环节都由它自己的验收断言判 accepted，不再只有成文环节有标准。
+      acceptance: [
+        '第 1 环「调研方案与提纲」判据：调研目标逐条编号且编号稳定；四条原则各自的落地做法可检查、四条齐全；每个分节都写了要回答的问题与证据清单，空节数为零；调研设想被标为待验证而非结论。四项全过才 accepted，判定记录落 verdicts/01-rh-survey-design.json。',
+        '第 2 环「情况与材料采集」判据：材料台账每条带来源名称与取回时间；提纲每个问题至少一条材料或已列入证据缺口；数据表每列标注口径与单位，口径不明的单列；案例每条含主体、地点、时间；台账里没有「据了解」「相关人士称」这类无法回溯的来源。五项全过才 accepted，记录落 verdicts/02-rh-survey-collect.json。',
+        '第 3 环「报告成文」判据：采用十个有标准，且每个数字能在台账找到出处、每条建议对应目标编号并含实施主体/依据/成本/失败风险、至少一处横向或纵向比较、至少一张承载核心信息的图表并标口径与时间、无无信息量过渡句。全过才 accepted，记录落 verdicts/03-rh-survey-write.json。',
+        '第 4 环「批判评审」判据：评审记录含 reviewer 与 verdict，意见分三档且每条 blocking 都指明位置与缺失依据；存在未回应的 blocking 项时不得 accepted。记录落 verdicts/04-rh-research-review.json。',
+        '第 5 环「引用核对」判据：报告中每条外部文献或数据源都有 pass / minor / fail 结论并附 DOI 或稳定 URL；任一 fail 未裁决时不得 accepted。记录落 verdicts/05-rh-citation-audit.json。',
+      ].join(''),
+      exit: '五个环节全部 accepted 才结束。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处、有建议缺实施主体或成本、调研目标编号与结论对不上、引用核对存在未裁决的 fail、或四类原则有一条未被落到提纲上。材料不足时用显式回退而不是靠形容词凑：调用 reopen 把第 3 环退回第 2 环并写明缺哪些材料（计入第 2 环 attempts），补齐后重新推进；带出处争议属于引用问题，不要用回退绕过，走第 5 环的 fail-closed。',
     },
   },
   {
@@ -183,10 +194,20 @@ const BASE_WORKFLOWS = [
       'rh-research-review',
     ],
     requires: ['llm', 'web', 'filesystem'],
+    // 综述允许两条回退：归纳发现文献不够退回检索；成文发现缺证据退回归纳。
+    stagePolicy: { maxRounds: 2, maxAttempts: 3, backEdges: [{ from: 3, to: 2, when: '归纳时发现某维度文献不足，需要补检索' }, { from: 4, to: 3, when: '成文时发现某判断缺归纳依据' }] },
     contracts: {
-      review: '评审由异族模型执行，按综述标准判事：范围与检索式是否可复现、纳排标准是否可判定、归纳是否区分了共识与分歧、引言是否守规矩、引用是否可核实。每环节最多 2 轮，超限升级人工。意见分 blocking / important / minor，blocking 必须指明是哪一节、缺哪类证据。',
-      acceptance: '范围环节给出可原样复现的检索式、每条都能对着题名摘要判真假的纳排标准、3 到 4 个后文复用的分类维度；检索环节去重后不少于 15 条且每条带 DOI 或 arXiv id 与检索时间；归纳环节的共识条目至少挂三篇独立文献、分歧给双方代表文献、空白区分「没人做」与「没做成」；成文环节遵守引言五条规范（开门见山不铺陈历史、言简意赅不写常识、回顾历史紧扣标题不写成小综述、评价恰如其分不使用「首创/首次/填补空白/领先水平」等自我评语、不与摘要雷同不用客套话且引言不分段不图表不推导），每个结论句都挂引文编号；引用双盲核对给出三值裁决且无未裁决 MISMATCH。',
-      exit: '六个环节全部 accepted 才结束。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、或存在编造文献与数据的迹象。综述的取舍可以商量，引用真实性不能商量——任何不确定的引用一律 fail-closed 交人工。',
+      review: '评审由异族模型执行，按综述标准判事：范围与检索式是否可复现、纳排标准是否可判定、归纳是否区分了共识与分歧、引言是否守规矩、引用是否可核实。意见分 blocking / important / minor，blocking 必须指明是哪一节、缺哪类证据。',
+      // 逐环节判据：每个环节都由自己的验收断言判 accepted。
+      acceptance: [
+        '第 1 环「综述范围与检索式」判据：检索式可在指定数据库原样复现且含时间窗与同义词；纳排标准每条能对着题名摘要判真假；分类维度 3 到 4 个并给出名称；预期贡献写成一句且能指出与已有综述的差别。记录落 verdicts/01-rh-review-scope.json。',
+        '第 2 环「多源文献检索」判据：去重后不少于 15 条、每条带 DOI 或 arXiv id 与检索时间；同一标识只出现一次；冲突字段并列记录。记录落 verdicts/02-rh-research-lit.json。',
+        '第 3 环「归纳与脉络」判据：每条文献至少落在一个分类维度；共识条目至少挂三篇独立文献（不足者已降级表述）；每个分歧给出双方代表文献与可能来源差异；每个空白区分「没人做」与「没做成」；每个维度有一句可被反驳的判断句。记录落 verdicts/03-rh-review-synthesize.json。',
+        '第 4 环「综述成文」判据：引言遵守五条规范（不得出现首创/首次/填补空白/领先水平等自我评语，不得出现才疏学浅/恳请指正等客套话，不与摘要雷同）；每个结论句都挂引文编号；小节标题沿用第 1 环的分类维度名。记录落 verdicts/04-rh-review-write.json。',
+        '第 5 环「引文双盲核对」判据：给出三值裁决且无未裁决 MISMATCH；每条引用信息完整或已标待补。任一未裁决项即不得 accepted。记录落 verdicts/05-rh-citation-crosscheck.json。',
+        '第 6 环「批判评审」判据：评审记录含 reviewer 与 verdict、意见分三档、每条 blocking 指明位置与缺失证据；存在未回应的 blocking 项时不得 accepted。记录落 verdicts/06-rh-research-review.json。',
+      ].join(''),
+      exit: '六个环节全部 accepted 才结束。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、或存在编造文献与数据的迹象。文献不够时用显式回退：调用 reopen 把第 3 环退回第 2 环补检索（计入 attempts），缺归纳依据时把第 4 环退回第 3 环；引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
     },
   },
   {
@@ -315,7 +336,48 @@ const CONTINUATION = {
   litreview: '常接着 W1 或 W9 跑：把已有检索结果指过来可省一次检索',
 }
 
-export const WORKFLOWS = BASE_WORKFLOWS.map(workflow => ({
+/**
+ * 每个工作流共用的「判定与计数协议」。
+ *
+ * 契约里会写「每环节最多 2 轮」「全部 accepted 才结束」这类话；如果不同时说明
+ * 谁来判、判据是什么、计数记在哪、回退与升级怎么触发，这些句子在实现上无法裁定，
+ * 执行时只能靠口头声称。这一段把协议固定下来，并追加到每个工作流的 review /
+ * acceptance / exit 三段契约后面，保证 13 条工作流口径一致。
+ */
+const STAGE_PROTOCOL = {
+  review: [
+    '判定主体与记录位置（由插件执行，不采信口头声称）：每个环节的 accepted 必须同时满足两件事——确定性审计通过（artifact-exists、artifact-fresh、summary-present、numbers-traceable、skill-assertions 五项检查，逐项绑定该环节自己声明的验收断言），以及一次携带 reviewer 与 verdict 的评审记录；只有审计没有评审、或只有评审没有审计，都不能 accepted。',
+    '每环节的判据就是该环节的验收断言，不是工作流级的一句话概括；工作流级 acceptance 只在多条断言互相冲突时作为兜底。',
+    '判定记录固定落在 <研究文件夹>/.research/verdicts/<环节序号>-<技能key>.json，评审原始回答落在 .research/traces/review-*.json，每次门禁判定追加到 .research/gate.log.jsonl。',
+    '评审轮次由插件记在任务的环节计数器 reviewRounds，上限 maxRounds（默认 2，W2 为 4）；超过上限再调用评审会被直接拒绝并提示升级，不由执行者自行计数。',
+  ].join(''),
+  acceptance: [
+    '每个环节被 accepted 时，verdicts 目录下必须有对应文件，且其中的 verdict 与 gate.log.jsonl 的 accept 记录一致；缺任一即视为该环节未验收。',
+    '环节若因评审不过被重做，重做次数记在 attempts（上限 maxAttempts，默认 3），并写入 gate.log.jsonl 的 reopen 记录。',
+  ].join(''),
+  exit: [
+    '结束条件按环节状态机械判定：全部环节 status 均为 accepted 或 skipped 才算完成；存在 done 未 accepted、escalated、failed 或 pending 任一状态时，工作流不得声明完成。',
+    '回退是显式动作：要退回上一环节重做，调用 reopen 并写明理由（计入 attempts）；口头「退回」不算，超过 maxAttempts 必须升级人工。',
+    '升级是显式动作：连续 maxRounds 轮评审仍不过、或 attempts 超限、或缺关键输入无法继续时，调用 escalate 把该环节置为 escalated 并写理由；此时流程在该环节暂停，必须由人调用 resolve 处理（解决后回到 running 或直接 done）才能推进，插件会拒绝在被升级的环节上继续开工或验收。',
+  ].join(''),
+}
+
+/** 把协议追加进三段契约，保留各工作流自己的具体条款。 */
+function withProtocol(workflow) {
+  const contracts = workflow.contracts ?? {}
+  return {
+    ...workflow,
+    // 默认策略对所有工作流生效；个别工作流（如 W2）可覆盖。
+    stagePolicy: { maxRounds: 2, maxAttempts: 3, ...(workflow.stagePolicy ?? {}) },
+    contracts: {
+      review: [String(contracts.review ?? ''), STAGE_PROTOCOL.review].filter(Boolean).join('\n\n'),
+      acceptance: [String(contracts.acceptance ?? ''), STAGE_PROTOCOL.acceptance].filter(Boolean).join('\n\n'),
+      exit: [String(contracts.exit ?? ''), STAGE_PROTOCOL.exit].filter(Boolean).join('\n\n'),
+    },
+  }
+}
+
+export const WORKFLOWS = BASE_WORKFLOWS.map(workflow => withProtocol({
   ...workflow,
   entryInputs: ENTRY_INPUTS[workflow.key] ?? [],
   continuesFrom: CONTINUATION[workflow.key] ?? '',

@@ -487,9 +487,22 @@ export class ResearchService {
   async reviewStage(taskId, payload = {}) {
     const task = this.findTask(taskId)
     const index = Number(payload.index)
-    const stage = (task.stages ?? []).find(item => item.index === index)
-    if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
+    const stage = this.stageOf(task, index)
     if (stage.status !== 'done' && stage.status !== 'accepted') throw new Error(this.t('h.err.auditNotDone'))
+
+    // The round counter belongs to the plugin, not to the executor's notes. Once
+    // the policy is spent, reviewing again is refused and the only way forward is
+    // an explicit escalation.
+    const policy = this.stagePolicyOf(task)
+    if (stage.escalation !== null && stage.escalation !== undefined) {
+      throw new Error(this.t('h.err.stageEscalated'))
+    }
+    if (stage.reviewRounds >= policy.maxRounds) {
+      throw new Error(this.t('h.err.reviewRoundsExhausted', {
+        count: stage.reviewRounds,
+        max: policy.maxRounds,
+      }))
+    }
 
     const channel = CHANNELS.includes(payload.channel) ? payload.channel : 'single'
     const t = makeT(this.uiLanguage())
@@ -543,9 +556,14 @@ export class ResearchService {
     }
     const tracePath = writeTrace(task.folder, trace)
     const family = familyOf(answer.model)
+    // The plugin owns this counter; the contract's "at most N rounds" is enforced
+    // here rather than trusted to whoever is driving the task.
+    stage.reviewRounds += 1
     stage.review = {
       at,
       channel,
+      round: stage.reviewRounds,
+      maxRounds: policy.maxRounds,
       reviewerModel: answer.model,
       reviewerFamily: family,
       score: parsed.score,
@@ -1013,6 +1031,13 @@ export class ResearchService {
         }))
         : [],
       continuesFrom: String(workflow.continuesFrom ?? ''),
+      // The counters the contract talks about, exposed so the UI can show the
+      // budget before it is spent.
+      stagePolicy: {
+        maxRounds: Number(workflow.stagePolicy?.maxRounds) > 0 ? Number(workflow.stagePolicy.maxRounds) : 2,
+        maxAttempts: Number(workflow.stagePolicy?.maxAttempts) > 0 ? Number(workflow.stagePolicy.maxAttempts) : 3,
+        backEdges: Array.isArray(workflow.stagePolicy?.backEdges) ? workflow.stagePolicy.backEdges : [],
+      },
       // Groups this workflow depends on; the picker uses it to warn before start.
       groups: [...new Set(skillKeys.map(key => skillsByKey.get(key)?.category).filter(Boolean))],
       version: current?.version ?? 1,
@@ -1059,6 +1084,15 @@ export class ResearchService {
         const waiting = stages.find(stage => stage.status === 'done')
         return waiting === undefined ? null : { index: waiting.index, title: waiting.title }
       })(),
+      // The stop condition made visible: a parked stage blocks progress and the
+      // list view can say why without opening the task.
+      escalatedStage: (() => {
+        const parked = stages.find(stage => stage.status === 'escalated')
+        return parked === undefined
+          ? null
+          : { index: parked.index, title: parked.title, reason: parked.escalation?.reason ?? '' }
+      })(),
+      stagePolicy: this.stagePolicyOf(task),
       stageCount: stages.length,
       hasPreflight: task.preflight !== undefined && task.preflight !== null,
       lastValidation: task.preflight === undefined || task.preflight === null
@@ -1133,6 +1167,12 @@ export class ResearchService {
         verdict: stage.verdict ?? null,
         audit: stage.audit ?? null,
         review: stage.review ?? null,
+        // Counters the contract talks about, so a surface can show "评审 1/2 轮、
+        // 重做 0/3 次" instead of leaving the reader to guess.
+        reviewRounds: Number(stage.reviewRounds ?? 0),
+        attempts: Number(stage.attempts ?? 0),
+        escalation: stage.escalation ?? null,
+        history: Array.isArray(stage.history) ? stage.history : [],
       })),
       events: Array.isArray(task.events) ? task.events.slice(-200) : [],
       preflight: task.preflight ?? null,
@@ -1335,6 +1375,7 @@ export class ResearchService {
         signature: workflowSignature(effective),
         // Snapshot the definitions so the task still explains itself after the
         // workflow is edited: the user must see what was asked for.
+        stagePolicy: effective.stagePolicy ?? { maxRounds: 2, maxAttempts: 3 },
         entryInputs: entryDefinitions.map(definition => ({
           key: definition.key,
           label: definition.label,
@@ -1647,6 +1688,11 @@ export class ResearchService {
     }
     const next = this.nextOpenStage(task)
     if (next === undefined) throw new Error(this.t('h.err.noPendingStage'))
+    // An escalated stage is waiting for a human. Starting work on it again would
+    // silently undo the escalation, so the caller has to resolve it first.
+    if (next.status === 'escalated') {
+      throw new Error(this.t('h.err.stageEscalated'))
+    }
 
     // `done` but never accepted means the previous run stopped before the audit:
     // resume has to re-audit it rather than silently trusting the claim.
@@ -1765,8 +1811,7 @@ export class ResearchService {
   acceptStage(taskId, payload = {}) {
     const task = this.findTask(taskId)
     const index = Number(payload.index)
-    const stage = (task.stages ?? []).find(item => item.index === index)
-    if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
+    const stage = this.stageOf(task, index)
     const reviewer = asString(payload.reviewer, 200).trim()
     const verdictId = asString(payload.verdictId, 200).trim()
     const skip = payload.skip === true
@@ -1784,6 +1829,11 @@ export class ResearchService {
 
     if (stage.status !== 'done') throw new Error(this.t('h.err.acceptNeedsDone'))
     if (reviewer === '' || verdictId === '') throw new Error(this.t('h.err.acceptNeedsHandle'))
+    // An escalated stage is parked for a human: accepting it without going through
+    // resolveEscalation would let the stop condition be bypassed.
+    if (stage.escalation !== null && stage.escalation !== undefined) {
+      throw new Error(this.t('h.err.stageEscalated'))
+    }
     // A verdict id that names a review trace must point at a real one.
     if (String(verdictId).startsWith('review-') && (stage.review === null || stage.review === undefined)) {
       throw new Error(this.t('h.err.reviewFirst'))
@@ -1804,6 +1854,159 @@ export class ResearchService {
     this.event(fresh, 'accept', this.t('h.event.stageAccepted', { index, title: target.title, reviewer }))
     this.gateLog(fresh, { action: 'accept', taskId: fresh.id, stageIndex: index, reviewer, verdictId, auditOk: true })
     return this.advanceAfterStage(fresh)
+  }
+
+  /**
+   * Round/attempt policy for a task's stages.
+   *
+   * The plugin owns the counters: a workflow cannot claim "at most 2 rounds" and
+   * then rely on the executor to remember. Defaults follow the design doc.
+   */
+  stagePolicyOf(task) {
+    const policy = task?.workflowSnapshot?.stagePolicy ?? {}
+    const maxRounds = Number(policy.maxRounds) > 0 ? Math.floor(Number(policy.maxRounds)) : 2
+    const maxAttempts = Number(policy.maxAttempts) > 0 ? Math.floor(Number(policy.maxAttempts)) : 3
+    return { maxRounds, maxAttempts }
+  }
+
+  /** One stage, with the counters the policy needs. */
+  stageOf(task, index) {
+    const stage = (task.stages ?? []).find(item => item.index === Number(index))
+    if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
+    // Older tasks predate these counters; treat a missing value as zero.
+    if (!Number.isFinite(stage.reviewRounds)) stage.reviewRounds = 0
+    if (!Number.isFinite(stage.attempts)) stage.attempts = 0
+    if (!Array.isArray(stage.history)) stage.history = []
+    return stage
+  }
+
+  /**
+   * Send a stage back so it can be redone. This is the explicit back edge.
+   *
+   * A workflow that says "go back to collection when the material is thin" must
+   * have an action that does it and a counter that limits it — otherwise the rule
+   * is either dead prose or an unbounded rewrite loop.
+   */
+  reopenStage(taskId, payload = {}) {
+    const task = this.findTask(taskId)
+    const stage = this.stageOf(task, payload.index)
+    const reason = asString(payload.reason, 1000).trim()
+    if (reason.length < 10) throw new Error(this.t('h.err.reopenReasonRequired'))
+    const policy = this.stagePolicyOf(task)
+    if (stage.escalation !== null && stage.escalation !== undefined) {
+      throw new Error(this.t('h.err.stageEscalated'))
+    }
+    if (stage.status === 'skipped') throw new Error(this.t('h.err.stageSkippedReopen'))
+    if (stage.status === 'accepted' && payload.force !== true) {
+      throw new Error(this.t('h.err.reopenAcceptedNeedsForce'))
+    }
+    if (stage.attempts >= policy.maxAttempts) {
+      throw new Error(this.t('h.err.reopenAttemptsExhausted', {
+        count: stage.attempts,
+        max: policy.maxAttempts,
+      }))
+    }
+    const from = stage.status
+    stage.history.push({
+      at: nowIso(),
+      from,
+      reason,
+      verdict: stage.verdict ?? null,
+      auditOk: stage.audit?.ok ?? null,
+      reviewScore: stage.review?.score ?? null,
+    })
+    stage.attempts += 1
+    stage.status = 'running'
+    stage.verdict = null
+    stage.audit = null
+    stage.summary = ''
+    stage.artifacts = []
+    stage.startedAt = nowIso()
+    stage.endedAt = null
+    this.event(task, 'reopen', this.t('h.event.stageReopened', {
+      index: stage.index,
+      title: stage.title,
+      count: stage.attempts,
+      max: policy.maxAttempts,
+      reason,
+    }))
+    this.gateLog(task, {
+      action: 'reopen',
+      taskId: task.id,
+      stageIndex: stage.index,
+      skillKey: stage.skillKey,
+      from,
+      attempts: stage.attempts,
+      maxAttempts: policy.maxAttempts,
+      reason,
+    })
+    this.save()
+    return { ok: true, stage: { index: stage.index, attempts: stage.attempts }, task: this.fullTask(task) }
+  }
+
+  /**
+   * Park a stage for a human. The task is not failed: it is waiting.
+   *
+   * Every "escalate to manual" clause in the contracts needs an action, otherwise
+   * the stop condition can never actually fire.
+   */
+  escalateStage(taskId, payload = {}) {
+    const task = this.findTask(taskId)
+    const stage = this.stageOf(task, payload.index)
+    const reason = asString(payload.reason, 1000).trim()
+    if (reason.length < 10) throw new Error(this.t('h.err.escalateReasonRequired'))
+    if (stage.status === 'accepted' || stage.status === 'skipped') {
+      throw new Error(this.t('h.err.escalateSettled'))
+    }
+    const by = asString(payload.by, 200).trim() || 'executor'
+    stage.status = 'escalated'
+    stage.escalation = { at: nowIso(), reason, by }
+    stage.endedAt = nowIso()
+    this.event(task, 'escalate', this.t('h.event.stageEscalated', {
+      index: stage.index,
+      title: stage.title,
+      reason,
+    }))
+    this.gateLog(task, {
+      action: 'escalate',
+      taskId: task.id,
+      stageIndex: stage.index,
+      skillKey: stage.skillKey,
+      reason,
+      by,
+    })
+    this.save()
+    return { ok: true, stage: { index: stage.index, status: stage.status }, task: this.fullTask(task) }
+  }
+
+  /** Clear an escalation after a human dealt with it, returning the stage to a
+   * workable state (running) without spending an attempt. */
+  resolveEscalation(taskId, payload = {}) {
+    const task = this.findTask(taskId)
+    const stage = this.stageOf(task, payload.index)
+    if (stage.escalation === null || stage.escalation === undefined) {
+      throw new Error(this.t('h.err.stageNotEscalated'))
+    }
+    const note = asString(payload.reason, 1000).trim()
+    if (note.length < 10) throw new Error(this.t('h.err.resolveReasonRequired'))
+    const nextStatus = payload.status === 'done' ? 'done' : 'running'
+    stage.status = nextStatus
+    stage.escalation = null
+    if (nextStatus === 'running') stage.endedAt = null
+    this.event(task, 'resolve', this.t('h.event.stageResolved', {
+      index: stage.index,
+      title: stage.title,
+      note,
+    }))
+    this.gateLog(task, {
+      action: 'resolve',
+      taskId: task.id,
+      stageIndex: stage.index,
+      note,
+      to: nextStatus,
+    })
+    this.save()
+    return { ok: true, task: this.fullTask(task) }
   }
 
   /** Move to the next open stage, or complete the task. */

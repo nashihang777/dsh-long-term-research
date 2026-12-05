@@ -80,6 +80,9 @@ function actionHandler(service, ctx) {
       case 'task.resume': return service.resumeTask(payload.taskId)
       case 'task.stage.audit': return service.auditStage(payload.taskId, payload.index)
       case 'task.stage.review': return service.reviewStage(payload.taskId, payload)
+      case 'task.stage.reopen': return service.reopenStage(payload.taskId, payload)
+      case 'task.stage.escalate': return service.escalateStage(payload.taskId, payload)
+      case 'task.stage.resolve': return service.resolveEscalation(payload.taskId, payload)
       case 'task.stage.accept': return service.acceptStage(payload.taskId, payload)
       case 'task.acknowledge': return service.acknowledgeRisks(payload.taskId)
       case 'task.stage.complete': return service.completeStage(payload.taskId, payload)
@@ -163,7 +166,7 @@ function toolDefinition(service) {
           type: 'string',
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
-            'complete_stage', 'audit_stage', 'review_stage', 'accept_stage', 'resume_task',
+            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
             'inspect_project', 'import_project', 'project_workflows', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
@@ -195,6 +198,9 @@ function toolDefinition(service) {
         stageIndex: { type: 'number', description: 'For fork_task: inherit stages 1..stageIndex.' },
         replace: { type: 'boolean', description: 'For import_project: overwrite an already imported task.' },
         channel: { type: 'string', description: 'For review_stage: single (default) or agent.' },
+        reason: { type: 'string', description: 'For reopen_stage / escalate_stage / resolve_escalation: why (at least 10 characters).' },
+        force: { type: 'boolean', description: 'For reopen_stage: required to reopen a stage that is already accepted.' },
+        by: { type: 'string', description: 'For escalate_stage: who parked it (defaults to executor).' },
         reviewer: { type: 'string', description: 'For accept_stage: who judged the stage (required).' },
         verdictId: { type: 'string', description: 'For accept_stage: the verdict handle this acceptance rests on (required).' },
         skip: { type: 'boolean', description: 'For accept_stage: mark the stage skipped instead of accepted.' },
@@ -291,6 +297,46 @@ function toolDefinition(service) {
             : service.t('h.tool.auditFail', {
               list: result.report.checks.filter(item => item.status === 'fail').map(item => item.label).join(service.t('h.tool.join')),
             }),
+        }
+      }
+      if (action === 'reopen_stage') {
+        // The explicit back edge a contract may allow ("go back to collection when
+        // the material is thin"); the plugin counts attempts so it cannot loop.
+        const result = service.reopenStage(String(args?.taskId ?? ''), {
+          index: args?.index,
+          reason: args?.reason,
+          force: args?.force === true,
+        })
+        return {
+          ok: true,
+          stage: result.stage,
+          summary: service.t('h.tool.reopened', {
+            index: result.stage.index,
+            attempts: result.stage.attempts,
+          }),
+        }
+      }
+      if (action === 'escalate_stage') {
+        const result = service.escalateStage(String(args?.taskId ?? ''), {
+          index: args?.index,
+          reason: args?.reason,
+          by: args?.by,
+        })
+        return {
+          ok: true,
+          stage: result.stage,
+          summary: service.t('h.tool.escalated', { index: result.stage.index }),
+        }
+      }
+      if (action === 'resolve_escalation') {
+        service.resolveEscalation(String(args?.taskId ?? ''), {
+          index: args?.index,
+          reason: args?.reason,
+          status: args?.status,
+        })
+        return {
+          ok: true,
+          summary: service.t('h.tool.resolved', { index: Number(args?.index) }),
         }
       }
       if (action === 'review_stage') {
