@@ -22,6 +22,8 @@ import {
 /** Category ids in display order; labels come from the dictionary. */
 const CATEGORY_KEYS = ['core', 'search', 'audit', 'experiment', 'writing', 'patents', 'talks', 'meta', 'optional']
 
+const PACKAGE_NAME = '@local/dsh-research-workbench'
+
 const OUTPUT_LANGUAGES = {
   zh: '中文',
   en: 'English',
@@ -74,10 +76,11 @@ function workflowSignature(workflow) {
 }
 
 export class ResearchService {
-  constructor({ store, config, getLlm, getDefaultSelection, version }) {
+  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged }) {
     this.store = store
     this.config = config ?? {}
     this.version = version ?? '0.0.0'
+    this.registrationChanged = registrationChanged
     this.getLlm = getLlm
     this.getDefaultSelection = getDefaultSelection
     this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
@@ -143,6 +146,7 @@ export class ResearchService {
       this.db.settings.enabledGroups = next
     }
     this.save()
+    this.onRegistrationChanged()
     return { ok: true, settings: this.settingsView(), groups: this.groupView() }
   }
 
@@ -156,6 +160,107 @@ export class ResearchService {
       modelRoute: this.db.settings.modelRoute ?? { provider: '', model: '' },
       resolvedRoute: this.resolveRoute(),
     }
+  }
+
+  // ------------------------------------------------------- skill registration
+
+  /**
+   * The skills this plugin publishes to DSH's skill registry.
+   *
+   * Only enabled groups are published, so the catalog the model sees matches the
+   * picker in the UI. Every workflow whose groups are all enabled also gets an
+   * entry skill (`rh-w1`, `rh-wiki`, …) that explains the step chain and the
+   * three contracts, so a user can ask for a whole workflow by name.
+   */
+  skillsForRegistration() {
+    const enabled = new Set(this.enabledGroups())
+    const out = []
+    for (const skill of this.db.skills) {
+      if (!enabled.has(skill.category)) continue
+      out.push({
+        name: skill.key,
+        description: String(skill.description ?? '').slice(0, 500),
+        whenToUse: String(skill.whenToUse ?? '').slice(0, 400),
+        content: String(skill.content ?? ''),
+        source: 'runtime',
+        metadata: {
+          plugin: PACKAGE_NAME,
+          kind: 'skill',
+          skillId: skill.id,
+          category: skill.category,
+          rLevel: String(skill.rLevel ?? ''),
+          recommended: skill.recommended === true,
+          builtin: skill.builtin === true,
+        },
+      })
+    }
+    const skillsByKey = this.skillsByKey()
+    const taken = new Set(this.db.skills.map(skill => skill.key))
+    for (const workflow of this.db.workflows) {
+      const groups = [...new Set((workflow.skillKeys ?? []).map(key => skillsByKey.get(key)?.category).filter(Boolean))]
+      if (groups.some(group => !enabled.has(group))) continue
+      const name = workflow.builtin === true ? `rh-${workflow.key}` : `rh-wf-${workflow.key}`
+      if (taken.has(name)) continue
+      taken.add(name)
+      out.push({
+        name,
+        description: String(workflow.description ?? '').slice(0, 500) || workflow.name,
+        whenToUse: this.t('h.entry.whenToUse', { name: workflow.name }),
+        content: this.entrySkillContent(workflow, skillsByKey),
+        source: 'runtime',
+        metadata: {
+          plugin: PACKAGE_NAME,
+          kind: 'workflow-entry',
+          workflowId: workflow.id,
+          workflowKey: workflow.key,
+          groups,
+          builtin: workflow.builtin === true,
+        },
+      })
+    }
+    return out
+  }
+
+  /** The body of a workflow entry skill: steps, contracts, and how to drive them. */
+  entrySkillContent(workflow, skillsByKey) {
+    const t = makeT(this.uiLanguage())
+    const steps = (workflow.skillKeys ?? []).map((key, index) => {
+      const skill = skillsByKey.get(key)
+      return `${index + 1}. ${skill?.name ?? key}（${key}）`
+    })
+    const contracts = workflow.contracts ?? {}
+    return [
+      `## 目标`,
+      t('h.entry.goal', { name: workflow.name }),
+      '',
+      `## 步骤链`,
+      ...steps,
+      '',
+      `## 怎么用`,
+      t('h.entry.howTo', { key: workflow.key }),
+      '',
+      `## 评审裁决`,
+      String(contracts.review ?? '') || t('h.entry.emptyContract'),
+      '',
+      `## 约束契约`,
+      String(contracts.acceptance ?? '') || t('h.entry.emptyContract'),
+      '',
+      `## 结束条件`,
+      String(contracts.exit ?? '') || t('h.entry.emptyContract'),
+      '',
+      `## 验收断言`,
+      `- ${t('h.entry.assertValidate')}`,
+      `- ${t('h.entry.assertArtifacts')}`,
+      `- ${t('h.entry.assertAck')}`,
+      `- ${t('h.entry.assertExit')}`,
+    ].join('\n')
+  }
+
+  /** Called by the Host after anything that changes the published set. */
+  onRegistrationChanged() {
+    try {
+      this.registrationChanged?.()
+    } catch { /* a listener must not break a mutation */ }
   }
 
   // --------------------------------------------------------------------- model
@@ -1036,6 +1141,7 @@ export class ResearchService {
     }
     this.db.skills.push(skill)
     this.save()
+    this.onRegistrationChanged()
     return { ok: true, skillId: skill.id }
   }
 
@@ -1064,6 +1170,7 @@ export class ResearchService {
       })
     }
     this.save()
+    this.onRegistrationChanged()
     return { ok: true, skillId: skill.id, changed }
   }
 
@@ -1076,6 +1183,7 @@ export class ResearchService {
     if (running.length > 0) throw new Error(this.t('h.err.skillRunning', { list: running.map(item => item.name).join(', ') }))
     this.db.skills = this.db.skills.filter(item => item.id !== skill.id)
     this.save()
+    this.onRegistrationChanged()
     return { ok: true }
   }
 
@@ -1101,6 +1209,7 @@ export class ResearchService {
     }
     this.db.skills.push(copy)
     this.save()
+    this.onRegistrationChanged()
     return { ok: true, skillId: copy.id, key }
   }
 
@@ -1119,6 +1228,7 @@ export class ResearchService {
       note: `恢复自 v${target.version}`,
     })
     this.save()
+    this.onRegistrationChanged()
     return { ok: true, version: (last?.version ?? 0) + 1 }
   }
 
@@ -1160,6 +1270,7 @@ export class ResearchService {
     }
     this.db.workflows.push(workflow)
     this.save()
+    this.onRegistrationChanged()
     return { ok: true, workflowId: workflow.id, name: workflow.name }
   }
 
@@ -1216,6 +1327,7 @@ export class ResearchService {
     if (usedBy.length > 0) throw new Error(this.t('h.err.workflowRunning', { list: usedBy.map(item => item.name).join(', ') }))
     this.db.workflows = this.db.workflows.filter(item => item.id !== workflow.id)
     this.save()
+    this.onRegistrationChanged()
     return { ok: true }
   }
 
@@ -1249,6 +1361,7 @@ export class ResearchService {
       snapshot: { ...target.snapshot },
     })
     this.save()
+    this.onRegistrationChanged()
     return { ok: true, version: (last?.version ?? 0) + 1 }
   }
 

@@ -4,4 +4,4 @@
       config:
         dataDir: ''
         modelTimeoutMs: 300000
-        registerBuiltinSkills: true
+        registerSkills: true

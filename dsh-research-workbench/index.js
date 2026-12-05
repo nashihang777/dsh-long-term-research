@@ -293,16 +293,61 @@ function toolDefinition(service) {
 export function apply(ctx, config = {}) {
   const dataDir = resolveDataDir(config)
   const store = openStore(dataDir, seed)
+
+  // Publish the library to DSH's skill registry. Registrations are effects owned
+  // by this context; a mutation disposes the old set and registers the new one,
+  // because a duplicate runtime name is first-wins and would otherwise stick.
+  let skillDisposers = []
+  const disposeSkills = () => {
+    for (const dispose of skillDisposers) {
+      try { dispose() } catch { /* already disposed */ }
+    }
+    skillDisposers = []
+  }
+  const refreshSkills = () => {
+    disposeSkills()
+    if (config.registerSkills === false) return
+    const skillsService = typeof ctx.get === 'function' ? ctx.get('skills') : undefined
+    if (skillsService === undefined || skillsService === null || typeof skillsService.register !== 'function') {
+      ctx.logger?.warn?.('research-workbench: skills service unavailable; the library is only visible in the panel')
+      return
+    }
+    for (const skill of service.skillsForRegistration()) {
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name)) continue
+      try {
+        const dispose = skillsService.register({
+          name: skill.name,
+          description: skill.description,
+          whenToUse: skill.whenToUse,
+          content: skill.content,
+          source: 'runtime',
+          metadata: skill.metadata,
+          invocation: { modelInvocable: true, userInvocable: true },
+        })
+        if (typeof dispose === 'function') skillDisposers.push(dispose)
+      } catch (error) {
+        // One bad row must not take the whole library down.
+        ctx.logger?.warn?.(`research-workbench: cannot register skill ${skill.name}: ${String(error?.message ?? error)}`)
+      }
+    }
+  }
+
   const service = new ResearchService({
     store,
     config,
     version: VERSION,
+    registrationChanged: refreshSkills,
     getLlm: () => (typeof ctx.get === 'function' ? ctx.get('llm') : undefined),
     getDefaultSelection: () => {
       const agentDefaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined
       try { return agentDefaultModel?.currentSelection?.() } catch { return undefined }
     },
   })
+
+  ctx.effect(() => {
+    refreshSkills()
+    return () => disposeSkills()
+  }, 'research workbench: skill registry')
 
   const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
   if (webServer !== undefined && typeof webServer.register === 'function') {
