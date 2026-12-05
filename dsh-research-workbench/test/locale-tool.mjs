@@ -13,8 +13,10 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
-const zhPath = join(root, 'locale', 'ui.zh.json')
-const enPath = join(root, 'locale', 'ui.en.json')
+// UI dictionaries live in lib/locale, so the bundle's `./locale/*.json` export
+// only contains per-language display metadata (one file per language id).
+const zhPath = join(root, 'lib', 'locale', 'ui.zh.json')
+const enPath = join(root, 'lib', 'locale', 'ui.en.json')
 
 function read(file) {
   return JSON.parse(readFileSync(file, 'utf8'))

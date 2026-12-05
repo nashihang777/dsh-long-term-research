@@ -1,8 +1,12 @@
 # 本地测试
 
-十一个脚本，只有最后两个需要 DSH 正在运行：
+十二个脚本，只有最后两个需要 DSH 正在运行：
 
 ```powershell
+# 0. 包元信息：locale/ 下每个文件名必须是语言 id、meta 字段齐全、files 覆盖所有引用、
+#    界面词典不得放在 locale/（这条抓到过 ui.en.json 的 metadata 报错）
+node test/bundle-meta.mjs
+
 # 1. 种子审计：81 条主账技能必须与 lib/seed/SPEC.md 逐条对齐（key/分组/依赖/★/R 级；
 #    辅助技能 rh-contracts 不在主账内），
 #    正文字节数、六节结构、3–6 条可判定断言，缺一即失败

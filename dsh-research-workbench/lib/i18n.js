@@ -11,7 +11,15 @@ import { readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const LOCALE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'locale')
+/**
+ * Where the interface dictionaries live.
+ *
+ * They deliberately sit outside `locale/`: the bundle exports `./locale/*.json`
+ * so Plugin Manager can read per-language display metadata, and every file in
+ * that export must be named after a language id. The UI dictionaries are much
+ * larger and are loaded through the plugin's own API instead, so they live here.
+ */
+const LOCALE_DIR = join(dirname(fileURLToPath(import.meta.url)), 'locale')
 
 export const LANGS = ['zh', 'en']
 export const LANG_LABELS = { zh: '中文', en: 'English' }
