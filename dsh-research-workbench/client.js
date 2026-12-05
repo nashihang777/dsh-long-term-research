@@ -2253,7 +2253,9 @@ window.__ModuleLoader__.load({
     // ----------------------------------------------------------------- workflows
 
     function WorkflowEditor({ initial, skills, categories, busy, onCancel, onSave }) {
-      const isNew = initial === null
+      // A blank object means "create": the panel opens the editor with `{}` because
+      // `null` is already the sentinel for "no editor open".
+      const isNew = initial === null || initial?.id === undefined
       const [form, setForm] = useState({
         id: initial?.id,
         name: initial?.name ?? '',
@@ -2384,7 +2386,7 @@ window.__ModuleLoader__.load({
 
       return h(React.Fragment, null,
         h('div', { className: 'rw-toolbar' },
-          h(Btn, { kind: 'primary', onClick: () => setEditing(null) }, T('workflows.new')),
+          h(Btn, { kind: 'primary', onClick: () => setEditing({}) }, T('workflows.new')),
           h('span', { className: 'rw-hint' }, T('workflows.summary', { total: data.stats.workflows, custom: data.stats.customWorkflows })),
           h('div', { className: 'rw-spacer' }),
           h(Btn, { kind: 'ghost', onClick: onRefresh }, T('common.refresh'))),
@@ -3273,7 +3275,7 @@ window.__ModuleLoader__.load({
       // Test seam: the dialogs are driven by component-local state, which the
       // offline render harness cannot advance, so they are exposed for direct
       // rendering. The Host ignores unknown keys.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service

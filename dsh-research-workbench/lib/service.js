@@ -2186,7 +2186,8 @@ export class ResearchService {
         requires: payload.requires === undefined ? workflow.requires : asStringArray(payload.requires),
       })
       return { ok: true, created: true, workflowId: created.workflowId, name: created.name }
-    }    workflow.name = payload.name === undefined ? workflow.name : (asString(payload.name, 120).trim() || workflow.name)
+    }
+    workflow.name = payload.name === undefined ? workflow.name : (asString(payload.name, 120).trim() || workflow.name)
     workflow.description = payload.description === undefined ? workflow.description : asString(payload.description, 1000)
     workflow.skillKeys = skillKeys
     workflow.contracts = contracts

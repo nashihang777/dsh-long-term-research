@@ -368,6 +368,42 @@ try {
   console.log('wizard-entry: THREW', error.message)
 }
 
+// 2e. Clicking a toolbar primary button must actually change the view.
+//
+// "新建工作流" used to call setEditing(null), which is the same value that means
+// "no editor open" — the click was a no-op and nothing appeared. The harness keeps
+// the hook array between renders, so invoking the handler and re-rendering shows
+// whether the click had any effect.
+try {
+  const renderView = (component, props) => {
+    hookIndex = 0
+    return component(props)
+  }
+  currentHooks = []
+  const before = renderView(seams.WorkflowsView, { data, toast: () => {}, onRefresh: () => {} })
+  let clicked = null
+  walk(before, node => {
+    if (clicked !== null || node.type !== 'button') return
+    if ((node.children ?? []).some(child => child === 'workflows.new')) clicked = node.props.onClick
+  })
+  expect('workflows-new: 页面上有「新建工作流」按钮', clicked !== null)
+  if (clicked !== null) {
+    clicked()
+    const after = renderView(seams.WorkflowsView, { data, toast: () => {}, onRefresh: () => {} })
+    const text = []
+    walk(after, node => { for (const child of node.children ?? []) if (typeof child === 'string') text.push(child) })
+    const joined = text.join(' ')
+    expect('workflows-new: 点击后打开新建编辑器', joined.includes('workflowEditor.newTitle'), joined.slice(0, 160))
+    expect('workflows-new: 编辑器里出现名称、技能链与三段契约',
+      joined.includes('workflowEditor.name')
+      && joined.includes('chain.available')
+      && joined.includes('workflowEditor.contractsTitle'))
+  }
+} catch (error) {
+  failures += 1
+  console.log('workflows-new: THREW', error.message)
+}
+
 // 3. The task pages need a task. Create one through the real API, render the
 //    list + detail with it, then remove it again so the database stays clean.
 /** Required entry answers for a workflow, filled with placeholder values. */
