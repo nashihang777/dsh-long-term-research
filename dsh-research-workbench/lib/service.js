@@ -94,7 +94,7 @@ function workflowSignature(workflow) {
 }
 
 export class ResearchService {
-  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials, getAgentServices, resolveExecutorModel, logger }) {
+  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials, getAgentServices, resolveExecutorModel, logger, ctx, runExecutor, buildStagePrompt, readBrief }) {
     this.store = store
     this.config = config ?? {}
     this.version = version ?? '0.0.0'
@@ -103,6 +103,14 @@ export class ResearchService {
     this.getAgentServices = getAgentServices
     this.resolveExecutorModel = resolveExecutorModel
     this.logger = logger
+    // Driving a task needs the plugin context plus the executor module; both are
+    // optional so a test can construct the service without an agent runtime.
+    this.ctx = ctx
+    this.runExecutor = runExecutor
+    this.buildStagePrompt = buildStagePrompt
+    this.readBrief = readBrief
+    // One agent per task at a time: two drivers on one folder would race.
+    this.driving = new Set()
     this.getLlm = getLlm
     this.getDefaultSelection = getDefaultSelection
     this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
@@ -1780,6 +1788,92 @@ export class ResearchService {
         : this.t('h.event.start', { index: next.index, title: next.title }))
     this.save()
     return { ok: true, reaudit, task: this.fullTask(task) }
+  }
+
+  /**
+   * Drive the running stage with a real agent.
+   *
+   * This is what makes a task actually progress instead of sitting at `running`
+   * with nobody working. The plugin creates an agent, mounts the host's preset and
+   * waits for the turn to end; the agent reports through `complete_stage`, so the
+   * normal audit/accept path still decides whether the work counts.
+   *
+   * One driver per task: a second call while the first is still running is refused
+   * rather than spawning a competing agent on the same folder.
+   */
+  async driveTask(taskId, payload = {}) {
+    const t = makeT(this.uiLanguage())
+    if (typeof this.runExecutor !== 'function') {
+      return { ok: false, reason: 'executor-unavailable', summary: t('h.err.executorUnavailable') }
+    }
+    if (this.driving.has(taskId)) {
+      return { ok: false, reason: 'already-driving', summary: t('h.err.alreadyDriving') }
+    }
+    const task = this.findTask(taskId)
+    const stage = this.nextOpenStage(task)
+    if (stage === undefined) {
+      return { ok: false, reason: 'no-open-stage', summary: t('h.err.noPendingStage') }
+    }
+    if (stage.status === 'escalated') {
+      return { ok: false, reason: 'escalated', summary: t('h.err.stageEscalated') }
+    }
+    if (stage.status !== 'running') {
+      // Entering a stage is the same transition `startTask` performs; reuse it so
+      // the preflight, signature and entry checks are not bypassed.
+      this.startTask(taskId)
+    }
+    const policy = this.stagePolicyOf(task)
+    const skill = this.skillsByKey().get(stage.skillKey) ?? null
+    const prompt = String(payload.prompt ?? '').trim() !== ''
+      ? String(payload.prompt)
+      : this.stagePromptFor(task, stage, skill, policy)
+
+    this.driving.add(taskId)
+    this.event(task, 'drive', t('h.event.driving', { index: stage.index, title: stage.title }))
+    this.save()
+    let report = null
+    try {
+      report = await this.runExecutor({
+        ctx: this.ctx,
+        task: this.fullTask(task),
+        stage: { index: stage.index, title: stage.title, skillKey: stage.skillKey, attempts: stage.attempts ?? 0 },
+        skill,
+        policy,
+        prompt,
+        timeoutMs: Number(payload.timeoutMs) > 0 ? Number(payload.timeoutMs) : undefined,
+      })
+    } catch (error) {
+      report = { ok: false, reason: 'executor-threw', detail: String(error?.message ?? error) }
+    } finally {
+      this.driving.delete(taskId)
+    }
+
+    // Re-read: the agent may have completed the stage through its own tool call.
+    const after = this.findTask(taskId)
+    const moved = (after.stages ?? []).find(item => item.index === stage.index)
+    const progressed = moved !== undefined && moved.status !== 'running'
+    this.event(after, 'drive-result', t('h.event.driveResult', {
+      index: stage.index,
+      stopped: String(report?.stopped ?? report?.reason ?? 'unknown'),
+      progressed: progressed ? '1' : '0',
+    }))
+    this.save()
+    return {
+      ok: report?.ok === true,
+      reason: report?.reason ?? null,
+      report,
+      progressed,
+      stageStatus: moved?.status ?? 'unknown',
+      task: this.fullTask(after),
+    }
+  }
+
+  /** The prompt handed to the executor for one stage. */
+  stagePromptFor(task, stage, skill, policy) {
+    if (typeof this.buildStagePrompt === 'function') {
+      return this.buildStagePrompt({ task, stage, skill, policy, brief: this.readBrief?.(task.folder) ?? null })
+    }
+    return `执行第 ${stage.index} 环「${stage.title}」，完成后调用 research_workbench action=complete_stage（taskId=${task.id}, index=${stage.index}）。`
   }
 
   acknowledgeRisks(taskId) {

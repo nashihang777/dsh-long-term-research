@@ -16,6 +16,7 @@ import { openStore } from './lib/db.js'
 import { ResearchService } from './lib/service.js'
 import { dictionary, normalizeLang } from './lib/i18n.js'
 import * as seed from './lib/seed/index.js'
+import { listPresets, readBrief, runStageExecutor, stagePrompt, executorAvailability } from './lib/executor.js'
 
 export const inject = ['tools']
 
@@ -114,6 +115,20 @@ function actionHandler(service, ctx) {
       case 'toggles.get': return { ok: true, rows: await service.toggleViewRows(), toggles: service.toggles() }
       case 'credential.set': return service.setCredential(payload.key, payload.value)
       case 'credential.clear': return service.clearCredential(payload.key)
+      case 'executor.presets': return { ok: true, presets: await listPresets(ctx) }
+      case 'executor.status': return { ok: true, ...executorAvailability(ctx) }
+      case 'task.drive': return service.driveTask(payload.taskId, payload)
+      case 'executor.spike': {
+        // B 方案验证：裸 Agent → 挂 preset → followup → 等空闲，逐步报告。
+        const report = await probePresetRoute({
+          ctx,
+          cwd: payload.folder ?? process.cwd(),
+          presetId: payload.presetId ?? null,
+          prompt: payload.prompt ?? undefined,
+          timeoutMs: Number(payload.timeoutMs) > 0 ? Number(payload.timeoutMs) : 120_000,
+        })
+        return { ok: true, spike: report }
+      }
       case 'channel.probe': {
         const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
         const subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
@@ -167,7 +182,7 @@ function toolDefinition(service) {
           type: 'string',
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
-            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task',
+            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
             'inspect_project', 'import_project', 'project_workflows', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
@@ -298,6 +313,20 @@ function toolDefinition(service) {
             : service.t('h.tool.auditFail', {
               list: result.report.checks.filter(item => item.status === 'fail').map(item => item.label).join(service.t('h.tool.join')),
             }),
+        }
+      }
+      if (action === 'drive_task') {
+        // The agent doing the work calls this to hand one stage to a fresh executor.
+        const driven = await service.driveTask(String(args?.taskId ?? ''), { timeoutMs: args?.timeoutMs })
+        return {
+          ok: driven.ok === true,
+          summary: driven.summary ?? service.t('h.tool.drove', {
+            stopped: String(driven.report?.stopped ?? driven.reason ?? 'unknown'),
+            progressed: driven.progressed === true ? '1' : '0',
+          }),
+          report: driven.report ?? null,
+          progressed: driven.progressed === true,
+          stageStatus: driven.stageStatus ?? null,
         }
       }
       if (action === 'rebase_task') {
@@ -584,6 +613,12 @@ export function apply(ctx, config = {}) {
     logger: ctx.logger,
     registrationChanged: refreshSkills,
     getCredentials: () => (typeof ctx.get === 'function' ? ctx.get('credentials') : undefined),
+    // Driving needs the plugin's own context (agentLoop/agentPresets come from it)
+    // plus the executor module; both are injected so tests can skip them.
+    ctx,
+    runExecutor: runStageExecutor,
+    buildStagePrompt: stagePrompt,
+    readBrief,
     getAgentServices: () => ({
       agents: typeof ctx.get === 'function' ? ctx.get('agents') : undefined,
       subagents: typeof ctx.get === 'function' ? ctx.get('subagents') : undefined,

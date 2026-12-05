@@ -1388,6 +1388,9 @@ window.__ModuleLoader__.load({
       const [detail, setDetail] = useState(null)
       const [error, setError] = useState(null)
       const [busy, setBusy] = useState(false)
+      // A drive can take minutes, so the button needs its own flag: `busy` also
+      // guards unrelated refreshes and would re-enable too early.
+      const [driving, setDriving] = useState(false)
       const [report, setReport] = useState(null)
       const [selected, setSelected] = useState(1)
       const [summary, setSummary] = useState('')
@@ -1638,6 +1641,35 @@ window.__ModuleLoader__.load({
                         }
                       },
                     }, T('taskDetail.reviewRun'))),
+                  // The executor button: without it a `running` stage has no owner
+                  // and the task silently sits there, which is what made the panel
+                  // look hung.
+                  stage.status !== 'running'
+                    ? null
+                    : h('div', { className: 'rw-col', style: { marginTop: 8, gap: 4 } },
+                      h('div', { className: 'rw-row', style: { gap: 6 } },
+                        h(Btn, {
+                          kind: 'primary',
+                          size: 'sm',
+                          disabled: busy || driving,
+                          onClick: async () => {
+                            setDriving(true)
+                            setBusy(true)
+                            toast(T('toast.driving'))
+                            try {
+                              const result = await apiPost('task.drive', { taskId, timeoutMs: 1500000 })
+                              await load()
+                              onRefresh()
+                              toast(result.progressed === true ? T('toast.drove') : T('toast.drove'), 'ok')
+                            } catch (error) {
+                              toast(String(error.message ?? error), 'error')
+                            } finally {
+                              setDriving(false)
+                              setBusy(false)
+                            }
+                          },
+                        }, driving ? T('taskDetail.driving') : T('taskDetail.drive'))),
+                      h('div', { className: 'rw-hint' }, T('taskDetail.driveHint'))),
                   // Round counters belong to the plugin; showing them next to the
                   // buttons is what makes "at most N rounds" observable.
                   h('div', { className: 'rw-row', style: { marginTop: 6, gap: 8, flexWrap: 'wrap' } },
