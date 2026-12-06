@@ -114,6 +114,27 @@ window.__ModuleLoader__.load({
 
     const STATUS_TONE = { draft: 'idle', running: 'brand', completed: 'ok', failed: 'error' }
 
+    /** The roles a model can be assigned to, in page order. */
+    const MODEL_ROLE_LABELS = [
+      { key: 'default', labelKey: 'role.default', hintKey: 'role.defaultHint' },
+      { key: 'reviewer', labelKey: 'role.reviewer', hintKey: 'role.reviewerHint' },
+      { key: 'judge', labelKey: 'role.judge', hintKey: 'role.judgeHint' },
+    ]
+
+    /**
+     * Best-effort model family from its id, mirroring the host's notion closely
+     * enough to warn about a same-family reviewer. It only feeds a warning: a wrong
+     * guess makes the badge noisy, never makes a gate pass.
+     */
+    function familyOfModel(model) {
+      const id = String(model ?? '').toLowerCase()
+      if (id === '') return ''
+      for (const family of ['deepseek', 'claude', 'gpt', 'gemini', 'qwen', 'glm', 'llama', 'mistral', 'moonshot', 'kimi', 'doubao', 'ernie']) {
+        if (id.includes(family)) return family
+      }
+      return id.split(/[-_/.]/)[0] ?? ''
+    }
+
     function taskStatus(key) { return T(`task.status.${key}`) }
     function stageStatus(key) { return T(`stage.status.${key}`) }
 
@@ -3030,6 +3051,194 @@ window.__ModuleLoader__.load({
         }, option.label)))
     }
 
+    /**
+     * Model roles: pick which model does what.
+     *
+     * The list comes from the host's `llm` service (provider + advertised models).
+     * A model that the profile already uses is always offered even when a provider
+     * advertises nothing, otherwise the page would claim there is nothing to choose
+     * on a perfectly working profile.
+     */
+    function ModelRolesCard({ settings, toast, onSaved }) {
+      const [data, setData] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState(null)
+      // Which route is being probed, and the last probe result (kept beside the row).
+      const [probing, setProbing] = useState(null)
+      const [probeResult, setProbeResult] = useState(null)
+      const roles = settings.modelRoles ?? {}
+      const independence = settings.roleIndependence ?? null
+
+      const load = useCallback(async () => {
+        setBusy(true)
+        try {
+          const result = await apiPost('models.list', {})
+          setData(result)
+          setError(null)
+        } catch (err) {
+          setError(String(err.message ?? err))
+        } finally {
+          setBusy(false)
+        }
+      }, [])
+      useEffect(() => { load() }, [load])
+
+      const assign = async (role, route) => {
+        setBusy(true)
+        try {
+          await apiPost('models.assign', { role, route })
+          toast(route === null ? T('toast.modelRoleCleared') : T('toast.modelRoleSaved'))
+          await onSaved()
+        } catch (err) {
+          toast(String(err.message ?? err), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      // Group models by provider, and add the profile default when a provider
+      // advertised nothing so the choice is never empty for a working profile.
+      const grouped = useMemo(() => {
+        const models = [...(data?.models ?? [])]
+        const fallback = data?.defaultSelection ?? null
+        if (fallback !== null && !models.some(item => item.provider === fallback.provider && item.model === fallback.model)) {
+          models.unshift({
+            provider: fallback.provider,
+            providerName: fallback.provider,
+            model: fallback.model,
+            name: fallback.model,
+            description: '',
+            family: fallback.family ?? familyOfModel(fallback.model),
+            contextWindow: null,
+            fromProfile: true,
+          })
+        }
+        const byProvider = new Map()
+        for (const item of models) {
+          if (!byProvider.has(item.provider)) byProvider.set(item.provider, [])
+          byProvider.get(item.provider).push(item)
+        }
+        return [...byProvider.entries()]
+      }, [data])
+
+      const hint = role => {
+        if (role === 'reviewer') {
+          if (independence === null) return null
+          if (independence.independent === true) {
+            return h(Tag, { tone: 'ok' }, T('role.independent'))
+          }
+          if (independence.reason === 'same-route') {
+            return h(Tag, { tone: 'error' }, T('role.sameRoute'))
+          }
+          return h(Tag, { tone: 'warn' }, T('role.sameFamily', { family: independence.executorFamily ?? '—' }))
+        }
+        return null
+      }
+
+      return h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-row', style: { gap: 8 } },
+          h('div', { className: 'rw-section', style: { marginTop: 0, borderLeft: 'none', paddingLeft: 0 } },
+            T('settings.modelRoles')),
+          h('div', { className: 'rw-spacer' }),
+          h(Btn, { size: 'sm', kind: 'ghost', disabled: busy, onClick: load }, T('common.refresh'))),
+        h('div', { className: 'rw-hint', style: { marginBottom: 10 } }, T('settings.modelRolesHint')),
+        data === null || data.error !== null
+          ? h('div', { className: 'rw-banner', 'data-tone': data?.error ? 'warn' : 'info' },
+            busy ? T('settings.modelsLoading') : (data?.error ?? T('settings.modelsLoading')))
+          : (grouped.length === 0
+            ? h('div', { className: 'rw-banner', 'data-tone': 'warn' }, T('settings.modelsNone'))
+            : null),
+        grouped.map(([provider, models]) => h('div', { key: provider, style: { marginBottom: 10 } },
+          h('div', { className: 'rw-label' }, provider),
+          h('div', { className: 'rw-col', style: { gap: 4, marginTop: 4 } },
+            models.map(item => h('div', {
+              key: `${item.provider}/${item.model}`,
+              className: 'rw-card',
+              style: { padding: '8px 10px' },
+            },
+            h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+              h('span', { className: 'rw-name', style: { fontWeight: 500 } }, item.name || item.model),
+              item.fromProfile === true ? h(Tag, { tone: 'brand' }, T('settings.modelsFromProfile')) : null,
+              h('span', { className: 'rw-hint' }, T('role.family', { family: item.family || '—' })),
+              item.contextWindow ? h('span', { className: 'rw-hint' }, `${item.contextWindow}`) : null,
+              h('div', { className: 'rw-spacer' }),
+              // One button per unassigned role: the whole point is "assign THIS model
+              // to THAT role", which a per-model row expresses better than a per-role
+              // dropdown that lists the same models three times.
+              // A provider can advertise a model the account has not activated; the
+              // call then fails hours later. Probe before assigning.
+              h(Btn, {
+                size: 'sm',
+                kind: 'ghost',
+                disabled: busy || probing !== null,
+                title: T('role.probeHint'),
+                onClick: async () => {
+                  setProbing(`${item.provider}/${item.model}`)
+                  try {
+                    const result = await apiPost('models.probe', { route: { provider: item.provider, model: item.model } })
+                    setProbeResult({ key: `${item.provider}/${item.model}`, ok: result.ok === true, text: result.ok === true ? (result.reply || 'OK') : String(result.error ?? '') })
+                    toast(result.ok === true ? T('role.probeOk') : T('role.probeFail'), result.ok === true ? undefined : 'error')
+                  } catch (err) {
+                    toast(String(err.message ?? err), 'error')
+                  } finally {
+                    setProbing(null)
+                  }
+                },
+              }, probing === `${item.provider}/${item.model}` ? '…' : T('role.probe')),
+              MODEL_ROLE_LABELS.map(entry => {
+                const current = roles[entry.key]
+                const isCurrent = current?.provider === item.provider && current?.model === item.model
+                return h(Btn, {
+                  key: entry.key,
+                  size: 'sm',
+                  kind: isCurrent ? 'primary' : undefined,
+                  disabled: busy,
+                  title: T(entry.hintKey),
+                  onClick: () => assign(entry.key, isCurrent ? null : { provider: item.provider, model: item.model }),
+                }, `${T(entry.labelKey)}${isCurrent ? ' ✓' : ''}`)
+              })),
+            item.description ? h('div', { className: 'rw-hint', style: { marginTop: 3 } }, item.description) : null,
+            probeResult !== null && probeResult.key === `${item.provider}/${item.model}`
+              ? h('div', {
+                className: 'rw-hint',
+                style: {
+                  marginTop: 3,
+                  color: probeResult.ok ? undefined : 'var(--dsw-alias-state-error-primary)',
+                },
+              }, `${probeResult.ok ? '✓ ' : '✗ '}${String(probeResult.text).slice(0, 200)}`)
+              : null)))
+        )),
+        // The independence verdict belongs at the bottom: it depends on the pair, not
+        // on either row.
+        independence === null
+          ? null
+          : h('div', {
+            className: 'rw-banner',
+            'data-tone': independence.independent === true ? 'ok' : (independence.reason === 'same-route' ? 'error' : 'warn'),
+          },
+          h('div', null, independence.independent === true
+            ? T('role.independent')
+            : (independence.reason === 'same-route'
+              ? T('role.sameRoute')
+              : T('role.sameFamily', { family: independence.executorFamily ?? '—' }))),
+          h('div', { className: 'rw-hint', style: { marginTop: 3 } },
+            `${independence.executor?.provider ?? '—'}/${independence.executor?.model ?? '—'} → ${independence.reviewer?.provider ?? '—'}/${independence.reviewer?.model ?? '—'}`)),
+        h('div', { className: 'rw-col', style: { gap: 6 } },
+          MODEL_ROLE_LABELS.map(entry => {
+            const route = roles[entry.key]
+            return h('div', { key: entry.key, className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+              h('span', { className: 'rw-label', style: { minWidth: 110 } }, T(entry.labelKey)),
+              h('span', { className: 'rw-hint' },
+                route === undefined
+                  ? (entry.key === 'default' ? T('role.fromProfile') : T('role.useDefault'))
+                  : `${route.provider}/${route.model}`),
+              route === undefined || entry.key === 'default'
+                ? null
+                : h(Btn, { size: 'sm', kind: 'ghost', disabled: busy, onClick: () => assign(entry.key, null) }, T('role.clear')),
+              entry.key === 'reviewer' ? hint('reviewer') : null)
+          })))
+    }
+
     function SettingsView({ data, onSaved, toast, dirtyRef, initialToggleRows }) {
       const settings = data.settings
       const draft = SETTINGS_DRAFT ?? {
@@ -3247,6 +3456,7 @@ window.__ModuleLoader__.load({
             }, T('settings.reset')),
             h(Btn, { kind: 'primary', onClick: saveGroups, disabled: !groupsDirty || busy || groups.length === 0 },
               busy ? T('common.saving') : T('settings.groupsSave')))),
+        h(ModelRolesCard, { settings, toast, onSaved }),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.statusTitle')),
           h('div', { className: 'rw-kv' },

@@ -124,6 +124,9 @@ function actionHandler(service, ctx) {
       case 'executor.presets': return { ok: true, presets: await listPresets(ctx) }
       case 'executor.status': return { ok: true, ...executorAvailability(ctx) }
       case 'task.drive': return service.driveTask(payload.taskId, payload)
+      case 'models.list': return { ok: true, ...(await service.listModels()) }
+      case 'models.assign': return { ok: true, ...service.setModelRole(payload.role, payload.route ?? null) }
+      case 'models.probe': return { ok: true, ...(await service.probeModelRoute(payload.route ?? {})) }
       case 'task.confirm': return service.confirmPreflight(payload.taskId)
       case 'task.debug': return service.setDebugOptions(payload.taskId, payload.debug ?? payload)
       case 'task.run': return service.startRun(payload.taskId, payload)
@@ -193,7 +196,7 @@ function toolDefinition(service) {
           type: 'string',
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
-            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task', 'run_task', 'stop_run', 'run_status', 'confirm_preflight', 'set_debug_options',
+            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task', 'run_task', 'stop_run', 'run_status', 'confirm_preflight', 'set_debug_options', 'probe_model',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
             'inspect_project', 'import_project', 'project_workflows', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
@@ -345,6 +348,20 @@ function toolDefinition(service) {
             : service.t('h.tool.auditFail', {
               list: result.report.checks.filter(item => item.status === 'fail').map(item => item.label).join(service.t('h.tool.join')),
             }),
+        }
+      }
+      if (action === 'probe_model') {
+        const probed = await service.probeModelRoute({ provider: args?.provider, model: args?.model })
+        return {
+          ok: probed.ok === true,
+          provider: probed.provider ?? null,
+          model: probed.model ?? null,
+          error: probed.error ?? null,
+          summary: service.t('h.tool.modelProbe', {
+            result: probed.ok === true
+              ? `OK · ${probed.reply ?? ''}`
+              : `FAIL · ${String(probed.error ?? '').slice(0, 160)}`,
+          }),
         }
       }
       if (action === 'confirm_preflight') {

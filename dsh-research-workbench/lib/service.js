@@ -93,6 +93,9 @@ function workflowSignature(workflow) {
   })
 }
 
+/** The roles a model can be assigned to. Order matters: it is the page order. */
+export const MODEL_ROLE_KEYS = ['default', 'reviewer', 'judge']
+
 export class ResearchService {
   constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials, getAgentServices, resolveExecutorModel, logger, ctx, runExecutor, buildStagePrompt, readBrief }) {
     this.store = store
@@ -375,6 +378,13 @@ export class ResearchService {
       toggles: this.toggles(),
       modelRoute: this.db.settings.modelRoute ?? { provider: '', model: '' },
       resolvedRoute: this.resolveRoute(),
+      // What each role resolves to, plus whether the reviewer is really independent.
+      // The settings page shows this so a same-family reviewer is visible, not hidden.
+      modelRoles: MODEL_ROLE_KEYS.reduce((acc, role) => {
+        acc[role] = this.resolveRoute(role)
+        return acc
+      }, {}),
+      roleIndependence: this.roleIndependence(),
     }
   }
 
@@ -604,6 +614,8 @@ export class ResearchService {
             ? prompt.user
             : `${prompt.user}\n\n上次的回答不是合法 JSON。请只输出一个 JSON 对象，字段为 score（数字）、verdict（ready/almost/needs-work/despair/escalate/manual）、weaknesses（数组，每项含 severity/title/detail）。不要任何解释、不要 markdown 代码块、不要在字符串里使用未转义的换行。`,
           purpose: 'research-workbench/review',
+          // The reviewer role is what makes a cross-family review possible at all.
+          role: 'reviewer',
           maxTokens: budget,
         })
       } catch (error) {
@@ -658,8 +670,14 @@ export class ResearchService {
       verdict: parsed.verdict,
       weaknesses: parsed.weaknesses,
       tracePath,
-      // A different family is what makes the judgement independent.
-      independent: family !== familyOf(this.resolveExecutorModel?.() ?? ''),
+      // A different family is what makes the judgement independent. Both sides now
+      // come from real assigned routes: the old code compared against a model string
+      // that was never supplied, so this flag was silently always true.
+      independent: (() => {
+        const executor = this.resolveRoute('default')
+        if (executor === null) return false
+        return family !== familyOf(executor.model)
+      })(),
     }
     this.event(task, 'review', t('h.event.reviewed', {
       index: stage.index,
@@ -954,16 +972,230 @@ export class ResearchService {
 
   // --------------------------------------------------------------------- model
 
-  resolveRoute() {
-    const configured = this.db.settings.modelRoute ?? {}
-    if (configured.provider !== '' && configured.model !== '') {
-      return { provider: configured.provider, model: configured.model }
+  /**
+   * The routes assigned to each role, as `{ default, reviewer, judge }`.
+   *
+   * `default` also accepts the older `settings.modelRoute` shape, so a profile that
+   * only ever set one model keeps working.
+   */
+  modelRoles() {
+    const stored = this.db.settings?.modelRoles ?? {}
+    const legacy = this.db.settings?.modelRoute ?? {}
+    const out = {}
+    for (const role of MODEL_ROLE_KEYS) {
+      const entry = stored[role]
+      const provider = typeof entry?.provider === 'string' ? entry.provider.trim() : ''
+      const model = typeof entry?.model === 'string' ? entry.model.trim() : ''
+      if (provider !== '' && model !== '') out[role] = { provider, model }
     }
+    if (out.default === undefined
+      && typeof legacy.provider === 'string' && legacy.provider !== ''
+      && typeof legacy.model === 'string' && legacy.model !== '') {
+      out.default = { provider: legacy.provider, model: legacy.model }
+    }
+    return out
+  }
+
+  /**
+   * Make one minimal call to a route and report whether it really works.
+   *
+   * A provider can advertise a model that the account has not activated — the call
+   * then fails with something like `ModelNotOpen`. Without this check the user assigns
+   * such a model to a role, and the failure only appears mid-run, hours later. The
+   * probe is deliberately tiny: a few tokens, no tools, and the answer is discarded.
+   */
+  async probeModelRoute(route) {
+    const provider = asString(route?.provider, 200).trim()
+    const model = asString(route?.model, 200).trim()
+    if (provider === '' || model === '') throw new Error(this.t('h.err.modelRoleIncomplete'))
+    const llm = this.getLlm?.()
+    if (!this.llmAvailable()) return { ok: false, error: this.t('h.err.noLlm') }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error(this.t('h.err.modelTimeout'))), 30_000)
+    try {
+      let text = ''
+      let failure = null
+      const stream = llm.stream({
+        provider,
+        model,
+        messages: [{ role: 'user', content: [{ type: 'text', text: '只回复两个字：可以' }] }],
+        maxTokens: 16,
+        temperature: 0,
+        purpose: 'research-workbench/probe',
+        signal: controller.signal,
+      })
+      for await (const chunk of stream) {
+        if (chunk.type === 'text-delta') text += chunk.text
+        else if (chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted')) {
+          failure = chunk.reason.failure
+        }
+      }
+      if (failure !== null && failure !== undefined) {
+        const message = String(failure.message ?? this.t('h.err.modelFailed'))
+        if (/429|TooManyRequests|RateLimit|TPM/i.test(message)) throw new Error(this.t('h.err.modelRateLimited'))
+        throw new Error(message)
+      }
+      return { ok: true, provider, model, reply: text.trim().slice(0, 40) }
+    } catch (error) {
+      return { ok: false, provider, model, error: String(error?.message ?? error) }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** The route the surrounding profile would use, if it has one. */
+  profileDefaultRoute() {
     try {
       const selection = this.getDefaultSelection?.()
-      if (selection?.provider && selection?.model) return { provider: selection.provider, model: selection.model }
+      if (selection?.provider && selection?.model) {
+        return { provider: selection.provider, model: selection.model, fromProfile: true }
+      }
     } catch { /* no default selection */ }
     return null
+  }
+
+  /**
+   * Resolve the route for one role.
+   *
+   * An assigned role wins. Otherwise the role falls back to the `default` role, then
+   * to the profile's own default — and the reply always names the role it was asked
+   * for plus whether that was a fallback, so the caller can tell an assigned
+   * reviewer from one that quietly borrowed the executor's model.
+   */
+  resolveRoute(role = 'default') {
+    const roles = this.modelRoles()
+    const direct = roles[role]
+    if (direct !== undefined) {
+      return { provider: direct.provider, model: direct.model, role, fallback: false, fromProfile: false }
+    }
+    const base = roles.default ?? this.profileDefaultRoute()
+    if (base === null || base === undefined) return null
+    return {
+      provider: base.provider,
+      model: base.model,
+      role,
+      fallback: role !== 'default',
+      fromProfile: base.fromProfile === true,
+    }
+  }
+
+  /**
+   * Assign a role, or clear it with `route === null`.
+   *
+   * Refusing nothing here on purpose: the user may knowingly pick the same model for
+   * executor and reviewer. What the plugin must not do is pretend that is a
+   * cross-family review, so the independence warning is computed on read.
+   */
+  setModelRole(role, route) {
+    if (!MODEL_ROLE_KEYS.includes(role)) throw new Error(this.t('h.err.unknownModelRole', { role }))
+    const settings = this.db.settings ?? {}
+    const roles = { ...(settings.modelRoles ?? {}) }
+    if (route === null || route === undefined) {
+      delete roles[role]
+    } else {
+      const provider = asString(route.provider, 200).trim()
+      const model = asString(route.model, 200).trim()
+      if (provider === '' || model === '') throw new Error(this.t('h.err.modelRoleIncomplete'))
+      roles[role] = { provider, model }
+      // Keep the legacy single-route field in step so older code paths agree.
+      if (role === 'default') settings.modelRoute = { provider, model }
+    }
+    settings.modelRoles = roles
+    this.db.settings = settings
+    this.save()
+    return { ok: true, roles: this.modelRoles() }
+  }
+
+  /**
+   * Every model this profile can actually call, grouped by provider.
+   *
+   * `listModels` may talk to the provider, so each provider gets a short deadline and
+   * a failure is reported as an empty list rather than stalling the settings page.
+   */
+  async listModels() {
+    const llm = this.getLlm?.()
+    const roles = this.modelRoles()
+    const resolved = {}
+    for (const role of MODEL_ROLE_KEYS) resolved[role] = this.resolveRoute(role)
+    if (llm === undefined || llm === null) {
+      return { providers: [], models: [], roles: resolved, error: this.t('h.err.noLlm'), defaultSelection: null }
+    }
+    let providers = []
+    try {
+      providers = typeof llm.listProviders === 'function' ? (llm.listProviders() ?? []) : []
+    } catch { providers = [] }
+    const models = []
+    for (const provider of providers) {
+      const id = typeof provider === 'string' ? provider : String(provider?.id ?? '')
+      const name = typeof provider === 'string' ? provider : String(provider?.name ?? id)
+      if (id === '') continue
+      let list = []
+      try {
+        list = await Promise.race([
+          llm.listModels(id),
+          new Promise(resolve => setTimeout(() => resolve([]), 4000)),
+        ]) ?? []
+      } catch { list = [] }
+      for (const model of list) {
+        const modelId = String(model?.id ?? model ?? '').trim()
+        if (modelId === '') continue
+        models.push({
+          provider: id,
+          providerName: name,
+          model: modelId,
+          name: String(model?.name ?? modelId),
+          description: model?.description === undefined ? '' : String(model.description),
+          family: familyOf(modelId),
+          contextWindow: Number(model?.context?.contextWindow ?? model?.contextWindow ?? 0) || null,
+        })
+      }
+    }
+    // The route the profile itself would use, so the page can offer it when a
+    // provider advertises nothing (an adapter may know its models only via config).
+    let defaultSelection = null
+    try {
+      const selection = this.getDefaultSelection?.()
+      if (selection?.provider && selection?.model) {
+        defaultSelection = { provider: selection.provider, model: selection.model, family: familyOf(selection.model) }
+      }
+    } catch { defaultSelection = null }
+    return {
+      providers: providers.map(provider => ({
+        id: typeof provider === 'string' ? provider : String(provider?.id ?? ''),
+        name: typeof provider === 'string' ? provider : String(provider?.name ?? provider?.id ?? ''),
+      })),
+      models,
+      roles: resolved,
+      defaultSelection,
+      error: null,
+    }
+  }
+
+  /**
+   * Warn when the reviewer is not actually independent of the executor.
+   *
+   * This is the check that was missing: the old code compared against a model string
+   * that was never supplied, so `independent` was always true. Now both sides come
+   * from real routes, and the same-family case is reported instead of assumed away.
+   */
+  roleIndependence() {
+    const executor = this.resolveRoute('default')
+    const reviewer = this.resolveRoute('reviewer')
+    if (executor === null || reviewer === null) {
+      return { independent: null, executorFamily: null, reviewerFamily: null, reason: 'no-route' }
+    }
+    const executorFamily = familyOf(executor.model)
+    const reviewerFamily = familyOf(reviewer.model)
+    const sameRoute = executor.provider === reviewer.provider && executor.model === reviewer.model
+    return {
+      independent: !sameRoute && executorFamily !== reviewerFamily,
+      sameRoute,
+      executorFamily,
+      reviewerFamily,
+      executor: { provider: executor.provider, model: executor.model },
+      reviewer: { provider: reviewer.provider, model: reviewer.model },
+      reason: sameRoute ? 'same-route' : (executorFamily === reviewerFamily ? 'same-family' : 'ok'),
+    }
   }
 
   llmAvailable() {
@@ -971,10 +1203,10 @@ export class ResearchService {
     return llm !== undefined && llm !== null && typeof llm.stream === 'function'
   }
 
-  async callModel({ system, user, maxTokens = 3000, temperature = 0.1, purpose = 'research-workbench' }) {
+  async callModel({ system, user, maxTokens = 3000, temperature = 0.1, purpose = 'research-workbench', role = 'default' }) {
     const llm = this.getLlm?.()
     if (!this.llmAvailable()) throw new Error(this.t('h.err.noLlm'))
-    const route = this.resolveRoute()
+    const route = this.resolveRoute(role)
     if (route === null) throw new Error(this.t('h.err.noRoute'))
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new Error(this.t('h.err.modelTimeout'))), this.modelTimeoutMs)
@@ -1033,7 +1265,7 @@ export class ResearchService {
    * could not judge". Both failures are reported as `used: false` with the real
    * reason, so the UI never claims a judge verdict it does not have.
    */
-  async runJudge({ system, user, purpose }) {
+  async runJudge({ system, user, purpose, role = 'judge' }) {
     const t = makeT(this.uiLanguage())
     let lastError = null
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1041,7 +1273,7 @@ export class ResearchService {
         const strict = attempt === 0
           ? user
           : `${user}\n\n${t('h.judge.retryHint')}`
-        const answer = await this.callModel({ system, user: strict, purpose })
+        const answer = await this.callModel({ system, user: strict, purpose, role })
         const parsed = parseJudge(answer.text, t)
         return { used: true, model: answer.model, error: null, ...parsed }
       } catch (error) {
