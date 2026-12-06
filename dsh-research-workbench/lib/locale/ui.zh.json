@@ -212,6 +212,7 @@
   "h.err.credentialUnavailable": "宿主的凭据服务不可用，无法在这里保存。请到 DSH 设置里配置。",
   "h.err.credentialWriteFailed": "保存凭据失败：{detail}",
   "h.err.deleteRunning": "这些任务还在执行中，删掉会丢失进度：{list}。确认要删请勾选“已知会丢失进度”。",
+  "h.err.emptyAfterReasoning": "模型把 {maxTokens} tokens 的预算全部用于推理（{chars} 字符），没有产出任何回答。需要提高 maxTokens 后重试。",
   "h.err.emptyJudge": "校验子智能体没有返回内容",
   "h.err.entryMissing": "启动前还需要你填写：{list}。这些信息是第一个环节的输入，缺了它只能靠猜。",
   "h.err.escalateReasonRequired": "升级人工必须写明原因（至少 10 个字）。",

@@ -546,7 +546,9 @@ export class ResearchService {
       system: prompt.system,
       user: prompt.user,
       purpose: 'research-workbench/review',
-      maxTokens: 2000,
+      // 2000 was too tight: a reasoning model can spend the whole budget thinking and
+      // then emit no text at all, which surfaced as an empty review.
+      maxTokens: 4000,
     })
     // Parsing noise is the channel's problem, not the executor's. A malformed
     // verdict used to burn one of the stage's retries, which is how an overnight run
@@ -945,9 +947,15 @@ export class ResearchService {
         purpose,
         signal: controller.signal,
       })
+      let reasoningChars = 0
       for await (const chunk of stream) {
         if (chunk.type === 'text-delta') text += chunk.text
-        else if (chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted')) {
+        // Reasoning deltas count against maxTokens on reasoning models: a budget
+        // spent entirely on thinking yields an EMPTY answer, which is otherwise
+        // indistinguishable from a dead channel.
+        else if (chunk.type === 'reasoning-delta' || chunk.type === 'reasoning') {
+          reasoningChars += String(chunk.text ?? chunk.delta ?? '').length
+        } else if (chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.kind === 'aborted')) {
           failure = chunk.reason.failure
         }
       }
@@ -960,7 +968,13 @@ export class ResearchService {
         }
         throw new Error(message)
       }
-      if (text.trim() === '') throw new Error(this.t('h.err.emptyJudge'))
+      if (text.trim() === '') {
+        // Say which failure this is: a model that thought and ran out of budget needs a
+        // bigger maxTokens, not a retry; a silent channel needs a retry.
+        throw new Error(reasoningChars > 0
+          ? this.t('h.err.emptyAfterReasoning', { chars: reasoningChars, maxTokens })
+          : this.t('h.err.emptyJudge'))
+      }
       return { text, provider: route.provider, model: route.model }
     } finally {
       clearTimeout(timer)

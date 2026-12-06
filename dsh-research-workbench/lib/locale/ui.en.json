@@ -212,6 +212,7 @@
   "h.err.credentialUnavailable": "The host credential service is unavailable, so this cannot be saved here. Configure it in DSH settings.",
   "h.err.credentialWriteFailed": "Could not store the credential: {detail}",
   "h.err.deleteRunning": "These tasks are still running and would lose progress: {list}. Tick the acknowledgement to delete anyway.",
+  "h.err.emptyAfterReasoning": "The model spent its whole {maxTokens}-token budget on reasoning ({chars} chars) and produced no answer. Raise maxTokens and retry.",
   "h.err.emptyJudge": "The validator sub-agent returned nothing",
   "h.err.entryMissing": "Fill these in before starting: {list}. The first stage needs them; without them it can only guess.",
   "h.err.escalateReasonRequired": "Escalating needs a reason of at least 10 characters.",
