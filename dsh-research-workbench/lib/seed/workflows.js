@@ -281,7 +281,7 @@ const BASE_WORKFLOWS = [
  */
 export const ENTRY_INPUTS = {
   survey: [
-    { key: 'topic', label: '调研问题或方向', hint: '这次要弄清什么。一句话即可，后面由调研方案环节展开成提纲。', required: true, placeholder: '例如：县域产业园区闲置厂房的盘活路径' },
+    { key: 'topic', label: '调研问题或方向', hint: '这次要弄清什么。一句话即可，后面由调研方案环节展开成提纲。', required: true, placeholder: '例如：某市社区养老服务设施的使用率与堵点' },
     { key: 'goals', label: '调研目标', hint: '要回答的具体问题，用分号分隔。这些目标会被编号，最终报告的结论要一一对应。', required: true, placeholder: '例如：摸清闲置现状；找出主要堵点；提出三条可落地建议' },
     { key: 'vision', label: '调研设想', hint: '你对这次调研的大致设想，含初步判断与想走的路径。它会被当作待验证的假设，不会直接当结论。', required: true },
     { key: 'principles', label: '调研原则', hint: '四选一或多选，用分号分隔：领导关心原则（对准决策者当前要定的事）、中心工作原则（服务当前中心工作）、解决问题原则（落到能提建议的层面）、前瞻性原则（给趋势不只复述现状）。', required: true, placeholder: '例如：领导关心原则；解决问题原则' },
@@ -289,7 +289,7 @@ export const ENTRY_INPUTS = {
     { key: 'window', label: '时间窗', hint: '选填。数据与材料的时间范围，默认近三年。', required: false },
   ],
   litreview: [
-    { key: 'topic', label: '综述主题/问题与研究领域', hint: '写清综述要回答什么问题、落在哪个研究领域。领域越明确，过滤越准。', required: true, placeholder: '例如：湿法冶金中稀土萃取剂的选择性调控机制' },
+    { key: 'topic', label: '综述主题/问题与研究领域', hint: '写清综述要回答什么问题、落在哪个研究领域。领域越明确，过滤越准。', required: true, placeholder: '例如：大语言模型在代码生成任务上的评估方法' },
     { key: 'purpose', label: '写作目的', hint: '用分号分隔，可写多个。它会影响取舍：给决策者看偏应用与效果，学术综述偏方法与证据强度。', required: true, placeholder: '例如：梳理方法脉络；指出尚未解决的空白' },
     { key: 'keywords', label: '关键词与同义词', hint: '选填。中英文与常用缩写都给上，会直接影响检索式质量。', required: false },
     { key: 'scope', label: '学科范围与时间范围', hint: '选填。例如「材料化学；2015-2026」。', required: false },

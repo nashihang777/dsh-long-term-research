@@ -71,22 +71,22 @@ try {
   // A report that exercises the parts that actually break in conversion: Chinese
   // text, heading levels, a table, and a number that must survive verbatim.
   const markdown = [
-    '# 县域园区闲置资产盘活调研报告',
+    '# 社区养老服务设施使用情况调研报告',
     '',
     '## 一、基本情况',
     '',
-    '本次调研覆盖 12 个园区，闲置厂房面积 19.11 万平方米，闲置率 17.8%。',
+    '本次调研覆盖 12 个社区，养老床位 19.11 万张，使用率 17.8%。',
     '',
     '## 二、主要堵点',
     '',
-    '| 堵点 | 涉及园区数 |',
+    '| 堵点 | 涉及社区数 |',
     '|---|---|',
-    '| 产权不清 | 7 |',
-    '| 招商机制不顺 | 5 |',
+    '| 设施不足 | 7 |',
+    '| 运营人手缺 | 5 |',
     '',
     '## 三、建议',
     '',
-    '建议按产权先行、招商跟进、财政不新增投入三条原则推进。',
+    '建议按设施补强、运营跟进、财政不新增投入三条原则推进。',
   ].join('\n')
   writeFileSync(join(dir, 'REPORT.md'), markdown, 'utf8')
 
@@ -103,25 +103,25 @@ try {
     '\\usepackage{longtable}',
     '\\usepackage{graphicx}',
     '\\usepackage[margin=2.4cm]{geometry}',
-    '\\title{县域园区闲置资产盘活调研报告}',
+    '\\title{社区养老服务设施使用情况调研报告}',
     '\\date{2026-12-06}',
     '\\begin{document}',
     '\\maketitle',
     '\\tableofcontents',
     '\\newpage',
     '\\section{基本情况}',
-    '本次调研覆盖 12 个园区，闲置厂房面积 19.11 万平方米，闲置率 17.8\\%。',
+    '本次调研覆盖 12 个社区，养老床位 19.11 万张，使用率 17.8\\%。',
     '\\section{主要堵点}',
     '\\begin{tabular}{lr}',
     '\\toprule',
-    '堵点 & 涉及园区数 \\\\',
+    '堵点 & 涉及社区数 \\\\',
     '\\midrule',
-    '产权不清 & 7 \\\\',
-    '招商机制不顺 & 5 \\\\',
+    '设施不足 & 7 \\\\',
+    '运营人手缺 & 5 \\\\',
     '\\bottomrule',
     '\\end{tabular}',
     '\\section{建议}',
-    '建议按产权先行、招商跟进、财政不新增投入三条原则推进。',
+    '建议按设施补强、运营跟进、财政不新增投入三条原则推进。',
     '\\end{document}',
   ].join('\n')
   const texPath = join(dir, 'REPORT.tex')
@@ -165,17 +165,17 @@ try {
     'normal.font.name = "Times New Roman"',
     'normal.font.size = Pt(11)',
     'normal.element.rPr.rFonts.set(qn("w:eastAsia"), "等线")',
-    'doc.add_heading("县域园区闲置资产盘活调研报告", level=0)',
+    'doc.add_heading("社区养老服务设施使用情况调研报告", level=0)',
     'doc.add_heading("一、基本情况", level=1)',
-    'doc.add_paragraph("本次调研覆盖 12 个园区，闲置厂房面积 19.11 万平方米，闲置率 17.8%。")',
+    'doc.add_paragraph("本次调研覆盖 12 个社区，养老床位 19.11 万张，使用率 17.8%。")',
     'doc.add_heading("二、主要堵点", level=1)',
     'table = doc.add_table(rows=3, cols=2)',
     'table.style = "Table Grid"',
-    'for row, (a, b) in enumerate([("堵点", "涉及园区数"), ("产权不清", "7"), ("招商机制不顺", "5")]):',
+    'for row, (a, b) in enumerate([("堵点", "涉及社区数"), ("设施不足", "7"), ("运营人手缺", "5")]):',
     '    table.cell(row, 0).text = a',
     '    table.cell(row, 1).text = b',
     'doc.add_heading("三、建议", level=1)',
-    'doc.add_paragraph("建议按产权先行、招商跟进、财政不新增投入三条原则推进。")',
+    'doc.add_paragraph("建议按设施补强、运营跟进、财政不新增投入三条原则推进。")',
     'doc.save(out)',
     'doc2 = Document(out)',
     'print(json.dumps({',
@@ -243,7 +243,7 @@ try {
   if (pdfText !== '') {
     check('PDF 里的关键数字未被改写',
       pdfText.includes('19.11') && pdfText.includes('17.8'), '数字丢失')
-    check('PDF 里有中文标题', pdfText.includes('县域园区闲置资产盘活调研报告'))
+    check('PDF 里有中文标题', pdfText.includes('社区养老服务设施使用情况调研报告'))
   } else {
     // pdftotext is optional: say so rather than claim a check that did not run.
     console.log('SKIP  PDF 文本比对（本机无 pdftotext，用日志与文件大小代替校验）')

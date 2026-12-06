@@ -27,9 +27,9 @@ const dir = mkdtempSync(join(tmpdir(), 'rw-review-'))
 
 try {
   // --- families ----------------------------------------------------------
-  check('识别 deepseek 族', familyOf('deepseek-v4-1-flash') === 'deepseek')
-  check('识别 glm 族', familyOf('glm-5-3-flash-260828') === 'glm')
-  check('识别 doubao 族', familyOf('doubao-seed-2-1-pro') === 'doubao')
+  check('识别 deepseek 族', familyOf('deepseek-v4') === 'deepseek')
+  check('识别 glm 族', familyOf('glm-4') === 'glm')
+  check('识别 doubao 族', familyOf('doubao-pro') === 'doubao')
   check('识别 minimax 族', familyOf('MiniMax-Text-01') === 'minimax')
   check('不认识的路由记为 unknown', familyOf('some-other-model') === 'unknown')
   check('familyOf 对空值不抛错', familyOf(undefined) === 'unknown')

@@ -29,7 +29,7 @@ function check(label, condition, detail) {
 
 const dirs = []
 
-function makeService({ defaultSelection = { provider: 'volcengine', model: 'deepseek-v4-1-flash' }, models = {} } = {}) {
+function makeService({ defaultSelection = { provider: 'provider-a', model: 'deepseek-v4' }, models = {} } = {}) {
   // Each case gets its own store: settings are persisted state, so sharing one
   // directory would let case 3's assignment leak into case 4's baseline.
   const dir = mkdtempSync(join(tmpdir(), 'rw-roles-'))
@@ -69,7 +69,7 @@ try {
   {
     const service = makeService()
     const reviewer = service.resolveRoute('reviewer')
-    check('未分配时 reviewer 回落到 default', reviewer.model === 'deepseek-v4-1-flash', JSON.stringify(reviewer))
+    check('未分配时 reviewer 回落到 default', reviewer.model === 'deepseek-v4', JSON.stringify(reviewer))
     check('回落被标记为 fallback', reviewer.fallback === true)
     check('角色名被带出来', reviewer.role === 'reviewer', reviewer.role)
   }
@@ -77,11 +77,11 @@ try {
   // --- 3. assigning a role sticks and stops the fallback ----------------
   {
     const service = makeService()
-    service.setModelRole('reviewer', { provider: 'openai', model: 'gpt-5-codex' })
+    service.setModelRole('reviewer', { provider: 'provider-c', model: 'gpt-5-codex' })
     const reviewer = service.resolveRoute('reviewer')
     check('reviewer 用上了被分配的模型', reviewer.model === 'gpt-5-codex', reviewer.model)
     check('分配后不再是回落', reviewer.fallback === false)
-    check('default 没有被牵连', service.resolveRoute('default').model === 'deepseek-v4-1-flash')
+    check('default 没有被牵连', service.resolveRoute('default').model === 'deepseek-v4')
     check('设置里能读回三个角色', Object.keys(service.settingsView().modelRoles).length === 3)
   }
 
@@ -97,7 +97,7 @@ try {
   // --- 5. same family, different model is still not independent ---------
   {
     const service = makeService()
-    service.setModelRole('reviewer', { provider: 'volcengine', model: 'deepseek-v4-1-pro' })
+    service.setModelRole('reviewer', { provider: 'provider-a', model: 'deepseek-v4-pro' })
     const verdict = service.roleIndependence()
     check('同族不同模型不算独立', verdict.independent === false, JSON.stringify(verdict))
     check('原因写明同族', verdict.reason === 'same-family', verdict.reason)
@@ -108,7 +108,7 @@ try {
   // --- 6. a different family is independent -----------------------------
   {
     const service = makeService()
-    service.setModelRole('reviewer', { provider: 'anthropic', model: 'claude-sonnet-4-5' })
+    service.setModelRole('reviewer', { provider: 'provider-b', model: 'claude-sonnet' })
     const verdict = service.roleIndependence()
     check('不同家族才算独立', verdict.independent === true, JSON.stringify(verdict))
     check('不同家族时 reason 为 ok', verdict.reason === 'ok', verdict.reason)
@@ -117,11 +117,11 @@ try {
   // --- 7. clearing a role returns it to the fallback --------------------
   {
     const service = makeService()
-    service.setModelRole('judge', { provider: 'openai', model: 'gpt-5-codex' })
+    service.setModelRole('judge', { provider: 'provider-c', model: 'gpt-5-codex' })
     check('judge 被分配', service.resolveRoute('judge').model === 'gpt-5-codex')
     service.setModelRole('judge', null)
     check('清除后 judge 回落到 default', service.resolveRoute('judge').fallback === true)
-    check('清除后不再存该角色', service.settingsView().modelRoles.judge.model === 'deepseek-v4-1-flash')
+    check('清除后不再存该角色', service.settingsView().modelRoles.judge.model === 'deepseek-v4')
   }
 
   // --- 8. bad input is refused, not stored -----------------------------
@@ -137,7 +137,7 @@ try {
   // --- 9. the reviewer call really uses the reviewer route --------------
   {
     const service = makeService()
-    service.setModelRole('reviewer', { provider: 'anthropic', model: 'claude-sonnet-4-5' })
+    service.setModelRole('reviewer', { provider: 'provider-b', model: 'claude-sonnet' })
     const snapshot = service.snapshot()
     const workflow = snapshot.workflows.find(item => item.key === 'survey')
     const folder = mkdtempSync(join(tmpdir(), 'rw-roles-proj-'))
@@ -164,7 +164,7 @@ try {
     } catch { /* the stub answer may not parse for this stage; the call is what matters */ }
     const reviewCall = service.calls.find(call => call.purpose === 'research-workbench/review')
     check('评审调用走 reviewer 角色',
-      reviewCall?.provider === 'anthropic' && reviewCall?.model === 'claude-sonnet-4-5',
+      reviewCall?.provider === 'provider-b' && reviewCall?.model === 'claude-sonnet',
       JSON.stringify(reviewCall))
     rmSync(folder, { recursive: true, force: true })
   }
@@ -172,23 +172,23 @@ try {
   // --- 10. the judge call uses the judge route -------------------------
   {
     const service = makeService()
-    service.setModelRole('judge', { provider: 'openai', model: 'gpt-5-codex' })
+    service.setModelRole('judge', { provider: 'provider-c', model: 'gpt-5-codex' })
     let usedJudge = null
     try {
       await service.runJudge({ system: 's', user: 'u', purpose: 'research-workbench/validate' })
     } catch { /* parsing may fail; the route is what we assert */ }
     usedJudge = service.calls.find(call => call.purpose === 'research-workbench/validate')
     check('校验子智能体走 judge 角色',
-      usedJudge?.provider === 'openai' && usedJudge?.model === 'gpt-5-codex',
+      usedJudge?.provider === 'provider-c' && usedJudge?.model === 'gpt-5-codex',
       JSON.stringify(usedJudge))
     check('校验不再借用 default 路由',
-      usedJudge?.model !== 'deepseek-v4-1-flash', usedJudge?.model)
+      usedJudge?.model !== 'deepseek-v4', usedJudge?.model)
   }
 
   // --- 11. the model list groups provider + advertised models ---------
   {
     const service = makeService({
-      models: { volcengine: ['deepseek-v4-1-flash', 'deepseek-v4-1-pro'], anthropic: ['claude-sonnet-4-5'] },
+      models: { 'provider-a': ['deepseek-v4', 'deepseek-v4-pro'], 'provider-b': ['claude-sonnet'] },
     })
     const listed = await service.listModels()
     check('列出了所有 provider', listed.providers.length === 2, JSON.stringify(listed.providers))
@@ -196,7 +196,7 @@ try {
     check('每个模型带 family', listed.models.every(item => typeof item.family === 'string' && item.family !== ''),
       JSON.stringify(listed.models.map(item => item.family)))
     check('带上了 profile 默认模型以便无广告时也能选',
-      listed.defaultSelection?.model === 'deepseek-v4-1-flash', JSON.stringify(listed.defaultSelection))
+      listed.defaultSelection?.model === 'deepseek-v4', JSON.stringify(listed.defaultSelection))
     check('带回了三个角色的解析结果', Object.keys(listed.roles).length === 3)
   }
 
@@ -224,9 +224,14 @@ try {
 {
   // A provider can advertise a model the account has not activated. Probing before
   // assigning is what turns "hours later, mid-run" into "right now, in the list".
+  //
+  // The stub answers, so this suite never calls a live provider: a test that needs
+  // one specific account's activated models is not a test, it is a machine check
+  // that fails on everyone else's laptop.
   const ok = makeService()
-  const good = await ok.probeModelRoute({ provider: 'volcengine', model: 'deepseek-v4-1-flash' })
+  const good = await ok.probeModelRoute({ provider: 'provider-a', model: 'deepseek-v4' })
   check('可用模型探测通过', good.ok === true, JSON.stringify(good))
+  check('探测把回答文本带回来', typeof good.reply === 'string', String(good.reply))
 
   const failing = makeService()
   failing.getLlm = () => ({
@@ -234,10 +239,10 @@ try {
       yield { type: 'finish', reason: { kind: 'error', failure: { message: '404 ModelNotOpen: account has not activated glm', code: 'NOT_FOUND' } } }
     })(),
   })
-  const bad = await failing.probeModelRoute({ provider: 'volcengine', model: 'glm-5-4-261123' })
+  const bad = await failing.probeModelRoute({ provider: 'provider-a', model: 'glm-4' })
   check('未开通的模型探测失败', bad.ok === false)
   check('探测把 provider 的原始报错带回来', /ModelNotOpen/.test(String(bad.error)), bad.error)
-  check('探测结果里带上了路由信息', bad.provider === 'volcengine' && bad.model === 'glm-5-4-261123')
+  check('探测结果里带上了路由信息', bad.provider === 'provider-a' && bad.model === 'glm-4')
 
   const noRoute = await ok.probeModelRoute({ provider: '', model: '' })
     .then(() => null)
@@ -249,11 +254,11 @@ try {
 {
   // The recorded flag must come from the real pair, not from a model string that was
   // never supplied: that bug made every review look independent.
-  const service = makeService({ models: { volcengine: ['deepseek-v4-1-flash'] } })
-  service.setModelRole('reviewer', { provider: 'volcengine', model: 'deepseek-v4-1-flash' })
+  const service = makeService({ models: { 'provider-a': ['deepseek-v4'] } })
+  service.setModelRole('reviewer', { provider: 'provider-a', model: 'deepseek-v4' })
   const verdict = service.roleIndependence()
   check('同模型时 independent 为 false', verdict.independent === false)
-  service.setModelRole('reviewer', { provider: 'volcengine', model: 'doubao-seed-2-1-pro' })
+  service.setModelRole('reviewer', { provider: 'provider-a', model: 'doubao-pro' })
   check('换族后 independent 为 true', service.roleIndependence().independent === true)
   check('两族名称都被报告',
     service.roleIndependence().executorFamily === 'deepseek'

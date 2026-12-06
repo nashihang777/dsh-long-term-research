@@ -1,8 +1,10 @@
 /** Live check: one real single-channel review, with backoff for provider TPM limits. */
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
-const folder = 'F:\\trae_solo_data\\dsh-long-term-research\\rw-review-live'
+const folder = join(mkdtempSync(join(tmpdir(), 'rw-review-live-')), 'proj')
 const ATTEMPTS = 4
 const WAIT_MS = 25_000
 

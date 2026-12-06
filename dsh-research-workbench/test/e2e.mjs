@@ -14,9 +14,13 @@ function entryFor(workflow) {
   return entry
 }
 const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
-const FOLDER_ROOT = 'F:\\trae_solo_data\\dsh-long-term-research'
+// Scratch work goes to the OS temp directory, not to wherever this checkout happens to
+// sit: a hard-coded personal path in a shared repo leaks the author's disk layout and
+// breaks for anyone else.
+const FOLDER_ROOT = mkdtempSync(join(tmpdir(), 'rw-e2e-'))
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const folder = join(FOLDER_ROOT, 'rw-e2e-scratch')
@@ -178,14 +182,14 @@ try {
   const accepted = await post('task.stage.accept', {
     taskId: parent.taskId,
     index: 1,
-    reviewer: '异族评审 glm-5-4',
+    reviewer: '异族评审 cross-family',
     verdictId: 'manual-e2e-01',
   })
   check('带裁决把手可以验收', accepted.ok === true, accepted.error)
   check('验收后环节状态为 accepted', accepted.task?.stages?.[0]?.status === 'accepted',
     accepted.task?.stages?.[0]?.status)
   check('验收记录了审阅人与裁决编号',
-    accepted.task?.stages?.[0]?.verdict?.reviewer === '异族评审 glm-5-4'
+    accepted.task?.stages?.[0]?.verdict?.reviewer === '异族评审 cross-family'
     && accepted.task?.stages?.[0]?.verdict?.id === 'manual-e2e-01')
   check('验收后推进到下一环节', accepted.task?.stages?.[1]?.status === 'running',
     accepted.task?.stages?.[1]?.status)

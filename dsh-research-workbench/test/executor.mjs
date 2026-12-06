@@ -34,11 +34,11 @@ function makeCtx(services) {
 
 // --- route resolution ------------------------------------------------------
 const withRoute = makeCtx({
-  agentDefaultModel: { currentSelection: () => ({ provider: 'volcengine', model: 'deepseek-v4-1-flash' }) },
+  agentDefaultModel: { currentSelection: () => ({ provider: 'provider-a', model: 'deepseek-v4' }) },
 })
 check('默认模型路由能被读出',
-  resolveExecutorRoute(withRoute)?.provider === 'volcengine'
-  && resolveExecutorRoute(withRoute)?.model === 'deepseek-v4-1-flash')
+  resolveExecutorRoute(withRoute)?.provider === 'provider-a'
+  && resolveExecutorRoute(withRoute)?.model === 'deepseek-v4')
 
 check('没有默认模型服务时返回 null', resolveExecutorRoute(makeCtx({})) === null)
 check('路由缺 model 时返回 null',
