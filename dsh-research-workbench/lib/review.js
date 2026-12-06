@@ -34,7 +34,7 @@ export function familyOf(model) {
   return 'unknown'
 }
 
-export function buildReviewPrompt({ stage, skill, contracts, outputLanguage, artifacts }) {
+export function buildReviewPrompt({ stage, skill, contracts, outputLanguage, artifacts, ledger }) {
   const system = [
     '你是独立评审者，负责对一个已完成的研究环节打分并裁决。你没有工具，只能读下面的材料。',
     '判据只有三条：产物是否支撑结论、摘要里的数字是否可回溯、验收断言是否真的满足。',
@@ -45,6 +45,9 @@ export function buildReviewPrompt({ stage, skill, contracts, outputLanguage, art
     '只输出一个 JSON 对象，不要 markdown 代码块：',
     '{"score":number,"verdict":"...","weaknesses":[{"severity":"blocking"|"important"|"minor","title":"...","detail":"..."}],"notes":["..."]}',
     `用${outputLanguage ?? '中文'}写 weaknesses 的 title 与 detail。`,
+    // Without this the reviewer keeps filing "cannot verify who signed off" as a
+    // blocking defect, because it only sees the artifact and cannot see the gate.
+    '「门禁事实」一节由插件自己记录，是可信的客观事实：凡在那里已给出的事项，不要再判为「无法核验」。',
   ].join('\n')
   const artifactLines = artifacts.length === 0
     ? '（没有登记产物）'
@@ -66,6 +69,18 @@ export function buildReviewPrompt({ stage, skill, contracts, outputLanguage, art
     `评审裁决：${contracts.review || '（空）'}`,
     `约束契约：${contracts.acceptance || '（空）'}`,
     `结束条件：${contracts.exit || '（空）'}`,
+    '',
+    // Facts only the plugin knows. Handing them over is what lets the reviewer
+    // judge the work instead of judging whether the work is verifiable.
+    '门禁事实（插件记录，可信）：',
+    `- 环节序号：${stage.index}`,
+    `- 评审轮次：${Number(ledger?.reviewRounds ?? 0)} / 上限 ${Number(ledger?.maxRounds ?? 2)}`,
+    `- 重做次数：${Number(ledger?.attempts ?? 0)} / 上限 ${Number(ledger?.maxAttempts ?? 3)}`,
+    `- 确定性审计：${ledger?.auditOk === true ? '已通过' : (ledger?.auditOk === false ? '未通过' : '尚未运行')}`,
+    `- 签收主体（本环节由谁判 accepted）：${ledger?.signer === 'review' ? '异族评审（即你）' : '确定性审计'}`,
+    `- 判定记录位置：${ledger?.verdictPath || '.research/verdicts/<环节序号>-<技能key>.json'}`,
+    `- 门禁日志：${ledger?.gateLogPath || '.research/gate.log.jsonl'}`,
+    `- 产物数：${Array.isArray(artifacts) ? artifacts.length : 0}`,
     '',
     '请按上面的 JSON 格式给出裁决。',
   ].join('\n')

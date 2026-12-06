@@ -120,5 +120,43 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
+// --- the reviewer must be told what the plugin already knows -------------
+//
+// A real run filed two blocking defects that were about bookkeeping the reviewer
+// could not see ("cannot verify the signer", "round counts are only the executor's
+// claim"). Handing over the ledger is what turns those into checkable facts.
+{
+  const prompt = buildReviewPrompt({
+    stage: { index: 5, title: '修订与复评收敛', skillKey: 'rh-doc-revise', summary: '摘要内容' },
+    skill: { key: 'rh-doc-revise', description: '技能说明', content: '## 验收断言\n- 断言一\n\n## 产物\nx' },
+    contracts: { review: '评审契约', acceptance: '约束契约', exit: '结束契约' },
+    outputLanguage: '中文',
+    artifacts: [{ path: 'C:\\p\\out.md', note: '交付稿' }],
+    ledger: {
+      reviewRounds: 1, maxRounds: 2, attempts: 2, maxAttempts: 3,
+      auditOk: true, signer: 'review',
+      verdictPath: 'C:\\p\\.research\\verdicts\\05-rh-doc-revise.json',
+      gateLogPath: 'C:\\p\\.research\\gate.log.jsonl',
+    },
+  })
+  check('提示词包含门禁事实一节', prompt.user.includes('门禁事实'))
+  check('提示词写明评审轮次与上限',
+    prompt.user.includes('评审轮次：1 / 上限 2'), prompt.user.slice(0, 200))
+  check('提示词写明重做次数与上限', prompt.user.includes('重做次数：2 / 上限 3'))
+  check('提示词写明审计已通过', prompt.user.includes('确定性审计：已通过'))
+  check('提示词写明签收主体', prompt.user.includes('异族评审'))
+  check('提示词给出判定记录与门禁日志位置',
+    prompt.user.includes('05-rh-doc-revise.json') && prompt.user.includes('gate.log.jsonl'))
+  check('系统提示要求不得把已给出的事实判为无法核验',
+    prompt.system.includes('不要再判为「无法核验」'))
+  // No ledger must still work: older tasks or an ad-hoc review.
+  const bare = buildReviewPrompt({
+    stage: { index: 1, title: 'x', skillKey: 'k', summary: 's' },
+    skill: null, contracts: {}, outputLanguage: '中文', artifacts: [],
+  })
+  check('没有门禁事实时提示词仍然可用', bare.user.includes('请按上面的 JSON 格式给出裁决'))
+  check('没有门禁事实时给出默认路径', bare.user.includes('verdicts'))
+}
+
 console.log(failures === 0 ? '\nREVIEW OK' : `\nREVIEW FAILURES ${failures}`)
 process.exit(failures === 0 ? 0 : 1)

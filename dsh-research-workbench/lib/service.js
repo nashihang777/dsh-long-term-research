@@ -538,7 +538,27 @@ export class ResearchService {
     }
 
     const artifacts = Array.isArray(stage.artifacts) ? stage.artifacts : []
-    const prompt = buildReviewPrompt({ stage, skill, contracts, outputLanguage, artifacts })
+    const judgePolicy = this.stagePolicyOf(task)
+    const prompt = buildReviewPrompt({
+      stage,
+      skill,
+      contracts,
+      outputLanguage,
+      artifacts,
+      // Only the plugin knows these. Without them the reviewer files "cannot verify
+      // who signed off" and "round counts are only the executor's claim" as blocking
+      // defects — both were observed on a real run of stage 5.
+      ledger: {
+        reviewRounds: Number(stage.reviewRounds ?? 0),
+        maxRounds: judgePolicy.maxRounds,
+        attempts: Number(stage.attempts ?? 0),
+        maxAttempts: judgePolicy.maxAttempts,
+        auditOk: stage.audit?.ok ?? null,
+        signer: judgePolicy.signers?.[stage.index - 1] ?? 'audit',
+        verdictPath: `${task.folder}/.research/verdicts/${String(stage.index).padStart(2, '0')}-${stage.skillKey}.json`,
+        gateLogPath: `${task.folder}/.research/gate.log.jsonl`,
+      },
+    })
     const at = nowIso()
     const route = this.resolveRoute()
     if (route === null) throw new Error(t('h.err.noRoute'))
