@@ -110,14 +110,26 @@ try {
 
   // --- 5. Finishing a stage, then forking for real ------------------------
   const parentReport = await post('task.validate', { taskId: parent.taskId })
-  // The judge may legitimately raise blocking risks for a bare two-skill chain
-  // (no audit step). Warnings are the user's call, so acknowledge when needed
-  // and verify that the start is refused until that acknowledgement lands.
+  // Both execution modes sit behind one gate: the checklist must be CONFIRMED.
+  // Acknowledge first when the judge raised blocking risks (that is the user
+  // accepting them), then confirm, then start.
   if (parentReport.report.ok !== true) {
-    const refused = await post('task.start', { taskId: parent.taskId })
-    check('有阻断风险时未确认不能开始', refused.ok === false, refused.error)
-    await post('task.acknowledge', { taskId: parent.taskId })
+    const refusedUnacknowledged = await post('task.start', { taskId: parent.taskId })
+    check('有阻断风险时未接受风险不能开始',
+      refusedUnacknowledged.ok === false, refusedUnacknowledged.error)
+    const ack = await post('task.acknowledge', { taskId: parent.taskId })
+    check('接受风险成功', ack.ok === true, ack.error)
   }
+  // Confirmation is what unlocks starting; acknowledging risks alone is not enough.
+  const refusedUnconfirmed = await post('task.start', { taskId: parent.taskId })
+  check('只接受风险不足以开始，必须先确认校验',
+    refusedUnconfirmed.ok === false && /确认/.test(String(refusedUnconfirmed.error ?? '')),
+    refusedUnconfirmed.error)
+  const refusedRunUnconfirmed = await post('task.run', { taskId: parent.taskId })
+  check('未确认时自动执行也被拒',
+    refusedRunUnconfirmed.ok === false, refusedRunUnconfirmed.reason ?? refusedRunUnconfirmed.error)
+  const confirmed = await post('task.confirm', { taskId: parent.taskId })
+  check('确认校验通过', confirmed.ok === true, confirmed.error)
   const started = await post('task.start', { taskId: parent.taskId })
   check('确认后可以开始', started.ok === true, started.error)
 
@@ -199,6 +211,7 @@ try {
   if (draft2.task?.workflowId) cleanup.workflows.push(draft2.task.workflowId)
   const rv = await post('task.validate', { taskId: draft2.taskId })
   if (rv.report.ok !== true) await post('task.acknowledge', { taskId: draft2.taskId })
+  await post('task.confirm', { taskId: draft2.taskId })
   await post('task.start', { taskId: draft2.taskId })
   await post('task.stage.complete', { taskId: draft2.taskId, index: 1, summary: '只留一句摘要，没有产物' })
   const resumed = await post('task.resume', { taskId: draft2.taskId })
