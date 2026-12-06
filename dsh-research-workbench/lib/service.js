@@ -113,6 +113,10 @@ export class ResearchService {
     this.driving = new Set()
     // Detached autonomous runs, keyed by task id.
     this.runs = new Map()
+    // True while an executor agent is running: gate actions are refused then, so an
+    // agent cannot audit, review or accept its own work. Observed in a real run:
+    // the stage-4 agent called review_stage (needs-work), then accept_stage.
+    this.executorActing = false
     this.getLlm = getLlm
     this.getDefaultSelection = getDefaultSelection
     this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
@@ -495,6 +499,7 @@ export class ResearchService {
    * `acceptStage` can require a real review rather than a self-declared one.
    */
   async reviewStage(taskId, payload = {}) {
+    this.assertNotExecutor('review_stage')
     const task = this.findTask(taskId)
     const index = Number(payload.index)
     const stage = this.stageOf(task, index)
@@ -2215,6 +2220,8 @@ export class ResearchService {
     this.event(task, 'drive', t('h.event.driving', { index: stage.index, title: stage.title }))
     this.save()
     let report = null
+    // While the agent runs, gate actions are refused: it reports, the runner decides.
+    this.executorActing = true
     try {
       report = await this.runExecutor({
         ctx: this.ctx,
@@ -2228,6 +2235,7 @@ export class ResearchService {
     } catch (error) {
       report = { ok: false, reason: 'executor-threw', detail: String(error?.message ?? error) }
     } finally {
+      this.executorActing = false
       this.driving.delete(taskId)
     }
 
@@ -2310,6 +2318,7 @@ export class ResearchService {
 
   /** Deterministic audit of one stage; stores the report on the stage. */
   auditStage(taskId, index) {
+    this.assertNotExecutor('audit_stage')
     const task = this.findTask(taskId)
     const stage = (task.stages ?? []).find(item => item.index === Number(index))
     if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
@@ -2361,6 +2370,7 @@ export class ResearchService {
    * "self-reported done" from being mistaken for progress.
    */
   acceptStage(taskId, payload = {}) {
+    this.assertNotExecutor('accept_stage')
     const task = this.findTask(taskId)
     const index = Number(payload.index)
     const stage = this.stageOf(task, index)
@@ -2446,6 +2456,7 @@ export class ResearchService {
    * is either dead prose or an unbounded rewrite loop.
    */
   reopenStage(taskId, payload = {}) {
+    this.assertNotExecutor('reopen_stage')
     const task = this.findTask(taskId)
     const stage = this.stageOf(task, payload.index)
     const reason = asString(payload.reason, 1000).trim()
@@ -2540,6 +2551,7 @@ export class ResearchService {
   /** Clear an escalation after a human dealt with it, returning the stage to a
    * workable state (running) without spending an attempt. */
   resolveEscalation(taskId, payload = {}) {
+    this.assertNotExecutor('resolve_escalation')
     const task = this.findTask(taskId)
     const stage = this.stageOf(task, payload.index)
     if (stage.escalation === null || stage.escalation === undefined) {
@@ -2565,6 +2577,18 @@ export class ResearchService {
     })
     this.save()
     return { ok: true, task: this.fullTask(task) }
+  }
+
+  /**
+   * Refuse gate actions while an executor agent is the caller.
+   *
+   * The executor may report (`complete_stage`) or give up (`escalate_stage`), but it
+   * may never audit, review, reopen or accept: that would let a stage sign off its
+   * own work. The runner itself calls these methods with the flag cleared.
+   */
+  assertNotExecutor(action) {
+    if (this.executorActing !== true) return
+    throw new Error(this.t('h.err.executorCannotGate', { action }))
   }
 
   /** Move to the next open stage, or complete the task. */

@@ -20,6 +20,12 @@ import { listPresets, readBrief, runStageExecutor, stagePrompt, executorAvailabi
 
 export const inject = ['tools']
 
+// Gate actions the autonomous runner performs itself; an executor agent calling them
+// while a run is live would be signing off its own work.
+const RUNNER_OWNED_ACTIONS = new Set([
+  'audit_stage', 'review_stage', 'accept_stage', 'reopen_stage', 'resolve_escalation',
+])
+
 const VERSION = '0.1.0'
 
 function resolveDataDir(config) {
@@ -237,6 +243,27 @@ function toolDefinition(service) {
     },
     async execute(args) {
       const action = String(args?.action ?? '')
+      // While the autonomous runner drives a task, the executor agent may only
+      // REPORT. Auditing, reviewing and accepting belong to the runner, otherwise an
+      // agent can sign off its own work: that was observed in a real run, where the
+      // stage-4 agent called review_stage, got `needs-work`, then called
+      // accept_stage itself and bypassed the gate entirely.
+      //
+      // Escalation stays allowed: giving up honestly is a legitimate executor act.
+      if (RUNNER_OWNED_ACTIONS.has(action)) {
+        const drivenTaskId = String(args?.taskId ?? '')
+        if (drivenTaskId !== '') {
+          try {
+            if (service.runStatus(drivenTaskId).running === true) {
+              return {
+                ok: false,
+                summary: service.t('h.tool.runnerOwnsGates'),
+                reason: 'runner-owns-gates',
+              }
+            }
+          } catch { /* unknown task falls through to the normal error */ }
+        }
+      }
       if (action === 'overview') {
         const snapshot = service.snapshot()
         return {

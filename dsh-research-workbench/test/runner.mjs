@@ -318,6 +318,70 @@ async function settle(service, taskId, timeoutMs = 8000) {
   check('再次恢复时无事可做', service.recoverInterruptedRuns() === 0)
 }
 
+// --- 12. the runner refuses to accept a stage its own review rejected ------
+{
+  // Reproduces a real failure: an executor agent called review_stage, got
+  // `needs-work`, then called accept_stage itself. The runner must never let a
+  // rejected content stage reach accepted.
+  const service = makeService({ reviewVerdicts: Array.from({ length: 12 }, () => 'needs-work') })
+  const { taskId } = await prepare(service)
+  service.startRun(taskId, { backoffMs: 10 })
+  await settle(service, taskId, 20000)
+  const task = service.findTask(taskId)
+  const contentStage = task.stages[2]
+  check('评审一直是 needs-work 时第 3 环不会 accepted',
+    contentStage.status !== 'accepted', contentStage.status)
+  check('用尽重做后升级人工', contentStage.status === 'escalated', contentStage.status)
+  check('未被评审通过就通过的内容环节数为零',
+    task.stages.filter(stage => stage.status === 'accepted' && stage.review?.verdict === 'needs-work').length === 0,
+    task.stages.map(stage => `${stage.index}:${stage.status}/${stage.review?.verdict ?? '-'}`).join(' '))
+}
+
+// --- 13. an executor cannot sign off its own stage -----------------------
+{
+  // The real incident: the stage-4 agent called review_stage (needs-work) and then
+  // accept_stage, bypassing the runner. The service must refuse gate actions while
+  // the executor is acting; only complete_stage / escalate_stage are its business.
+  const service = makeService()
+  const { taskId } = await prepare(service)
+  const attempted = []
+  service.runExecutor = async ({ task, stage }) => {
+    const file = join(task.folder, `GATE_${stage.index}.md`)
+    writeFileSync(file, `# ${stage.title}\n\n内容内容内容内容内容内容内容内容内容。数字 42 来自台账 A-01。\n`, 'utf8')
+    service.completeStage(task.id, {
+      index: stage.index,
+      summary: `完成第 ${stage.index} 环：产出文件并写明依据与口径，产物为 GATE_${stage.index}.md。`,
+      artifacts: [{ path: file }],
+    })
+    // Now try to sign itself off, the way the real agent did. reviewStage is
+    // stubbed in this harness, so its guard is checked through the shared method
+    // below; the other four are the real service methods.
+    for (const action of ['audit_stage', 'review_stage', 'accept_stage', 'reopen_stage', 'resolve_escalation']) {
+      try {
+        if (action === 'audit_stage') service.auditStage(task.id, stage.index)
+        else if (action === 'review_stage') service.assertNotExecutor('review_stage')
+        else if (action === 'accept_stage') service.acceptStage(task.id, { index: stage.index, reviewer: 'self', verdictId: 'self-1' })
+        else if (action === 'reopen_stage') service.reopenStage(task.id, { index: stage.index, reason: '自我放行尝试，理由足够长' })
+        else service.resolveEscalation(task.id, { index: stage.index, reason: '自我放行尝试，理由足够长' })
+        attempted.push(`${action}:allowed`)
+      } catch (error) {
+        attempted.push(`${action}:refused`)
+      }
+    }
+    return { ok: true, stopped: 'idle', rateLimited: false, tookMs: 1 }
+  }
+  service.startRun(taskId)
+  await settle(service, taskId, 20000)
+  const refused = attempted.filter(item => item.endsWith(':refused')).length
+  check('执行期间自签的动作全部被拒', refused === attempted.length && attempted.length > 0,
+    attempted.join(' '))
+  const task = service.findTask(taskId)
+  check('执行者没有把自己签成 accepted（self 签收不存在）',
+    task.stages.every(stage => stage.verdict?.reviewer !== 'self'),
+    task.stages.map(stage => stage.verdict?.reviewer ?? '-').join(','))
+  check('工作流仍由插件正常跑完', task.status === 'completed', `${task.status} / ${task.run?.stopReason}`)
+}
+
 for (const folder of folders) rmSync(folder, { recursive: true, force: true })
 rmSync(dir, { recursive: true, force: true })
 
