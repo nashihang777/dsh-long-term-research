@@ -242,7 +242,10 @@ window.__ModuleLoader__.load({
          step, placed next to the control it is talking about. Steps whose control
          cannot be on screen at the same time (the wizard is itself a modal) show a
          small diagram instead, so the tour never becomes a wall of text. */
-      .rw-tour { position: absolute; inset: 0; z-index: 70; display: block; }
+      /* Fixed, not absolute: the spotlight is measured in viewport coordinates, and the
+         wizard it must point into is itself a fixed overlay. Anchoring the dim to a
+         positioned ancestor would put the hole somewhere other than the target. */
+      .rw-tour { position: fixed; inset: 0; z-index: 90; display: block; }
       .rw-tour-dim { position: absolute; border-radius: 10px; border: 2px solid var(--dsw-alias-brand-primary); box-shadow: 0 0 0 9999px rgba(0,0,0,0.55); pointer-events: none; transition: left .16s ease, top .16s ease, width .16s ease, height .16s ease; }
       .rw-tour-dim.is-solid { inset: 0; border: 0; border-radius: 0; box-shadow: none; background: rgba(0,0,0,0.55); }
       .rw-tour-callout { position: absolute; display: flex; flex-direction: column; gap: 8px; padding: 14px 15px 12px; border-radius: 12px; background: var(--dsw-alias-bg-overlay); border: 1px solid var(--dsw-alias-border-l2); box-shadow: 0 18px 44px rgba(0,0,0,0.32); max-height: calc(100% - 20px); overflow: auto; overscroll-behavior: contain; }
@@ -256,8 +259,6 @@ window.__ModuleLoader__.load({
       .rw-tour-title { font-size: 15px; font-weight: 650; flex: 1; min-width: 0; }
       .rw-tour-close { appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; padding: 3px 7px; border-radius: 7px; font-size: 15px; line-height: 1; flex: none; }
       .rw-tour-close:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
-      .rw-tour-art { margin: 2px 0; padding: 6px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); display: flex; justify-content: center; }
-      .rw-tour-art svg { max-height: 124px; width: auto; max-width: 100%; }
       .rw-tour-line { margin: 0; font-size: 14px; line-height: 1.6; color: var(--dsw-alias-label-primary); }
       .rw-tour-hint { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--dsw-alias-label-secondary); }
       .rw-tour-dots { display: flex; gap: 5px; align-items: center; justify-content: center; padding: 2px 0; flex-wrap: wrap; }
@@ -1050,12 +1051,21 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'rw-hint' }, T('delete.hint'))))
     }
 
-    function TasksView({ data, onOpen, onRefresh, toast, mode, setMode, selected, setSelected }) {
+    function TasksView({ data, onOpen, onRefresh, toast, mode, setMode, selected, setSelected, tourWizard, tourActive }) {
       const [busy, setBusy] = useState(false)
       const [wizard, setWizard] = useState(false)
       const [preview, setPreview] = useState(null)
       const [pendingDelete, setPendingDelete] = useState(null)
       const [importing, setImporting] = useState(false)
+
+      // The tour opens the wizard itself so it can spotlight the real fields, and
+      // closes it again on steps that point at the page behind it. Outside a tour
+      // nothing here runs, so the normal "click to open" path is unaffected.
+      useEffect(() => {
+        if (tourActive !== true) return
+        if (tourWizard === null || tourWizard === undefined) { setWizard(false); return }
+        setWizard(true)
+      }, [tourActive, tourWizard === null || tourWizard === undefined ? null : tourWizard.seq])
 
       const tasks = data.tasks
       const toggle = useCallback(id => {
@@ -1125,6 +1135,12 @@ window.__ModuleLoader__.load({
           onClose: () => setWizard(false),
           onCreated: taskId => { setWizard(false); onRefresh(); onOpen(taskId) },
           toast,
+          // The tour drives the wizard so it can point at real fields. Remounting
+          // The key stays constant during a tour: the tour gives the wizard a new
+          // `forcedStep` instead, so nothing the user has typed is thrown away.
+          key: `wizard-${tourActive === true ? 'tour' : 'manual'}`,
+          initial: tourWizard?.initial,
+          forcedStep: tourWizard?.step,
         }) : null,
         preview === null ? null : h(Modal, {
           title: preview.name,
@@ -1373,10 +1389,16 @@ window.__ModuleLoader__.load({
      * step with a chosen workflow; production never passes it. Without a seam the
      * "entry form on the wrong step" bug could not be caught by rendering.
      */
-    function CreateTaskWizard({ data, onClose, onCreated, toast, initial }) {
+    function CreateTaskWizard({ data, onClose, onCreated, toast, initial, forcedStep }) {
       const start = initial ?? {}
       const categories = data.categoryLabels ?? {}
       const [step, setStep] = useState(start.step ?? 0)
+      // The tour moves the wizard between its steps without remounting it: a remount
+      // would throw away the folder the user has already picked.
+      useEffect(() => {
+        if (forcedStep === undefined || forcedStep === null) return
+        setStep(forcedStep)
+      }, [forcedStep])
       const [name, setName] = useState(start.name ?? '')
       const [folder, setFolder] = useState(start.folder ?? '')
       const [mode, setMode] = useState(start.mode ?? 'builtin')
@@ -1471,16 +1493,19 @@ window.__ModuleLoader__.load({
           step === 0 ? null : h(Btn, { onClick: () => setStep(step - 1), disabled: busy }, T('wizard.prev')),
           step < 2
             ? h(Btn, { kind: 'primary', disabled: !canGoNext, onClick: () => setStep(step + 1) }, T('wizard.next'))
-            : h(Btn, { kind: 'primary', disabled: busy || !canGoNext, onClick: submit }, busy ? T('common.creating') : T('wizard.create'))),
+            : h('span', { 'data-tour': 'wizard-create', style: { display: 'inline-flex' } },
+              h(Btn, { kind: 'primary', disabled: busy || !canGoNext, onClick: submit }, busy ? T('common.creating') : T('wizard.create')))),
       },
       h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 12, flexWrap: 'wrap' } },
         ['basic', 'workflow', 'review'].map((label, index) => h(Tag, { key: label, tone: index === step ? 'brand' : undefined }, `${index + 1} ${T(`wizard.step.${label}`)}`))),
       step === 0 ? h('div', null,
-        h(Field, { label: T('wizard.name') }, h('input', { className: 'rw-input', value: name, onChange: event => setName(event.target.value), placeholder: T('wizard.namePlaceholder') })),
-        h(Field, { label: T('wizard.folder'), hint: T('wizard.folderHint') },
-          h(FolderField, { value: folder, onChange: setFolder }))) : null,
+        h('div', { 'data-tour': 'wizard-name' },
+          h(Field, { label: T('wizard.name') }, h('input', { className: 'rw-input', value: name, onChange: event => setName(event.target.value), placeholder: T('wizard.namePlaceholder') }))),
+        h('div', { 'data-tour': 'wizard-folder' },
+          h(Field, { label: T('wizard.folder'), hint: T('wizard.folderHint') },
+            h(FolderField, { value: folder, onChange: setFolder })))) : null,
       step === 1 ? h('div', null,
-        h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
+        h('div', { 'data-tour': 'wizard-mode', className: 'rw-row', style: { gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
           h(Btn, { size: 'sm', kind: mode === 'builtin' ? 'primary' : 'default', onClick: () => setMode('builtin') }, T('wizard.useWorkflow')),
           h(Btn, { size: 'sm', kind: mode === 'custom' ? 'primary' : 'default', onClick: () => setMode('custom') }, T('wizard.compose')),
           h(Btn, {
@@ -1518,7 +1543,7 @@ window.__ModuleLoader__.load({
                 T('wizard.projectBroken', { list: entry.problems.map(problem => problem.detail).join('; ') })))))
           : null,
         mode === 'builtin'
-          ? h('div', { className: 'rw-grid', style: { gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' } },
+          ? h('div', { 'data-tour': 'wizard-list', className: 'rw-grid', style: { gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' } },
             data.workflows.map(workflow => h('div', {
               key: workflow.id,
               className: 'rw-card',
@@ -1560,13 +1585,13 @@ window.__ModuleLoader__.load({
       // The entry questions render on the SAME step that validates them. Putting
       // them on a later step made this step unreachable: the gate demanded answers
       // the user had no way to give yet.
-      step === 1 && mode === 'builtin' ? h(EntryInputForm, {
+      step === 1 && mode === 'builtin' ? h('div', { 'data-tour': 'wizard-entry' }, h(EntryInputForm, {
         chosen,
         entry,
         entryMissing,
         onChange: (key, value) => setEntry(previous => ({ ...previous, [key]: value })),
-      }) : null,
-      step === 2 ? h('div', { className: 'rw-col' },
+      })) : null,
+      step === 2 ? h('div', { 'data-tour': 'wizard-summary', className: 'rw-col' },
         entryDefs.length === 0 ? null : h('div', { className: 'rw-card' },
           h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('wizard.entryTitle')),
           h('div', { className: 'rw-kv' },
@@ -3857,176 +3882,32 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------------ app
 
     /**
-     * Spot illustrations for tour steps whose control cannot be on screen.
-     *
-     * The wizard is itself a modal, so a step about filling a wizard field cannot
-     * spotlight it. Drawing a miniature keeps the step short and concrete instead of
-     * turning into a paragraph.
-     */
-    function TourArt({ name, label }) {
-      const frame = { viewBox: '0 0 200 112', width: '100%', height: 'auto', role: 'img', 'aria-label': label }
-      const brand = 'var(--dsw-alias-brand-primary)'
-      const line = 'var(--dsw-alias-border-l2)'
-      const soft = 'var(--dsw-alias-bg-layer-2)'
-      const paper = 'var(--dsw-alias-bg-base)'
-      const ok = 'var(--dsw-alias-state-success-primary)'
-      const warn = 'var(--dsw-alias-state-warn-primary)'
-
-      const body = h('rect', { x: 6, y: 6, width: 188, height: 100, rx: 9, fill: paper, stroke: line })
-      const bar = (x1, x2, y, width = 2.2, color = line) =>
-        h('path', { d: `M${x1} ${y}H${x2}`, stroke: color, strokeWidth: width, strokeLinecap: 'round' })
-      const box = (left, top, width, height, options = {}) => h('rect', {
-        x: left, y: top, width, height, rx: options.rx ?? 5,
-        fill: options.fill ?? soft,
-        stroke: options.stroke ?? line,
-        ...(options.dash === undefined ? {} : { strokeDasharray: options.dash }),
-        ...(options.sw === undefined ? {} : { strokeWidth: options.sw }),
-      })
-      const arrow = (x1, x2, y) => h('g', null,
-        h('path', { d: `M${x1} ${y}H${x2 - 5}`, stroke: brand, strokeWidth: 1.6, strokeLinecap: 'round' }),
-        h('path', { d: `m${x2 - 6} ${y - 3.4} 4 3.4-4 3.4`, stroke: brand, strokeWidth: 1.6, fill: 'none' }))
-      const tag = (x, y, value, size = 7.5, color = brand) => h('text', {
-        x, y, fontSize: size, fill: color, textAnchor: 'middle', dominantBaseline: 'middle',
-      }, value)
-
-      switch (name) {
-        // Task → folder → workflow → stages → gates, the whole mental model.
-        case 'flow':
-          return h('svg', frame, body,
-            box(16, 22, 52, 28, { fill: soft, stroke: brand }),
-            box(74, 22, 52, 28),
-            box(132, 22, 52, 28),
-            arrow(68, 74, 36),
-            arrow(126, 132, 36),
-            h('path', { d: 'M100 50V62', stroke: line, strokeWidth: 1.6 }),
-            box(58, 62, 84, 30, { rx: 7, fill: soft, stroke: ok }),
-            bar(72, 92, 77, 2.4, ok),
-            bar(100, 128, 77, 2.4, ok))
-
-        // Wizard step 1: two inputs.
-        case 'basic':
-          return h('svg', frame, body,
-            box(16, 20, 168, 26, { fill: paper, stroke: brand }),
-            bar(26, 92, 33, 2.6, brand),
-            box(16, 54, 168, 26, { fill: paper }),
-            bar(26, 110, 67, 2.2),
-            box(140, 60, 36, 14, { rx: 7, fill: soft, stroke: brand }),
-            tag(158, 67, '…', 8))
-
-        // Wizard step 2: a list of workflows to pick from.
-        case 'workflow':
-          return h('svg', frame, body,
-            box(16, 16, 168, 22, { fill: soft, stroke: brand }),
-            bar(26, 76, 27, 2.4, brand),
-            box(16, 44, 168, 20),
-            bar(26, 120, 54, 2.2),
-            box(16, 70, 168, 20),
-            bar(26, 132, 80, 2.2),
-            box(16, 94, 168, 6, { rx: 3, fill: soft, stroke: line }))
-
-        // Wizard step 2a: the entry questions the first stage needs.
-        case 'entry':
-          return h('svg', frame, body,
-            box(16, 18, 168, 20, { fill: soft, stroke: warn, dash: '3 2.5' }),
-            bar(26, 96, 28, 2.4, warn),
-            bar(16, 184, 50),
-            box(16, 58, 168, 16, { fill: paper, stroke: brand }),
-            bar(26, 84, 66, 2.2, brand),
-            bar(16, 184, 86),
-            box(16, 92, 168, 14, { fill: paper }),
-            bar(26, 118, 99, 2.2))
-
-        // Wizard step 3: the checklist the preflight produced.
-        case 'checklist':
-          return h('svg', frame, body,
-            box(16, 16, 168, 26, { fill: soft, stroke: brand }),
-            bar(26, 108, 29, 2.6, brand),
-            h('circle', { cx: 26, cy: 56, r: 4.4, fill: soft, stroke: ok, strokeWidth: 1.6 }),
-            bar(38, 168, 56, 2.2),
-            h('circle', { cx: 26, cy: 72, r: 4.4, fill: soft, stroke: ok, strokeWidth: 1.6 }),
-            bar(38, 152, 72, 2.2),
-            h('circle', { cx: 26, cy: 88, r: 4.4, fill: soft, stroke: warn, strokeWidth: 1.6 }),
-            bar(38, 160, 88, 2.2))
-
-        // Confirm, then pick a mode: the gate and the two ways through it.
-        case 'modes':
-          return h('svg', frame, body,
-            box(58, 14, 84, 22, { rx: 8, fill: soft, stroke: brand }),
-            tag(100, 25, '确认校验', 8.4, brand),
-            h('path', { d: 'M84 36V48H50V58', stroke: line, strokeWidth: 1.6, fill: 'none' }),
-            h('path', { d: 'M116 36V48H150V58', stroke: line, strokeWidth: 1.6, fill: 'none' }),
-            box(16, 58, 72, 40, { rx: 7, fill: soft, stroke: ok }),
-            bar(28, 76, 72, 2.2, ok),
-            tag(52, 86, '自动', 8.6, ok),
-            box(112, 58, 72, 40, { rx: 7 }),
-            bar(124, 172, 72, 2.2),
-            tag(148, 86, '手动', 8.6))
-
-        // A stage has two states that are easy to confuse.
-        case 'stage':
-          return h('svg', frame, body,
-            box(14, 20, 82, 34, { rx: 7, fill: soft, stroke: warn }),
-            tag(55, 31, 'done', 8.4, warn),
-            bar(24, 84, 44, 2.2, warn),
-            box(104, 20, 82, 34, { rx: 7, fill: soft, stroke: ok }),
-            tag(145, 31, 'accepted', 8.4, ok),
-            bar(114, 174, 44, 2.2, ok),
-            bar(14, 78, 68, 2, line),
-            bar(14, 62, 78, 2, line),
-            bar(14, 46, 88, 2, line),
-            tag(100, 80, '≠', 11, line))
-
-        // Manual mode's debug knobs.
-        case 'debug':
-          return h('svg', frame, body,
-            box(16, 16, 168, 22, { rx: 6, fill: soft, stroke: brand }),
-            tag(56, 27, '调试参数', 8.4, brand),
-            box(24, 48, 12, 12, { rx: 3, fill: paper, stroke: warn, sw: 1.6 }),
-            h('path', { d: 'M27 54l3 3 5-6', stroke: warn, strokeWidth: 1.8, fill: 'none' }),
-            bar(44, 150, 54, 2.2),
-            box(24, 70, 12, 12, { rx: 3, fill: paper, stroke: line, sw: 1.6 }),
-            bar(44, 168, 76, 2.2),
-            box(24, 92, 12, 12, { rx: 3, fill: paper, stroke: line, sw: 1.6 }),
-            bar(44, 128, 98, 2.2))
-
-        // Settings: one model per role.
-        case 'models':
-          return h('svg', frame, body,
-            box(16, 16, 168, 20, { rx: 5, fill: soft, stroke: brand }),
-            tag(52, 26, '默认', 8, brand),
-            box(96, 16, 42, 20, { rx: 5, fill: paper }),
-            box(142, 16, 42, 20, { rx: 5, fill: paper }),
-            box(16, 46, 168, 14, { rx: 4, fill: paper }),
-            bar(26, 88, 53, 2.2),
-            box(16, 66, 168, 14, { rx: 4, fill: paper, stroke: ok }),
-            bar(26, 110, 73, 2.2, ok),
-            box(16, 86, 168, 14, { rx: 4, fill: paper }),
-            bar(26, 132, 103, 2.2))
-
-        default:
-          return h('svg', frame, body, bar(30, 170, 56, 2.4, line))
-      }
-    }
-
-    /**
      * The tour, shot by shot.
      *
-     * `spot` names a `data-tour` anchor on the panel; the step then spotlights that
-     * real control. A step without one shows `art` instead, because the control it
-     * talks about lives inside another modal.
+     * Every step points at a real control (`spot` names its `data-tour` anchor).
+     * Steps that live inside the wizard also carry `wizard`, which makes the panel
+     * open the wizard on the right step with example values filled in — so the user
+     * walks the real form, not a picture of it.
+     *
+     * `seq` groups steps that share a wizard step: it only changes when the wizard
+     * has to jump, so moving between two steps of the same form does not remount it
+     * and lose what the user has typed.
+     *
+     * The tour creates nothing and executes nothing: it ends on the wizard's create
+     * button, and the sample task is left as a draft for the user to run later.
      */
     function tutorialSteps(t) {
       return [
-        { id: 'flow', art: 'flow', spot: null, title: t('tour.s1.title'), line: t('tour.s1.line'), hint: t('tour.s1.hint') },
-        { id: 'task', art: null, spot: 'new-task', tab: 'tasks', title: t('tour.s2.title'), line: t('tour.s2.line'), hint: t('tour.s2.hint') },
-        { id: 'basic', art: 'basic', spot: null, title: t('tour.s3.title'), line: t('tour.s3.line'), hint: t('tour.s3.hint') },
-        { id: 'workflow', art: 'workflow', spot: null, title: t('tour.s4.title'), line: t('tour.s4.line'), hint: t('tour.s4.hint') },
-        { id: 'entry', art: 'entry', spot: null, title: t('tour.s5.title'), line: t('tour.s5.line'), hint: t('tour.s5.hint') },
-        { id: 'checklist', art: 'checklist', spot: null, title: t('tour.s6.title'), line: t('tour.s6.line'), hint: t('tour.s6.hint') },
-        { id: 'modes', art: 'modes', spot: null, title: t('tour.s7.title'), line: t('tour.s7.line'), hint: t('tour.s7.hint') },
-        { id: 'stage', art: 'stage', spot: null, title: t('tour.s8.title'), line: t('tour.s8.line'), hint: t('tour.s8.hint') },
-        { id: 'debug', art: 'debug', spot: null, title: t('tour.s9.title'), line: t('tour.s9.line'), hint: t('tour.s9.hint') },
-        { id: 'models', art: 'models', spot: 'tab-settings', tab: 'settings', title: t('tour.s10.title'), line: t('tour.s10.line'), hint: t('tour.s10.hint') },
+        { id: 'tabs', spot: 'tab-tasks', tab: 'tasks', title: t('tour.s1.title'), line: t('tour.s1.line'), hint: t('tour.s1.hint') },
+        { id: 'task', spot: 'new-task', tab: 'tasks', title: t('tour.s2.title'), line: t('tour.s2.line'), hint: t('tour.s2.hint') },
+        { id: 'name', spot: 'wizard-name', tab: 'tasks', wizard: { step: 0, seq: 1 }, title: t('tour.s3.title'), line: t('tour.s3.line'), hint: t('tour.s3.hint') },
+        { id: 'folder', spot: 'wizard-folder', tab: 'tasks', wizard: { step: 0, seq: 1 }, title: t('tour.s4.title'), line: t('tour.s4.line'), hint: t('tour.s4.hint') },
+        { id: 'mode', spot: 'wizard-mode', tab: 'tasks', wizard: { step: 1, seq: 2 }, title: t('tour.s5.title'), line: t('tour.s5.line'), hint: t('tour.s5.hint') },
+        { id: 'workflow', spot: 'wizard-list', tab: 'tasks', wizard: { step: 1, seq: 2 }, title: t('tour.s6.title'), line: t('tour.s6.line'), hint: t('tour.s6.hint') },
+        { id: 'entry', spot: 'wizard-entry', tab: 'tasks', wizard: { step: 1, seq: 2 }, title: t('tour.s7.title'), line: t('tour.s7.line'), hint: t('tour.s7.hint') },
+        { id: 'summary', spot: 'wizard-summary', tab: 'tasks', wizard: { step: 2, seq: 3 }, title: t('tour.s8.title'), line: t('tour.s8.line'), hint: t('tour.s8.hint') },
+        { id: 'create', spot: 'wizard-create', tab: 'tasks', wizard: { step: 2, seq: 3 }, title: t('tour.s9.title'), line: t('tour.s9.line'), hint: t('tour.s9.hint') },
+        { id: 'models', spot: 'tab-settings', tab: 'settings', title: t('tour.s10.title'), line: t('tour.s10.line'), hint: t('tour.s10.hint') },
       ]
     }
 
@@ -4067,55 +3948,52 @@ window.__ModuleLoader__.load({
      * It points rather than explains: each step dims everything except one real
      * control, and puts a sentence beside it. Keyboard: ← → to move, Esc to leave.
      */
-    function TutorialModal({ activeTab, onGo, onClose }) {
-      const steps = tutorialSteps(T)
-      const [index, setIndex] = useState(0)
+    function TutorialModal({ steps, index, onIndex, activeTab, onGo, onClose }) {
+      // Controlled from App: the panel needs to know which step is showing so it can
+      // open the wizard on the right step while the tour walks it.
       const [rect, setRect] = useState(null)
       const [cardHeight, setCardHeight] = useState(340)
-      const [panelSize, setPanelSize] = useState({ width: 0, height: 0 })
+      const [viewport, setViewport] = useState({ width: 0, height: 0 })
       const step = steps[Math.min(index, steps.length - 1)]
       const isLast = index === steps.length - 1
       const calloutRef = useRef(null)
-      const go = useCallback(next => setIndex(Math.max(0, Math.min(steps.length - 1, next))), [steps.length])
+      const go = useCallback(next => onIndex(Math.max(0, Math.min(steps.length - 1, next))), [onIndex, steps.length])
 
       // Follow the target while the panel resizes, the tab switches or it scrolls.
+      //
+      // Everything here is measured in VIEWPORT coordinates, because the overlay is
+      // position:fixed. Measuring against .rw-root and positioning an absolute child
+      // is what put the spotlight in the wrong place before: .rw-root is not a
+      // positioned ancestor, so the browser resolved the offsets against something
+      // else entirely.
       useEffect(() => {
         let frame = 0
         let alive = true
         const measure = () => {
           if (!alive) return
-          const root = document.querySelector('.rw-root')
+          setViewport({ width: window.innerWidth ?? 0, height: window.innerHeight ?? 0 })
           const target = step.spot === null || step.spot === undefined
             ? null
             : document.querySelector(`[data-tour="${step.spot}"]`)
-          if (root === null) { setRect(null); return }
-          const base = root.getBoundingClientRect()
-          setPanelSize({ width: base.width, height: base.height })
           if (target === null) { setRect(null); return }
           const box = target.getBoundingClientRect()
           if (box.width === 0 || box.height === 0) { setRect(null); return }
-          setRect({
-            left: box.left - base.left,
-            top: box.top - base.top,
-            width: box.width,
-            height: box.height,
-          })
+          setRect({ left: box.left, top: box.top, width: box.width, height: box.height })
         }
-        // The target may appear only after the tab renders, so poll briefly.
+        // The target may appear only after the wizard opens, so poll briefly.
         const tick = count => {
           measure()
-          if (count > 0 && alive) frame = window.requestAnimationFrame(() => tick(count - 1))
+          if (count > 0) frame = window.requestAnimationFrame(() => tick(count - 1))
         }
-        tick(12)
+        tick(20)
         const measureCard = () => {
           const node = calloutRef.current
           if (node !== null && node.offsetHeight > 0) setCardHeight(node.offsetHeight)
         }
-        const panelRoot = document.querySelector('.rw-root')
         let observer = null
-        if (panelRoot !== null && typeof window.ResizeObserver === 'function') {
+        if (typeof window.ResizeObserver === 'function') {
           observer = new window.ResizeObserver(() => { measure(); measureCard() })
-          observer.observe(panelRoot)
+          if (document.body !== null && document.body !== undefined) observer.observe(document.body)
         }
         measureCard()
         window.addEventListener('resize', measure)
@@ -4145,10 +4023,9 @@ window.__ModuleLoader__.load({
       const layout = tourLayout({
         rect,
         cardHeight,
-        panelWidth: panelSize.width,
-        panelHeight: panelSize.height,
+        panelWidth: viewport.width,
+        panelHeight: viewport.height,
       })
-      const showArt = layout.mode === 'floating' || layout.mode === 'centred'
 
       const callout = h('div', {
         ref: calloutRef,
@@ -4159,7 +4036,6 @@ window.__ModuleLoader__.load({
         h('span', { className: 'rw-tour-step' }, `${index + 1}/${steps.length}`),
         h('strong', { className: 'rw-tour-title' }, step.title),
         h('button', { type: 'button', className: 'rw-tour-close', onClick: onClose, 'aria-label': T('common.close'), title: T('tour.exit') }, '✕')),
-      showArt ? h('div', { className: 'rw-tour-art' }, h(TourArt, { name: step.art, label: T('tour.artLabel') })) : null,
       h('p', { className: 'rw-tour-line' }, step.line),
       step.hint ? h('p', { className: 'rw-tour-hint' }, step.hint) : null,
       h('div', { className: 'rw-tour-dots' },
@@ -4187,6 +4063,9 @@ window.__ModuleLoader__.load({
         'aria-modal': 'true',
         'aria-label': T('tour.title'),
       },
+      // A hole in the dim only makes sense when there is something to point at.
+      // Otherwise dim the whole viewport, so the card is not floating over live UI
+      // the user might click.
       layout.mode === 'floating' && rect !== null
         ? h('div', {
           className: 'rw-tour-dim',
@@ -4200,7 +4079,6 @@ window.__ModuleLoader__.load({
         : h('div', { className: 'rw-tour-dim is-solid' }),
         callout)
     }
-
     function App(props) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
@@ -4215,8 +4093,21 @@ window.__ModuleLoader__.load({
       // Set by SettingsView so the shell can warn before an unsaved language
       // choice is thrown away by a tab switch.
       const settingsDirty = useRef(false)
-      // The guided tour: a spotlight over this panel, opened from the header.
-      const [tour, setTour] = useState(false)
+      // The guided tour: a spotlight over this panel, opened from the header. Holds the
+      // step index so the shell can drive the wizard while the tour walks it.
+      const [tourIndex, setTourIndex] = useState(null)
+
+      const tourSteps = tutorialSteps(T)
+      const tourStep = tourIndex === null ? null : tourSteps[Math.min(tourIndex, tourSteps.length - 1)]
+      // Steps that live in the wizard carry the wizard step to show. The sample name is
+      // prefilled once; the folder is deliberately left to the user, which is why a
+      // tour step points at it instead of inventing a path for them.
+      const tourWizard = tourStep?.wizard === undefined || tourStep?.wizard === null
+        ? null
+        : {
+          step: tourStep.wizard.step,
+          initial: { step: tourStep.wizard.step, name: T('tour.sampleName') },
+        }
 
       const toast = useCallback((text, tone) => {
         setToastState({ text: String(text), tone: tone ?? 'info' })
@@ -4324,7 +4215,12 @@ window.__ModuleLoader__.load({
           h('div', { style: { flex: 'none' } },
             h(Btn, {
               kind: 'primary',
-              onClick: () => setTour(true),
+              onClick: () => {
+                // Start from the tasks page: that is where a first task begins.
+                setSection('tasks')
+                setTaskId(null)
+                setTourIndex(0)
+              },
               title: T('tour.openHint'),
             }, T('tour.open')))),
         h('div', { className: 'rw-tabs' }, nav.map(([key, label]) => h('button', {
@@ -4347,7 +4243,19 @@ window.__ModuleLoader__.load({
             taskId !== null
               ? h(TaskDetail, { taskId, data, onBack: () => setTaskId(null), onRefresh: refresh, toast, key: `detail-${lang}` })
               : (section === 'tasks'
-                ? h(TasksView, { data, onOpen: setTaskId, onRefresh: refresh, toast, mode, setMode, selected, setSelected, key: `tasks-${lang}` })
+                ? h(TasksView, {
+                  data,
+                  onOpen: setTaskId,
+                  onRefresh: refresh,
+                  toast,
+                  mode,
+                  setMode,
+                  selected,
+                  setSelected,
+                  tourActive: tourIndex !== null,
+                  tourWizard,
+                  key: `tasks-${lang}`,
+                })
                 : (section === 'skills'
                   ? h(SkillsView, { data, toast, onRefresh: refresh, key: `skills-${lang}` })
                   : (section === 'workflows'
@@ -4357,13 +4265,16 @@ window.__ModuleLoader__.load({
                       : h(SettingsView, { data, toast, onSaved: applyLanguage, dirtyRef: settingsDirty, key: `settings-${lang}` }))))))),
         // The tour overlays the panel, so it mounts last: it must sit above the
         // header, tabs and body it is pointing at.
-        tour
-          ? h(TutorialModal, {
+        tourIndex === null
+          ? null
+          : h(TutorialModal, {
+            steps: tourSteps,
+            index: Math.min(tourIndex, tourSteps.length - 1),
+            onIndex: setTourIndex,
             activeTab: taskId !== null ? 'tasks' : section,
             onGo: next => { setTaskId(null); setSection(next) },
-            onClose: () => setTour(false),
-          })
-          : null,
+            onClose: () => setTourIndex(null),
+          }),
         h(Toast, { toast: toastState }))
     }
 
@@ -4381,7 +4292,7 @@ window.__ModuleLoader__.load({
       // Test seam: the dialogs are driven by component-local state, which the
       // offline render harness cannot advance, so they are exposed for direct
       // rendering. The Host ignores unknown keys.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TourArt, tutorialSteps, tourLayout },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, tutorialSteps, tourLayout },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service

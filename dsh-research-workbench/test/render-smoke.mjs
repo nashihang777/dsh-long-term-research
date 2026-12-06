@@ -415,16 +415,25 @@ try {
     return dict[key] ?? key
   })
   expect('tour: 至少 8 步（覆盖到建任务为止）', steps.length >= 8, String(steps.length))
-  expect('tour: 第一步是整体流程', steps[0]?.art === 'flow' && steps[0].spot === null)
+  expect('tour: 第一步指向任务页签', steps[0]?.spot === 'tab-tasks', String(steps[0]?.spot))
+  // Steps 3-9 must point at real wizard controls, not at diagrams: the user asked for
+  // spotlight throughout, and a diagram cannot be trusted to match the real form.
+  expect('tour: 第三到第九步都指向真实控件',
+    steps.slice(2, 9).every(step => typeof step.spot === 'string' && step.spot.startsWith('wizard-')),
+    steps.slice(2, 9).map(step => step.spot).join(','))
+  expect('tour: 第三到第九步都落在向导里',
+    steps.slice(2, 9).every(step => step.wizard !== undefined && step.wizard !== null))
+  expect('tour: 向导步骤覆盖三个表单页',
+    new Set(steps.slice(2, 9).map(step => step.wizard.step)).size === 3,
+    steps.slice(2, 9).map(step => step.wizard.step).join(','))
   expect('tour: 第二步指向新建任务按钮', steps[1]?.spot === 'new-task', JSON.stringify(steps[1]?.spot))
   expect('tour: 最后一步在设置页', steps[steps.length - 1]?.tab === 'settings')
   expect('tour: 每一步都有标题与说明',
     steps.every(step => typeof step.title === 'string' && step.title !== ''
       && typeof step.line === 'string' && step.line !== ''))
-  expect('tour: 每一步要么有锚点要么有示意图',
-    steps.every(step => step.spot !== null && step.spot !== undefined
-      ? true
-      : typeof step.art === 'string' && step.art !== ''))
+  expect('tour: 每一步都有聚光锚点',
+    steps.every(step => typeof step.spot === 'string' && step.spot !== ''),
+    steps.filter(step => !step.spot).map(step => step.id).join(','))
   expect('tour: 锚点不重复', new Set(steps.map(step => step.spot).filter(Boolean)).size
     === steps.map(step => step.spot).filter(Boolean).length)
 
@@ -456,7 +465,15 @@ try {
   // Render the first step and check the frame a user sees.
   hookIndex = 0
   currentHooks = []
-  const tour = seams.TutorialModal({ activeTab: 'tasks', onGo: () => {}, onClose: () => {} })
+  const tourRenderSteps = seams.tutorialSteps(key => key)
+  const tour = seams.TutorialModal({
+    steps: tourRenderSteps,
+    index: 0,
+    onIndex: () => {},
+    activeTab: 'tasks',
+    onGo: () => {},
+    onClose: () => {},
+  })
   const text = []
   walk(tour, node => { for (const child of node.children ?? []) if (typeof child === 'string') text.push(child) })
   const joined = text.join(' ')
@@ -471,7 +488,9 @@ try {
     const cls = String(node.props?.className ?? '')
     if (cls.includes('rw-tour-art')) artClasses.push(cls)
   })
-  expect('tour: 有示意图容器', artClasses.length === 1, artClasses.join(','))
+  // No diagrams at all now: every step is a spotlight, so an illustration would mean
+  // the tour fell back to a picture of a form it should be pointing at.
+  expect('tour: 不再有任何示意图容器', artClasses.length === 0, artClasses.join(','))
   expect('tour: 有遮罩层', tour.children?.some?.(child => String(child?.props?.className ?? '').includes('rw-tour-dim')) === true)
 } catch (error) {
   failures += 1
