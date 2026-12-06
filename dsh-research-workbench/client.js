@@ -237,6 +237,35 @@ window.__ModuleLoader__.load({
       .rw-modal-body { padding: 16px 20px; overflow: auto; }
       .rw-modal-foot { padding: 12px 20px 16px; border-top: 1px solid var(--dsw-alias-border-l1); display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
 
+      /* ---- guided tour (coach marks) ---- */
+      /* A spotlight over the real panel, not a slide deck: one short sentence per
+         step, placed next to the control it is talking about. Steps whose control
+         cannot be on screen at the same time (the wizard is itself a modal) show a
+         small diagram instead, so the tour never becomes a wall of text. */
+      .rw-tour { position: absolute; inset: 0; z-index: 70; display: block; }
+      .rw-tour-dim { position: absolute; border-radius: 10px; border: 2px solid var(--dsw-alias-brand-primary); box-shadow: 0 0 0 9999px rgba(0,0,0,0.55); pointer-events: none; transition: left .16s ease, top .16s ease, width .16s ease, height .16s ease; }
+      .rw-tour-dim.is-solid { inset: 0; border: 0; border-radius: 0; box-shadow: none; background: rgba(0,0,0,0.55); }
+      .rw-tour-callout { position: absolute; display: flex; flex-direction: column; gap: 8px; padding: 14px 15px 12px; border-radius: 12px; background: var(--dsw-alias-bg-overlay); border: 1px solid var(--dsw-alias-border-l2); box-shadow: 0 18px 44px rgba(0,0,0,0.32); max-height: calc(100% - 20px); overflow: auto; overscroll-behavior: contain; }
+      .rw-tour-callout.is-centred { position: relative; width: min(420px, 92%); margin: auto; top: auto; left: auto; }
+      .rw-tour.is-docked .rw-tour-callout { position: absolute; left: 10px; right: 10px; bottom: 10px; top: auto; width: auto; }
+      .rw-tour.is-sheet .rw-tour-callout { position: absolute; inset: 10px; width: auto; height: auto; }
+      .rw-tour.is-sheet .rw-tour-hint, .rw-tour.is-sheet .rw-tour-dots { display: none; }
+      .rw-tour:has(.is-centred) { display: flex; align-items: center; justify-content: center; }
+      .rw-tour-head { display: flex; align-items: center; gap: 8px; }
+      .rw-tour-step { font-size: 12px; font-weight: 650; color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; padding: 1px 8px; flex: none; }
+      .rw-tour-title { font-size: 15px; font-weight: 650; flex: 1; min-width: 0; }
+      .rw-tour-close { appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; padding: 3px 7px; border-radius: 7px; font-size: 15px; line-height: 1; flex: none; }
+      .rw-tour-close:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+      .rw-tour-art { margin: 2px 0; padding: 6px; border-radius: 10px; background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); display: flex; justify-content: center; }
+      .rw-tour-art svg { max-height: 124px; width: auto; max-width: 100%; }
+      .rw-tour-line { margin: 0; font-size: 14px; line-height: 1.6; color: var(--dsw-alias-label-primary); }
+      .rw-tour-hint { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--dsw-alias-label-secondary); }
+      .rw-tour-dots { display: flex; gap: 5px; align-items: center; justify-content: center; padding: 2px 0; flex-wrap: wrap; }
+      .rw-tour-dot { appearance: none; width: 7px; height: 7px; padding: 0; border: 0; border-radius: 999px; background: var(--dsw-alias-border-l2); cursor: pointer; }
+      .rw-tour-dot.is-done { background: var(--dsw-alias-brand-primary); opacity: .45; }
+      .rw-tour-dot.is-active { background: var(--dsw-alias-brand-primary); width: 18px; opacity: 1; }
+      .rw-tour-actions { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+
       .rw-stage-rail { display: flex; gap: 0; overflow-x: auto; padding: 4px 2px 12px; }
       .rw-stage { position: relative; min-width: 210px; max-width: 240px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); border-radius: 11px; padding: 12px 14px; margin-right: 28px; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; }
       .rw-stage:hover { border-color: var(--dsw-alias-border-l2); }
@@ -1056,7 +1085,9 @@ window.__ModuleLoader__.load({
 
       return h(React.Fragment, null,
         h('div', { className: 'rw-toolbar' },
-          h(Btn, { kind: 'primary', onClick: () => setWizard(true) }, T('tasks.new')),
+          // `data-tour` marks the control the tour spotlights.
+          h('span', { 'data-tour': 'new-task', style: { display: 'inline-flex' } },
+            h(Btn, { kind: 'primary', onClick: () => setWizard(true) }, T('tasks.new'))),
           h(Btn, { onClick: () => setImporting(true) }, T('tasks.import')),
           h('div', { className: 'rw-row', style: { gap: 4 } },
             h(Btn, { size: 'sm', kind: mode === 'list' ? 'primary' : 'default', onClick: () => setMode('list') }, T('tasks.list')),
@@ -3825,6 +3856,351 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------------------ app
 
+    /**
+     * Spot illustrations for tour steps whose control cannot be on screen.
+     *
+     * The wizard is itself a modal, so a step about filling a wizard field cannot
+     * spotlight it. Drawing a miniature keeps the step short and concrete instead of
+     * turning into a paragraph.
+     */
+    function TourArt({ name, label }) {
+      const frame = { viewBox: '0 0 200 112', width: '100%', height: 'auto', role: 'img', 'aria-label': label }
+      const brand = 'var(--dsw-alias-brand-primary)'
+      const line = 'var(--dsw-alias-border-l2)'
+      const soft = 'var(--dsw-alias-bg-layer-2)'
+      const paper = 'var(--dsw-alias-bg-base)'
+      const ok = 'var(--dsw-alias-state-success-primary)'
+      const warn = 'var(--dsw-alias-state-warn-primary)'
+
+      const body = h('rect', { x: 6, y: 6, width: 188, height: 100, rx: 9, fill: paper, stroke: line })
+      const bar = (x1, x2, y, width = 2.2, color = line) =>
+        h('path', { d: `M${x1} ${y}H${x2}`, stroke: color, strokeWidth: width, strokeLinecap: 'round' })
+      const box = (left, top, width, height, options = {}) => h('rect', {
+        x: left, y: top, width, height, rx: options.rx ?? 5,
+        fill: options.fill ?? soft,
+        stroke: options.stroke ?? line,
+        ...(options.dash === undefined ? {} : { strokeDasharray: options.dash }),
+        ...(options.sw === undefined ? {} : { strokeWidth: options.sw }),
+      })
+      const arrow = (x1, x2, y) => h('g', null,
+        h('path', { d: `M${x1} ${y}H${x2 - 5}`, stroke: brand, strokeWidth: 1.6, strokeLinecap: 'round' }),
+        h('path', { d: `m${x2 - 6} ${y - 3.4} 4 3.4-4 3.4`, stroke: brand, strokeWidth: 1.6, fill: 'none' }))
+      const tag = (x, y, value, size = 7.5, color = brand) => h('text', {
+        x, y, fontSize: size, fill: color, textAnchor: 'middle', dominantBaseline: 'middle',
+      }, value)
+
+      switch (name) {
+        // Task → folder → workflow → stages → gates, the whole mental model.
+        case 'flow':
+          return h('svg', frame, body,
+            box(16, 22, 52, 28, { fill: soft, stroke: brand }),
+            box(74, 22, 52, 28),
+            box(132, 22, 52, 28),
+            arrow(68, 74, 36),
+            arrow(126, 132, 36),
+            h('path', { d: 'M100 50V62', stroke: line, strokeWidth: 1.6 }),
+            box(58, 62, 84, 30, { rx: 7, fill: soft, stroke: ok }),
+            bar(72, 92, 77, 2.4, ok),
+            bar(100, 128, 77, 2.4, ok))
+
+        // Wizard step 1: two inputs.
+        case 'basic':
+          return h('svg', frame, body,
+            box(16, 20, 168, 26, { fill: paper, stroke: brand }),
+            bar(26, 92, 33, 2.6, brand),
+            box(16, 54, 168, 26, { fill: paper }),
+            bar(26, 110, 67, 2.2),
+            box(140, 60, 36, 14, { rx: 7, fill: soft, stroke: brand }),
+            tag(158, 67, '…', 8))
+
+        // Wizard step 2: a list of workflows to pick from.
+        case 'workflow':
+          return h('svg', frame, body,
+            box(16, 16, 168, 22, { fill: soft, stroke: brand }),
+            bar(26, 76, 27, 2.4, brand),
+            box(16, 44, 168, 20),
+            bar(26, 120, 54, 2.2),
+            box(16, 70, 168, 20),
+            bar(26, 132, 80, 2.2),
+            box(16, 94, 168, 6, { rx: 3, fill: soft, stroke: line }))
+
+        // Wizard step 2a: the entry questions the first stage needs.
+        case 'entry':
+          return h('svg', frame, body,
+            box(16, 18, 168, 20, { fill: soft, stroke: warn, dash: '3 2.5' }),
+            bar(26, 96, 28, 2.4, warn),
+            bar(16, 184, 50),
+            box(16, 58, 168, 16, { fill: paper, stroke: brand }),
+            bar(26, 84, 66, 2.2, brand),
+            bar(16, 184, 86),
+            box(16, 92, 168, 14, { fill: paper }),
+            bar(26, 118, 99, 2.2))
+
+        // Wizard step 3: the checklist the preflight produced.
+        case 'checklist':
+          return h('svg', frame, body,
+            box(16, 16, 168, 26, { fill: soft, stroke: brand }),
+            bar(26, 108, 29, 2.6, brand),
+            h('circle', { cx: 26, cy: 56, r: 4.4, fill: soft, stroke: ok, strokeWidth: 1.6 }),
+            bar(38, 168, 56, 2.2),
+            h('circle', { cx: 26, cy: 72, r: 4.4, fill: soft, stroke: ok, strokeWidth: 1.6 }),
+            bar(38, 152, 72, 2.2),
+            h('circle', { cx: 26, cy: 88, r: 4.4, fill: soft, stroke: warn, strokeWidth: 1.6 }),
+            bar(38, 160, 88, 2.2))
+
+        // Confirm, then pick a mode: the gate and the two ways through it.
+        case 'modes':
+          return h('svg', frame, body,
+            box(58, 14, 84, 22, { rx: 8, fill: soft, stroke: brand }),
+            tag(100, 25, '确认校验', 8.4, brand),
+            h('path', { d: 'M84 36V48H50V58', stroke: line, strokeWidth: 1.6, fill: 'none' }),
+            h('path', { d: 'M116 36V48H150V58', stroke: line, strokeWidth: 1.6, fill: 'none' }),
+            box(16, 58, 72, 40, { rx: 7, fill: soft, stroke: ok }),
+            bar(28, 76, 72, 2.2, ok),
+            tag(52, 86, '自动', 8.6, ok),
+            box(112, 58, 72, 40, { rx: 7 }),
+            bar(124, 172, 72, 2.2),
+            tag(148, 86, '手动', 8.6))
+
+        // A stage has two states that are easy to confuse.
+        case 'stage':
+          return h('svg', frame, body,
+            box(14, 20, 82, 34, { rx: 7, fill: soft, stroke: warn }),
+            tag(55, 31, 'done', 8.4, warn),
+            bar(24, 84, 44, 2.2, warn),
+            box(104, 20, 82, 34, { rx: 7, fill: soft, stroke: ok }),
+            tag(145, 31, 'accepted', 8.4, ok),
+            bar(114, 174, 44, 2.2, ok),
+            bar(14, 78, 68, 2, line),
+            bar(14, 62, 78, 2, line),
+            bar(14, 46, 88, 2, line),
+            tag(100, 80, '≠', 11, line))
+
+        // Manual mode's debug knobs.
+        case 'debug':
+          return h('svg', frame, body,
+            box(16, 16, 168, 22, { rx: 6, fill: soft, stroke: brand }),
+            tag(56, 27, '调试参数', 8.4, brand),
+            box(24, 48, 12, 12, { rx: 3, fill: paper, stroke: warn, sw: 1.6 }),
+            h('path', { d: 'M27 54l3 3 5-6', stroke: warn, strokeWidth: 1.8, fill: 'none' }),
+            bar(44, 150, 54, 2.2),
+            box(24, 70, 12, 12, { rx: 3, fill: paper, stroke: line, sw: 1.6 }),
+            bar(44, 168, 76, 2.2),
+            box(24, 92, 12, 12, { rx: 3, fill: paper, stroke: line, sw: 1.6 }),
+            bar(44, 128, 98, 2.2))
+
+        // Settings: one model per role.
+        case 'models':
+          return h('svg', frame, body,
+            box(16, 16, 168, 20, { rx: 5, fill: soft, stroke: brand }),
+            tag(52, 26, '默认', 8, brand),
+            box(96, 16, 42, 20, { rx: 5, fill: paper }),
+            box(142, 16, 42, 20, { rx: 5, fill: paper }),
+            box(16, 46, 168, 14, { rx: 4, fill: paper }),
+            bar(26, 88, 53, 2.2),
+            box(16, 66, 168, 14, { rx: 4, fill: paper, stroke: ok }),
+            bar(26, 110, 73, 2.2, ok),
+            box(16, 86, 168, 14, { rx: 4, fill: paper }),
+            bar(26, 132, 103, 2.2))
+
+        default:
+          return h('svg', frame, body, bar(30, 170, 56, 2.4, line))
+      }
+    }
+
+    /**
+     * The tour, shot by shot.
+     *
+     * `spot` names a `data-tour` anchor on the panel; the step then spotlights that
+     * real control. A step without one shows `art` instead, because the control it
+     * talks about lives inside another modal.
+     */
+    function tutorialSteps(t) {
+      return [
+        { id: 'flow', art: 'flow', spot: null, title: t('tour.s1.title'), line: t('tour.s1.line'), hint: t('tour.s1.hint') },
+        { id: 'task', art: null, spot: 'new-task', tab: 'tasks', title: t('tour.s2.title'), line: t('tour.s2.line'), hint: t('tour.s2.hint') },
+        { id: 'basic', art: 'basic', spot: null, title: t('tour.s3.title'), line: t('tour.s3.line'), hint: t('tour.s3.hint') },
+        { id: 'workflow', art: 'workflow', spot: null, title: t('tour.s4.title'), line: t('tour.s4.line'), hint: t('tour.s4.hint') },
+        { id: 'entry', art: 'entry', spot: null, title: t('tour.s5.title'), line: t('tour.s5.line'), hint: t('tour.s5.hint') },
+        { id: 'checklist', art: 'checklist', spot: null, title: t('tour.s6.title'), line: t('tour.s6.line'), hint: t('tour.s6.hint') },
+        { id: 'modes', art: 'modes', spot: null, title: t('tour.s7.title'), line: t('tour.s7.line'), hint: t('tour.s7.hint') },
+        { id: 'stage', art: 'stage', spot: null, title: t('tour.s8.title'), line: t('tour.s8.line'), hint: t('tour.s8.hint') },
+        { id: 'debug', art: 'debug', spot: null, title: t('tour.s9.title'), line: t('tour.s9.line'), hint: t('tour.s9.hint') },
+        { id: 'models', art: 'models', spot: 'tab-settings', tab: 'settings', title: t('tour.s10.title'), line: t('tour.s10.line'), hint: t('tour.s10.hint') },
+      ]
+    }
+
+    /**
+     * Where the callout goes, decided from measurements only.
+     *
+     * floating — beside the spotlight, below or above, when it fits;
+     * docked   — pinned to the bottom edge when neither side has room;
+     * centred  — nothing to point at, so the card sits in the middle;
+     * sheet    — the panel is too small to point at anything.
+     */
+    function tourLayout({ rect, cardHeight, panelWidth, panelHeight }) {
+      const margin = 10
+      const gap = 14
+      const safeHeight = panelHeight > 0 ? panelHeight : 600
+      const safeWidth = panelWidth > 0 ? panelWidth : 800
+      const height = Math.min(cardHeight > 0 ? cardHeight : 340, Math.max(120, safeHeight - margin * 2))
+      const width = Math.min(360, Math.max(200, safeWidth - margin * 2))
+
+      if (safeWidth < 360 || safeHeight < 320) return { mode: 'sheet', style: null, width: safeWidth, height: safeHeight }
+      if (rect === null) return { mode: 'centred', style: null, width, height }
+
+      const targetOnScreen = rect.top >= 0 && rect.top + rect.height <= safeHeight
+      const below = rect.top + rect.height + gap
+      const above = rect.top - height - gap
+      const fitsBelow = targetOnScreen && below + height <= safeHeight - margin
+      const fitsAbove = targetOnScreen && above >= margin
+      if (fitsBelow || fitsAbove) {
+        const left = Math.max(margin, Math.min(safeWidth - width - margin, rect.left + rect.width / 2 - width / 2))
+        return { mode: 'floating', style: { width, left, top: fitsBelow ? below : above }, width, height }
+      }
+      return { mode: 'docked', style: null, width: safeWidth, height: Math.min(height, safeHeight * 0.62) }
+    }
+
+    /**
+     * Coach-mark tour over the panel.
+     *
+     * It points rather than explains: each step dims everything except one real
+     * control, and puts a sentence beside it. Keyboard: ← → to move, Esc to leave.
+     */
+    function TutorialModal({ activeTab, onGo, onClose }) {
+      const steps = tutorialSteps(T)
+      const [index, setIndex] = useState(0)
+      const [rect, setRect] = useState(null)
+      const [cardHeight, setCardHeight] = useState(340)
+      const [panelSize, setPanelSize] = useState({ width: 0, height: 0 })
+      const step = steps[Math.min(index, steps.length - 1)]
+      const isLast = index === steps.length - 1
+      const calloutRef = useRef(null)
+      const go = useCallback(next => setIndex(Math.max(0, Math.min(steps.length - 1, next))), [steps.length])
+
+      // Follow the target while the panel resizes, the tab switches or it scrolls.
+      useEffect(() => {
+        let frame = 0
+        let alive = true
+        const measure = () => {
+          if (!alive) return
+          const root = document.querySelector('.rw-root')
+          const target = step.spot === null || step.spot === undefined
+            ? null
+            : document.querySelector(`[data-tour="${step.spot}"]`)
+          if (root === null) { setRect(null); return }
+          const base = root.getBoundingClientRect()
+          setPanelSize({ width: base.width, height: base.height })
+          if (target === null) { setRect(null); return }
+          const box = target.getBoundingClientRect()
+          if (box.width === 0 || box.height === 0) { setRect(null); return }
+          setRect({
+            left: box.left - base.left,
+            top: box.top - base.top,
+            width: box.width,
+            height: box.height,
+          })
+        }
+        // The target may appear only after the tab renders, so poll briefly.
+        const tick = count => {
+          measure()
+          if (count > 0 && alive) frame = window.requestAnimationFrame(() => tick(count - 1))
+        }
+        tick(12)
+        const measureCard = () => {
+          const node = calloutRef.current
+          if (node !== null && node.offsetHeight > 0) setCardHeight(node.offsetHeight)
+        }
+        const panelRoot = document.querySelector('.rw-root')
+        let observer = null
+        if (panelRoot !== null && typeof window.ResizeObserver === 'function') {
+          observer = new window.ResizeObserver(() => { measure(); measureCard() })
+          observer.observe(panelRoot)
+        }
+        measureCard()
+        window.addEventListener('resize', measure)
+        window.addEventListener('resize', measureCard)
+        window.addEventListener('scroll', measure, true)
+        return () => {
+          alive = false
+          if (frame !== 0) window.cancelAnimationFrame(frame)
+          if (observer !== null) observer.disconnect()
+          window.removeEventListener('resize', measure)
+          window.removeEventListener('resize', measureCard)
+          window.removeEventListener('scroll', measure, true)
+        }
+      }, [step.spot, activeTab, index])
+
+      useEffect(() => {
+        const onKey = event => {
+          if (event.key === 'Escape') { event.preventDefault(); onClose(); return }
+          if (event.key === 'ArrowRight') { event.preventDefault(); go(index + 1); return }
+          if (event.key === 'ArrowLeft') { event.preventDefault(); go(index - 1) }
+        }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [index, go, onClose])
+
+      const needsSwitch = step.tab !== undefined && step.tab !== activeTab
+      const layout = tourLayout({
+        rect,
+        cardHeight,
+        panelWidth: panelSize.width,
+        panelHeight: panelSize.height,
+      })
+      const showArt = layout.mode === 'floating' || layout.mode === 'centred'
+
+      const callout = h('div', {
+        ref: calloutRef,
+        className: `rw-tour-callout${layout.mode === 'centred' ? ' is-centred' : ''}`,
+        style: layout.style ?? undefined,
+      },
+      h('div', { className: 'rw-tour-head' },
+        h('span', { className: 'rw-tour-step' }, `${index + 1}/${steps.length}`),
+        h('strong', { className: 'rw-tour-title' }, step.title),
+        h('button', { type: 'button', className: 'rw-tour-close', onClick: onClose, 'aria-label': T('common.close'), title: T('tour.exit') }, '✕')),
+      showArt ? h('div', { className: 'rw-tour-art' }, h(TourArt, { name: step.art, label: T('tour.artLabel') })) : null,
+      h('p', { className: 'rw-tour-line' }, step.line),
+      step.hint ? h('p', { className: 'rw-tour-hint' }, step.hint) : null,
+      h('div', { className: 'rw-tour-dots' },
+        steps.map((item, position) => h('button', {
+          key: item.id,
+          type: 'button',
+          className: `rw-tour-dot${position === index ? ' is-active' : ''}${position < index ? ' is-done' : ''}`,
+          title: item.title,
+          'aria-label': item.title,
+          onClick: () => go(position),
+        }))),
+      h('div', { className: 'rw-tour-actions' },
+        needsSwitch
+          ? h(Btn, { size: 'sm', onClick: () => onGo(step.tab) }, T('tour.goTab'))
+          : null,
+        h('div', { className: 'rw-spacer' }),
+        h(Btn, { size: 'sm', disabled: index === 0, onClick: () => go(index - 1) }, T('tour.prev')),
+        isLast
+          ? h(Btn, { size: 'sm', kind: 'primary', onClick: onClose }, T('tour.done'))
+          : h(Btn, { size: 'sm', kind: 'primary', onClick: () => go(index + 1) }, T('tour.next'))))
+
+      return h('div', {
+        className: `rw-tour is-${layout.mode}`,
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': T('tour.title'),
+      },
+      layout.mode === 'floating' && rect !== null
+        ? h('div', {
+          className: 'rw-tour-dim',
+          style: {
+            left: rect.left - 6,
+            top: rect.top - 6,
+            width: rect.width + 12,
+            height: rect.height + 12,
+          },
+        })
+        : h('div', { className: 'rw-tour-dim is-solid' }),
+        callout)
+    }
+
     function App(props) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
@@ -3839,6 +4215,8 @@ window.__ModuleLoader__.load({
       // Set by SettingsView so the shell can warn before an unsaved language
       // choice is thrown away by a tab switch.
       const settingsDirty = useRef(false)
+      // The guided tour: a spotlight over this panel, opened from the header.
+      const [tour, setTour] = useState(false)
 
       const toast = useCallback((text, tone) => {
         setToastState({ text: String(text), tone: tone ?? 'info' })
@@ -3940,9 +4318,18 @@ window.__ModuleLoader__.load({
             h(Tag, null, T('app.tagWorkflows', { count: data.stats.workflows })),
             data.settings.resolvedRoute === null || data.settings.resolvedRoute === undefined
               ? h(Tag, { tone: 'warn', title: T('app.noRouteHint') }, T('app.noRoute'))
-              : h(Tag, { tone: 'ok', title: `${data.settings.resolvedRoute.provider} / ${data.settings.resolvedRoute.model}` }, T('app.routeReady')))),
+              : h(Tag, { tone: 'ok', title: `${data.settings.resolvedRoute.provider} / ${data.settings.resolvedRoute.model}` }, T('app.routeReady'))),
+          // Top-right: the way in for a first-time user. Sits next to the status tags
+          // and outside the tabs, so it is reachable from every page.
+          h('div', { style: { flex: 'none' } },
+            h(Btn, {
+              kind: 'primary',
+              onClick: () => setTour(true),
+              title: T('tour.openHint'),
+            }, T('tour.open')))),
         h('div', { className: 'rw-tabs' }, nav.map(([key, label]) => h('button', {
           key,
+          'data-tour': `tab-${key}`,
           className: 'rw-tab',
           'data-active': section === key && taskId === null ? '1' : '0',
           onClick: () => {
@@ -3968,6 +4355,15 @@ window.__ModuleLoader__.load({
                     : (section === 'status'
                       ? h(StatusView, { data, onRefresh: refresh, onOpenTask: setTaskId, key: `status-${lang}` })
                       : h(SettingsView, { data, toast, onSaved: applyLanguage, dirtyRef: settingsDirty, key: `settings-${lang}` }))))))),
+        // The tour overlays the panel, so it mounts last: it must sit above the
+        // header, tabs and body it is pointing at.
+        tour
+          ? h(TutorialModal, {
+            activeTab: taskId !== null ? 'tasks' : section,
+            onGo: next => { setTaskId(null); setSection(next) },
+            onClose: () => setTour(false),
+          })
+          : null,
         h(Toast, { toast: toastState }))
     }
 
@@ -3985,7 +4381,7 @@ window.__ModuleLoader__.load({
       // Test seam: the dialogs are driven by component-local state, which the
       // offline render harness cannot advance, so they are exposed for direct
       // rendering. The Host ignores unknown keys.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TourArt, tutorialSteps, tourLayout },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service

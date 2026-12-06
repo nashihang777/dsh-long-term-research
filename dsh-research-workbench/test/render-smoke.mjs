@@ -404,6 +404,80 @@ try {
   console.log('workflows-new: THREW', error.message)
 }
 
+// 2f. The guided tour. It is the first thing a new user opens, and its whole job is
+// to point at real controls — so the assertions are about structure, not prose: the
+// step list must be ordered, every step must have a title and a line, and a step that
+// names a `data-tour` anchor must actually have that anchor in the DOM or fall back to
+// an illustration rather than spotlighting nothing.
+try {
+  const steps = seams.tutorialSteps(key => {
+    const dict = data.dictionary ?? {}
+    return dict[key] ?? key
+  })
+  expect('tour: 至少 8 步（覆盖到建任务为止）', steps.length >= 8, String(steps.length))
+  expect('tour: 第一步是整体流程', steps[0]?.art === 'flow' && steps[0].spot === null)
+  expect('tour: 第二步指向新建任务按钮', steps[1]?.spot === 'new-task', JSON.stringify(steps[1]?.spot))
+  expect('tour: 最后一步在设置页', steps[steps.length - 1]?.tab === 'settings')
+  expect('tour: 每一步都有标题与说明',
+    steps.every(step => typeof step.title === 'string' && step.title !== ''
+      && typeof step.line === 'string' && step.line !== ''))
+  expect('tour: 每一步要么有锚点要么有示意图',
+    steps.every(step => step.spot !== null && step.spot !== undefined
+      ? true
+      : typeof step.art === 'string' && step.art !== ''))
+  expect('tour: 锚点不重复', new Set(steps.map(step => step.spot).filter(Boolean)).size
+    === steps.map(step => step.spot).filter(Boolean).length)
+
+  // Every anchor a step names must exist in the client source, otherwise that step
+  // would silently spotlight nothing and look broken.
+  const clientSource = (await import('node:fs')).readFileSync(
+    new URL('../client.js', import.meta.url), 'utf8')
+  // Anchors are written either as `'data-tour': 'x'` or as `'data-tour': `tab-${key}``.
+  const declared = new Set(
+    [...clientSource.matchAll(/'data-tour':\s*[`'"]([a-zA-Z${}-]+)/g)].map(match => match[1]))
+  // `tab-<key>` anchors are built from the nav list, so accept them by prefix.
+  const missing = steps
+    .map(step => step.spot)
+    .filter(Boolean)
+    .filter(spot => !declared.has(spot) && !/^tab-[a-z]+$/.test(spot))
+  expect('tour: 所有锚点都在源码里声明过', missing.length === 0, missing.join(','))
+
+  // Layout must never put the card off a short panel: that is what traps a user
+  // mid-tour with no visible buttons.
+  const snug = seams.tourLayout({ rect: { left: 10, top: 10, width: 80, height: 30 }, cardHeight: 340, panelWidth: 900, panelHeight: 700 })
+  expect('tour: 有余量时浮在目标旁边', snug.mode === 'floating', snug.mode)
+  const short = seams.tourLayout({ rect: { left: 10, top: 10, width: 80, height: 30 }, cardHeight: 340, panelWidth: 900, panelHeight: 330 })
+  expect('tour: 上下都放不下时停靠到底部', short.mode === 'docked', short.mode)
+  const tiny = seams.tourLayout({ rect: null, cardHeight: 340, panelWidth: 300, panelHeight: 280 })
+  expect('tour: 面板过小时铺满', tiny.mode === 'sheet', tiny.mode)
+  const centred = seams.tourLayout({ rect: null, cardHeight: 340, panelWidth: 900, panelHeight: 700 })
+  expect('tour: 没有目标时居中', centred.mode === 'centred', centred.mode)
+
+  // Render the first step and check the frame a user sees.
+  hookIndex = 0
+  currentHooks = []
+  const tour = seams.TutorialModal({ activeTab: 'tasks', onGo: () => {}, onClose: () => {} })
+  const text = []
+  walk(tour, node => { for (const child of node.children ?? []) if (typeof child === 'string') text.push(child) })
+  const joined = text.join(' ')
+  expect('tour: 渲染出步骤序号', /\b1\s*\/\s*\d+/.test(joined), joined.slice(0, 80))
+  expect('tour: 渲染出第一步标题与说明',
+    joined.includes(steps[0].title) && joined.includes(steps[0].line))
+  expect('tour: 有上一步/下一步按钮', joined.includes('tour.prev') && joined.includes('tour.next'))
+  // The art lives inside the callout, so walk the tree rather than only looking at
+  // the top-level children.
+  const artClasses = []
+  walk(tour, node => {
+    const cls = String(node.props?.className ?? '')
+    if (cls.includes('rw-tour-art')) artClasses.push(cls)
+  })
+  expect('tour: 有示意图容器', artClasses.length === 1, artClasses.join(','))
+  expect('tour: 有遮罩层', tour.children?.some?.(child => String(child?.props?.className ?? '').includes('rw-tour-dim')) === true)
+} catch (error) {
+  failures += 1
+  console.log('tour: THREW', error.message)
+}
+
 // 3. The task pages need a task. Create one through the real API, render the
 //    list + detail with it, then remove it again so the database stays clean.
 /** Required entry answers for a workflow, filled with placeholder values. */
