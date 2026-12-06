@@ -542,43 +542,41 @@ export class ResearchService {
     const at = nowIso()
     const route = this.resolveRoute()
     if (route === null) throw new Error(t('h.err.noRoute'))
-    const answer = await this.callModel({
-      system: prompt.system,
-      user: prompt.user,
-      purpose: 'research-workbench/review',
-      // 2000 was too tight: a reasoning model can spend the whole budget thinking and
-      // then emit no text at all, which surfaced as an empty review.
-      maxTokens: 4000,
-    })
-    // Parsing noise is the channel's problem, not the executor's. A malformed
-    // verdict used to burn one of the stage's retries, which is how an overnight run
-    // can die on a stray comma; retry the review itself before giving up.
-    let parsed = null
+    // A reasoning model spends tokens before it writes anything, and the budget is
+    // shared: measured on this profile, one review spent 15,750 characters of
+    // thinking and produced no answer at 4,000 tokens. So the budget grows on that
+    // specific failure instead of being a fixed guess.
+    let budget = 8000
+    let answer = null
     let parseError = null
-    try {
-      parsed = parseVerdict(answer.text)
-    } catch (error) {
-      parseError = error
-    }
-    if (parsed === null) {
-      for (let attempt = 0; attempt < 2 && parsed === null; attempt += 1) {
-        const stricter = [
-          prompt.user,
-          '',
-          '上次的回答不是合法 JSON。请只输出一个 JSON 对象，字段为 score（数字）、verdict（ready/almost/needs-work/despair/escalate/manual）、weaknesses（数组，每项含 severity/title/detail）。不要任何解释、不要 markdown 代码块、不要在字符串里使用未转义的换行。',
-        ].join('\n')
-        try {
-          const retryAnswer = await this.callModel({
-            system: prompt.system,
-            user: stricter,
-            purpose: 'research-workbench/review',
-            maxTokens: 2000,
-          })
-          parsed = parseVerdict(retryAnswer.text)
-        } catch (error) {
+    let parsed = null
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        answer = await this.callModel({
+          system: prompt.system,
+          user: attempt === 0
+            ? prompt.user
+            : `${prompt.user}\n\n上次的回答不是合法 JSON。请只输出一个 JSON 对象，字段为 score（数字）、verdict（ready/almost/needs-work/despair/escalate/manual）、weaknesses（数组，每项含 severity/title/detail）。不要任何解释、不要 markdown 代码块、不要在字符串里使用未转义的换行。`,
+          purpose: 'research-workbench/review',
+          maxTokens: budget,
+        })
+      } catch (error) {
+        const message = String(error?.message ?? error)
+        // Thinking ran out of budget: raise it and try again; a retry at the same
+        // size would fail identically.
+        if (/emptyAfterReasoning|推理/.test(message) && budget < 32_000) {
+          budget *= 2
           parseError = error
+          continue
         }
+        throw error
       }
+      try {
+        parsed = parseVerdict(answer.text)
+      } catch (error) {
+        parseError = error
+      }
+      if (parsed !== null) break
     }
     if (parsed === null) {
       // A malformed verdict is a failed review, not a pass.
