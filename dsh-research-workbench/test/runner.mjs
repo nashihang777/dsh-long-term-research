@@ -382,6 +382,27 @@ async function settle(service, taskId, timeoutMs = 8000) {
   check('工作流仍由插件正常跑完', task.status === 'completed', `${task.status} / ${task.run?.stopReason}`)
 }
 
+// --- 14. a broken review channel must not spend the stage's retries -------
+{
+  // Real incident: a stray comma in the reviewer's JSON reopened stage 5 for the
+  // third and last time. Formatting noise is the channel's fault, not the worker's.
+  const service = makeService()
+  service.reviewStage = async () => {
+    throw new Error('校验子智能体返回的 JSON 无法解析（Expected , or ] after array element）')
+  }
+  const { taskId } = await prepare(service)
+  service.startRun(taskId)
+  await settle(service, taskId, 20000)
+  const task = service.findTask(taskId)
+  const contentStage = task.stages[2]
+  check('评审通道坏了就停下并写明原因',
+    String(task.run?.stopReason ?? '').startsWith('review-channel-failed'), task.run?.stopReason)
+  check('评审通道故障不消耗执行者的重做次数',
+    (contentStage.attempts ?? 0) === 0, String(contentStage.attempts))
+  check('环节的成果没有被丢弃',
+    contentStage.status === 'done' || contentStage.status === 'accepted', contentStage.status)
+}
+
 for (const folder of folders) rmSync(folder, { recursive: true, force: true })
 rmSync(dir, { recursive: true, force: true })
 

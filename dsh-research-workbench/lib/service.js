@@ -548,12 +548,39 @@ export class ResearchService {
       purpose: 'research-workbench/review',
       maxTokens: 2000,
     })
-    let parsed
+    // Parsing noise is the channel's problem, not the executor's. A malformed
+    // verdict used to burn one of the stage's retries, which is how an overnight run
+    // can die on a stray comma; retry the review itself before giving up.
+    let parsed = null
+    let parseError = null
     try {
       parsed = parseVerdict(answer.text)
     } catch (error) {
+      parseError = error
+    }
+    if (parsed === null) {
+      for (let attempt = 0; attempt < 2 && parsed === null; attempt += 1) {
+        const stricter = [
+          prompt.user,
+          '',
+          '上次的回答不是合法 JSON。请只输出一个 JSON 对象，字段为 score（数字）、verdict（ready/almost/needs-work/despair/escalate/manual）、weaknesses（数组，每项含 severity/title/detail）。不要任何解释、不要 markdown 代码块、不要在字符串里使用未转义的换行。',
+        ].join('\n')
+        try {
+          const retryAnswer = await this.callModel({
+            system: prompt.system,
+            user: stricter,
+            purpose: 'research-workbench/review',
+            maxTokens: 2000,
+          })
+          parsed = parseVerdict(retryAnswer.text)
+        } catch (error) {
+          parseError = error
+        }
+      }
+    }
+    if (parsed === null) {
       // A malformed verdict is a failed review, not a pass.
-      throw new Error(t('h.err.verdictUnparsable', { detail: String(error?.message ?? error) }))
+      throw new Error(t('h.err.verdictUnparsable', { detail: String(parseError?.message ?? parseError) }))
     }
     const trace = {
       kind: 'research-workbench/review',
@@ -2107,6 +2134,12 @@ export class ResearchService {
       const message = String(error?.message ?? error)
       // A spent round budget is a real stop, not a transient error.
       if (/round|轮/.test(message)) return { accepted: false, stop: 'review-rounds-exhausted' }
+      // The review CHANNEL failed (empty answer, unparsable verdict, no route). That is
+      // not the executor's mistake, so it must not spend one of its retries: the run
+      // stops with the channel error and can be resumed without losing the work.
+      if (/裁决|JSON|没有返回内容|no route|路由|empty|unparsable/i.test(message)) {
+        return { accepted: false, stop: 'review-channel-failed: ' + message.slice(0, 160) }
+      }
       return { accepted: false, reason: message }
     }
     const verdict = String(review?.review?.verdict ?? 'needs-work')
