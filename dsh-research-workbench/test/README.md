@@ -43,6 +43,10 @@ node test/workflow-dsl.mjs
 #     并阻止开工与验收、resolve 后回到可工作状态、五类判定都进 gate.log.jsonl
 node test/stage-gates.mjs
 
+# 5d. 报告成品导出：W9/W10 末环是导出环节，本机 xelatex 与 python-docx 能真的产出
+#     tex / pdf / docx 三份，并验证数字在转换中未被改写
+node test/report-export.mjs
+
 # 6a. 工作流入口入参：每个工作流声明 entryInputs、缺必填不能建任务、
 #     BRIEF.md 落盘内容正确、旧任务能被识别出缺必填
 node test/entry-inputs.mjs

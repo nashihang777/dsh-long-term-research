@@ -27,6 +27,7 @@ const CAPABILITY_KEYS = {
   git: 'requires.git',
   python: 'requires.python',
   tex: 'requires.tex',
+  docx: 'requires.docx',
   lean: 'requires.lean',
   web: 'requires.web',
   llm: 'requires.llm',
@@ -62,6 +63,9 @@ export function probeCapabilities({ llmAvailable = false } = {}) {
     tex: probe('latexmk', ['-v']),
     lean: probe('lean', ['--version']),
     matplotlib: probePythonModule('matplotlib'),
+    // Word export is its own capability: TeX being present says nothing about
+    // python-docx, and a report stage that promises .docx must be able to check it.
+    docx: probePythonModule('docx', 'python-docx'),
     web: { ok: true, detail: 'web_search / web_fetch' },
     llm: llmAvailable ? { ok: true, detail: 'llm service connected' } : { ok: false, detail: 'llm service missing in this profile' },
     filesystem: { ok: true, detail: 'local file system' },
@@ -79,11 +83,17 @@ export function probeCapabilities({ llmAvailable = false } = {}) {
   return caps
 }
 
-/** Check one Python module through the interpreter that is actually present. */
-function probePythonModule(name) {
+/**
+ * Check one Python module through the interpreter that is actually present.
+ *
+ * `distribution` exists because the import name and the PyPI name differ for some
+ * packages: `python-docx` imports as `docx`, so looking up metadata by the module
+ * name raised PackageNotFoundError and reported a working install as missing.
+ */
+function probePythonModule(name, distribution = name) {
   for (const command of ['python', 'python3']) {
     try {
-      const result = spawnSync(command, ['-c', `import ${name}, importlib.metadata as m; print(m.version(${JSON.stringify(name)}))`], {
+      const result = spawnSync(command, ['-c', `import ${name}, importlib.metadata as m; print(m.version(${JSON.stringify(distribution)}))`], {
         timeout: PROBE_TIMEOUT_MS,
         windowsHide: true,
         encoding: 'utf8',
@@ -91,7 +101,7 @@ function probePythonModule(name) {
       if (result.error !== undefined) continue
       if (result.status === 0) {
         const version = `${result.stdout ?? ''}`.trim().split(/\r?\n/)[0] ?? ''
-        return { ok: true, detail: `${name} ${version}`.trim() }
+        return { ok: true, detail: `${distribution} ${version}`.trim() }
       }
     } catch {
       // try the next interpreter

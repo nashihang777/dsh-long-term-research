@@ -78,4 +78,42 @@ REVISION_LOG.md（逐条意见编号、修订位置、修订前后差异、复�
 ## 失败处理
 无法在本轮闭环的 blocking 写明原因并转 escalate，不许把 blocking 降级为 important 绕过；轮次用尽仍不收敛时停下并把 still-open 清单交人工，不许开新轮。`,
   },
+  {
+    key: 'rh-report-export',
+    name: '报告成品导出（docx / pdf / LaTeX）',
+    description: '报告定稿后要交付成可打开的文件时使用：由 Markdown 正文生成 LaTeX 源码、编译出的 PDF 与 Word 文档，三份都出并写清单。只想改正文内容、或还没有定稿报告时不要用。',
+    whenToUse: '输入=定稿的 Markdown 报告与配图；触发=导出 docx / pdf / tex 三份成品；不触发=正文还要改，或只要一份纯文本',
+    category: 'writing',
+    requires: ['tex', 'docx', 'filesystem'],
+    recommended: false,
+    rLevel: 'R2',
+    content: `## 目标
+把定稿的 Markdown 报告变成可直接交给读者的三份成品：LaTeX 源码（可改）、PDF（可打印）、Word（可批注）。三份必须同源、同内容，不允许只交其中一两份。
+
+## 输入契约
+定稿报告正文（Markdown，含标题层级、表格、图注与来源清单）、配图文件路径、报告标题与署名信息、交付语言。作为工作流最后一环时，输入来自上游成文与修订环节的最终产物。
+
+## 步骤
+1. 探测工具链：xelatex（或 latexmk）、python 与 python-docx。任一缺失立即报错并给出安装指引，不降级为只交 Markdown；
+2. 先固化一份「导出中间稿」：把 Markdown 的标题层级、表格、图注、脚注、引用编号解析成统一结构，三份成品都从这一份生成，避免三者内容漂移；
+3. 生成 LaTeX 源码：中文用 ctexart + xelatex（不用 pdflatex，中文会缺字），设置封面（标题、副标题、日期、任务标识）、目录、页边距与图表浮动；表格转 tabular 并在超宽时用 longtable；图用 graphicx 引用相对路径；数学保持 $...$；源码里不留 TODO 与占位符；
+4. 编译 PDF：xelatex 连编两轮（目录与交叉引用需要第二轮才稳定），日志里的错误按行号定位逐个修，不允许带着 Error 交稿；
+5. 生成 Word：用 python-docx，标题用 Word 内置标题样式（便于生成导航与目录），正文设置中文字体（中文用等线或宋体、西文用 Times New Roman，均通过 rFonts 的 eastAsia 设置），表格用真实 Word 表格而非制表符对齐，图片按正文宽度插入；
+6. 三份对账：从中间稿统计标题数、表格数、图数，逐项与 PDF 页数、docx 段落与表格数比对，数量不符就说明有内容在转换中丢失，必须修到一致；
+7. 写 EXPORT_MANIFEST.json：每份成品的格式、绝对路径、字节数、sha256、生成工具与版本、以及中间稿的 sha256。
+
+## 产物
+REPORT.tex（LaTeX 源码）、REPORT.pdf（编译成品）、REPORT.docx（Word 成品）、EXPORT_MANIFEST.json（三份的路径/大小/sha256/工具版本）。
+
+## 验收断言
+- tex、pdf、docx 三份都存在且字节数大于零，缺任一份即不通过；
+- 三份的 sha256 都记入清单，且清单里的中间稿 sha256 与当前中间稿一致（说明三份同源）；
+- xelatex 编译退出码为 0，日志中未定义引用与未定义命令计数为零；
+- PDF 页数不少于一页，且能在日志里找到 Output written 记录；
+- docx 能被 python-docx 重新打开，其标题数与表格数与中间稿一致；
+- 三份成品的标题数量一致，正文首段文字一致（抽查一处即可，用于发现「导出了但只导出了一部分」）。
+
+## 失败处理
+工具链缺失时显式报错并给安装指引（缺 pdflatex/xelatex 装 TeX Live，缺 python-docx 装 python-docx），不许把「只生成了 Markdown」当成成功；编译错误修不动就定位最小可复现片段单独报，不许用跳过章节的方式换一份能编过的稿子；docx 与 PDF 内容不一致时以中间稿为准重导，不许手工修补其中一份。`,
+  },
 ]

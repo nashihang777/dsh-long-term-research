@@ -517,6 +517,7 @@
   "report.judgeTitle": "校验子智能体",
   "report.passed": "校验通过：{checks} 项检查，{warns} 项警告。警告不会阻止启动，但如果这些条件没设好，工作流可能空转或停在半路。",
   "report.warningsTitle": "警告",
+  "requires.docx": "需要 python-docx 才能导出 Word 报告",
   "requires.filesystem": "本地文件",
   "requires.git": "git",
   "requires.lean": "Lean",

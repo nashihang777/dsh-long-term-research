@@ -26,7 +26,7 @@ export const GROUPS = [
   { key: 'search', count: 17 },
   { key: 'audit', count: 10 },
   { key: 'experiment', count: 9 },
-  { key: 'writing', count: 20 },
+  { key: 'writing', count: 21 },
   { key: 'patents', count: 10 },
   { key: 'talks', count: 3 },
   { key: 'meta', count: 6 },

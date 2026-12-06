@@ -517,6 +517,7 @@
   "report.judgeTitle": "Validator sub-agent",
   "report.passed": "Validation passed: {checks} checks, {warns} warnings. Warnings do not block the start, but if these conditions are poorly set the workflow may idle or stall.",
   "report.warningsTitle": "Warnings",
+  "requires.docx": "python-docx is required to export a Word report",
   "requires.filesystem": "local files",
   "requires.git": "git",
   "requires.lean": "Lean",

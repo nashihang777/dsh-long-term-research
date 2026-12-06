@@ -1,4 +1,4 @@
-# 技能清单规范（81 条，权威）
+# 技能清单规范（90 条，权威）
 
 本文件是 `lib/seed/skills-*.js` 的唯一事实来源。字段与取值必须与本表一致；
 分组条数固定为 **core 13 / search 15 / audit 10 / experiment 9 / writing 14 / patents 10 / talks 3 / meta 6 / optional 1 = 81**。
@@ -79,7 +79,7 @@
 | training-check | filesystem python | R4 | 训练期读本地日志判 NaN/发散（W&B 为可选增强） |
 | ablation-planner | llm | R2 | 以审稿人视角设计消融实验 |
 
-## writing（20）
+## writing（21）
 
 | key | ★ | requires | rLevel | 一句话职责 |
 |---|---|:--:|:--:|---|
@@ -103,6 +103,7 @@
 | review-write | | filesystem | R2 | 综述成文：引言五条规范、引用全部可核实、不自我评价 |
 | survey-cite | | filesystem | R2 | 调研数字对账：从台账生成数据源清单，逐数字判定 ok/不符/无出处 |
 | doc-revise | | filesystem | R2 | 修订与复评收敛：blocking 逐条闭环、轮次由插件计数（调研与综述共用） |
+| report-export | | tex docx filesystem | R2 | 报告成品导出：由 Markdown 生成 tex / pdf / docx 三份并写清单 |
 
 ## patents（10）
 
