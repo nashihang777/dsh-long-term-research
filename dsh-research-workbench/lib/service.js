@@ -111,6 +111,8 @@ export class ResearchService {
     this.readBrief = readBrief
     // One agent per task at a time: two drivers on one folder would race.
     this.driving = new Set()
+    // Detached autonomous runs, keyed by task id.
+    this.runs = new Map()
     this.getLlm = getLlm
     this.getDefaultSelection = getDefaultSelection
     this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
@@ -1045,6 +1047,7 @@ export class ResearchService {
         maxRounds: Number(workflow.stagePolicy?.maxRounds) > 0 ? Number(workflow.stagePolicy.maxRounds) : 2,
         maxAttempts: Number(workflow.stagePolicy?.maxAttempts) > 0 ? Number(workflow.stagePolicy.maxAttempts) : 3,
         backEdges: Array.isArray(workflow.stagePolicy?.backEdges) ? workflow.stagePolicy.backEdges : [],
+        signers: Array.isArray(workflow.stagePolicy?.signers) ? workflow.stagePolicy.signers : [],
       },
       // Groups this workflow depends on; the picker uses it to warn before start.
       groups: [...new Set(skillKeys.map(key => skillsByKey.get(key)?.category).filter(Boolean))],
@@ -1101,6 +1104,24 @@ export class ResearchService {
           : { index: parked.index, title: parked.title, reason: parked.escalation?.reason ?? '' }
       })(),
       stagePolicy: this.stagePolicyOf(task),
+      // What the autonomous runner is doing. `state` is 'running' while a loop is
+      // live, so the UI can poll faster and show the stage it is on.
+      run: (() => {
+        const live = this.runs?.get?.(task.id)
+        const record = task.run ?? null
+        if (live !== undefined) {
+          return {
+            state: 'running',
+            startedAt: live.startedAt,
+            stage: live.stage,
+            finishedAt: null,
+            stopReason: null,
+            stagesDone: record?.stagesDone ?? 0,
+            lastEvent: record?.lastEvent ?? null,
+          }
+        }
+        return record
+      })(),
       stageCount: stages.length,
       hasPreflight: task.preflight !== undefined && task.preflight !== null,
       lastValidation: task.preflight === undefined || task.preflight === null
@@ -1383,7 +1404,7 @@ export class ResearchService {
         signature: workflowSignature(effective),
         // Snapshot the definitions so the task still explains itself after the
         // workflow is edited: the user must see what was asked for.
-        stagePolicy: effective.stagePolicy ?? { maxRounds: 2, maxAttempts: 3 },
+        stagePolicy: effective.stagePolicy ?? { maxRounds: 2, maxAttempts: 3, signers: [] },
         entryInputs: entryDefinitions.map(definition => ({
           key: definition.key,
           label: definition.label,
@@ -1711,6 +1732,7 @@ export class ResearchService {
         maxRounds: Number(workflow.stagePolicy?.maxRounds) > 0 ? Number(workflow.stagePolicy.maxRounds) : 2,
         maxAttempts: Number(workflow.stagePolicy?.maxAttempts) > 0 ? Number(workflow.stagePolicy.maxAttempts) : 3,
         backEdges: Array.isArray(workflow.stagePolicy?.backEdges) ? workflow.stagePolicy.backEdges : [],
+        signers: Array.isArray(workflow.stagePolicy?.signers) ? workflow.stagePolicy.signers : [],
       },
       entryInputs: Array.isArray(workflow.entryInputs) ? workflow.entryInputs : [],
     }
@@ -1791,6 +1813,367 @@ export class ResearchService {
   }
 
   /**
+   * Start the autonomous runner: stage after stage until the workflow ends.
+   *
+   * The user's requirement is "I go to sleep and it finishes". So nothing here
+   * waits for a click: drive the stage, audit it, review it when its signer says
+   * `review`, accept it, move on. Every stop is a real one — escalation, exhausted
+   * attempts, a rate limit that outlasts the retries, or an explicit cancel.
+   *
+   * Detached on purpose: the HTTP/tool call returns immediately with a handle while
+   * the loop keeps running, so a long stage never blocks the caller.
+   */
+  startRun(taskId, payload = {}) {
+    const t = makeT(this.uiLanguage())
+    if (typeof this.runExecutor !== 'function') {
+      return { ok: false, reason: 'executor-unavailable', summary: t('h.err.executorUnavailable') }
+    }
+    if (this.runs.has(taskId)) {
+      return { ok: false, reason: 'already-running', summary: t('h.err.alreadyRunning') }
+    }
+    const task = this.findTask(taskId)
+    if (task.status === 'completed') {
+      return { ok: false, reason: 'completed', summary: t('h.err.taskCompleted') }
+    }
+
+    const controller = new AbortController()
+    const state = {
+      taskId,
+      startedAt: nowIso(),
+      controller,
+      stage: null,
+      stops: [],
+      maxStages: Math.max(1, Number(payload.maxStages) > 0 ? Number(payload.maxStages) : 40),
+      // A research stage legitimately runs long (web collection can take a while).
+      // 45 minutes is the default because the whole point is unattended overnight work;
+      // the timeout exists to bound a runaway agent, not to rush a real stage.
+      stageTimeoutMs: Number(payload.stageTimeoutMs) > 0 ? Number(payload.stageTimeoutMs) : 2_700_000,
+      rateLimitRetries: Number(payload.rateLimitRetries) >= 0 ? Number(payload.rateLimitRetries) : 4,
+      backoffMs: Number(payload.backoffMs) > 0 ? Number(payload.backoffMs) : 60_000,
+      reviewContent: payload.reviewContent !== false,
+    }
+    this.runs.set(taskId, state)
+    task.run = {
+      state: 'running',
+      startedAt: state.startedAt,
+      finishedAt: null,
+      stopReason: null,
+      stagesDone: 0,
+      lastEvent: null,
+    }
+    this.event(task, 'run-start', t('h.event.runStarted'))
+    this.save()
+
+    // Detached: the caller gets a handle, the loop keeps going.
+    this.loopTask(taskId, state).catch(error => {
+      this.runs.delete(taskId)
+      try {
+        const fresh = this.findTask(taskId)
+        fresh.run = {
+          ...(fresh.run ?? {}),
+          state: 'stopped',
+          finishedAt: nowIso(),
+          stopReason: `crashed: ${String(error?.message ?? error)}`,
+        }
+        this.event(fresh, 'run-stop', t('h.event.runStopped', { reason: String(error?.message ?? error) }))
+        this.save()
+      } catch { /* the store may be gone */ }
+      this.logger?.warn?.(`research workbench: runner crashed: ${String(error?.message ?? error)}`)
+    })
+    return { ok: true, detached: true, summary: t('h.tool.runStarted'), taskId }
+  }
+
+  /**
+   * Clear run markers left behind by a previous process.
+   *
+   * A run lives in memory, so a restart silently ends it — but the task still says
+   * `state: 'running'`. For an overnight tool that is a lie the user would wake up
+   * to, so on startup every `running` marker becomes an honest `stopped`.
+   */
+  recoverInterruptedRuns() {
+    let recovered = 0
+    for (const task of this.db.tasks ?? []) {
+      if (task.run?.state !== 'running') continue
+      task.run = {
+        ...task.run,
+        state: 'stopped',
+        finishedAt: nowIso(),
+        stopReason: 'interrupted',
+      }
+      this.event(task, 'run-stop', this.t('h.event.runInterrupted'))
+      recovered += 1
+    }
+    if (recovered > 0) this.save()
+    return recovered
+  }
+
+  /** Stop the loop after the current stage finishes. */
+  stopRun(taskId) {
+    const t = makeT(this.uiLanguage())
+    const state = this.runs.get(taskId)
+    if (state === undefined) return { ok: false, reason: 'not-running', summary: t('h.err.notRunning2') }
+    state.controller.abort(new Error('cancelled'))
+    return { ok: true, summary: t('h.tool.runStopping') }
+  }
+
+  /** What the runner is doing right now, for the status surface. */
+  runStatus(taskId) {
+    const state = this.runs.get(taskId)
+    const task = this.findTask(taskId)
+    return {
+      running: state !== undefined,
+      stage: state?.stage ?? null,
+      startedAt: state?.startedAt ?? null,
+      stops: state?.stops ?? [],
+      record: task.run ?? null,
+    }
+  }
+
+  /**
+   * The loop itself.
+   *
+   * Order inside one stage is fixed: drive → audit → (review) → accept. Auditing
+   * before reviewing means a broken artifact never burns review tokens, and
+   * reviewing before accepting means a content stage still gets its second opinion.
+   */
+  async loopTask(taskId, state) {
+    const t = makeT(this.uiLanguage())
+    const signal = state.controller.signal
+    let done = 0
+    let stop = null
+
+    while (stop === null) {
+      if (signal.aborted) { stop = 'cancelled'; break }
+      const task = this.findTask(taskId)
+      if (task.status === 'completed') { stop = 'completed'; break }
+      if (done >= state.maxStages) { stop = 'max-stages'; break }
+
+      const stage = this.nextOpenStage(task)
+      if (stage === undefined) { stop = 'no-open-stage'; break }
+      if (stage.status === 'escalated') { stop = 'escalated'; break }
+
+      state.stage = { index: stage.index, title: stage.title, at: nowIso() }
+      task.run = { ...(task.run ?? {}), lastEvent: `stage ${stage.index}: ${stage.title}`, stagesDone: done }
+      this.save()
+
+      try {
+        const outcome = await this.runOneStage(taskId, stage.index, state)
+        if (outcome.accepted) {
+          done += 1
+          continue
+        }
+        stop = outcome.stop ?? 'not-accepted'
+      } catch (error) {
+        // A throw inside one stage stops the run: guessing past an error is how an
+        // overnight run silently produces nothing.
+        stop = `error: ${String(error?.message ?? error)}`
+      }
+    }
+
+    this.runs.delete(taskId)
+    try {
+      const fresh = this.findTask(taskId)
+      fresh.run = {
+        ...(fresh.run ?? {}),
+        state: 'stopped',
+        finishedAt: nowIso(),
+        stopReason: stop,
+        stagesDone: done,
+        lastEvent: fresh.run?.lastEvent ?? null,
+      }
+      this.event(fresh, 'run-stop', t('h.event.runStopped', { reason: stop }))
+      this.save()
+    } catch { /* the store may be gone */ }
+    state.stops.push({ at: nowIso(), reason: stop })
+  }
+
+  /**
+   * One stage, end to end, with no human in it.
+   *
+   * Returns `{ accepted }` or `{ accepted: false, stop }`; every branch that gives
+   * up says why, because the overnight report has to explain what happened.
+   */
+  async runOneStage(taskId, index, state) {
+    const t = makeT(this.uiLanguage())
+    const signal = state.controller.signal
+
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      if (signal.aborted) return { accepted: false, stop: 'cancelled' }
+      const task = this.findTask(taskId)
+      const stage = (task.stages ?? []).find(item => item.index === index)
+      if (stage === undefined) return { accepted: false, stop: 'stage-missing' }
+      if (stage.status === 'accepted' || stage.status === 'skipped') return { accepted: true }
+      if (stage.status === 'escalated') return { accepted: false, stop: 'escalated' }
+
+      // --- 1. produce the work ------------------------------------------
+      if (stage.status === 'running' || stage.status === 'pending') {
+        const driven = await this.driveTask(taskId, { timeoutMs: state.stageTimeoutMs })
+        // A cancel during a long stage must win over whatever the stage reported.
+        if (signal.aborted) return { accepted: false, stop: 'cancelled' }
+        if (driven.reason === 'escalated') return { accepted: false, stop: 'escalated' }
+        // A rate limit is worth waiting out when nobody is watching.
+        if (driven.report?.rateLimited === true) {
+          if (state.rateLimitRetries <= 0) return { accepted: false, stop: 'rate-limited' }
+          state.rateLimitRetries -= 1
+          await this.sleepFor(state.backoffMs, signal)
+          continue
+        }
+        if (driven.ok !== true) {
+          // A throw inside the executor is a bug to surface, not a stage that
+          // quietly retries: stop and name it.
+          if (driven.reason === 'executor-threw') {
+            return { accepted: false, stop: `error: ${driven.detail ?? 'executor threw'}` }
+          }
+          // The executor could not start at all: no point looping forever.
+          return { accepted: false, stop: `executor: ${driven.reason ?? 'failed'}` }
+        }
+      }
+
+      if (signal.aborted) return { accepted: false, stop: 'cancelled' }
+
+      // --- 2. did the agent actually finish the stage? -------------------
+      const afterDrive = (this.findTask(taskId).stages ?? []).find(item => item.index === index)
+      if (afterDrive.status === 'running') {
+        // The agent stopped without reporting. Count it as a spent attempt rather
+        // than spinning: the same prompt usually fails the same way.
+        const retried = this.retryStage(taskId, index, t('h.reopenReason.noReport'))
+        if (retried === false) return { accepted: false, stop: 'attempts-exhausted' }
+        continue
+      }
+      if (afterDrive.status === 'escalated') return { accepted: false, stop: 'escalated' }
+      if (afterDrive.status === 'accepted') return { accepted: true }
+
+      // --- 3. audit -----------------------------------------------------
+      let audit = null
+      try {
+        audit = this.auditStage(taskId, index)
+      } catch (error) {
+        audit = { ok: false, report: { ok: false, checks: [{ status: 'fail', label: String(error?.message ?? error) }] } }
+      }
+      if (audit.report?.ok !== true) {
+        const failed = (audit.report?.checks ?? []).filter(item => item.status === 'fail').map(item => item.label)
+        const retried = this.retryStage(taskId, index, t('h.reopenReason.auditFailed', { list: failed.join('、') }))
+        if (retried === false) return { accepted: false, stop: 'attempts-exhausted' }
+        continue
+      }
+
+      // --- 4. review, only when the workflow asked for one ---------------
+      const policy = this.stagePolicyOf(task)
+      const signer = policy.signers[index - 1] ?? 'audit'
+      let reviewer = 'audit'
+      let verdictId = `audit-${index}`
+      if (signer === 'review' && state.reviewContent) {
+        const review = await this.autoReview(taskId, index, state)
+        if (review.stop !== undefined) return { accepted: false, stop: review.stop }
+        if (review.accepted !== true) {
+          const retried = this.retryStage(taskId, index, review.reason)
+          if (retried === false) return { accepted: false, stop: 'attempts-exhausted' }
+          continue
+        }
+        reviewer = review.reviewer
+        verdictId = review.verdictId
+      }
+
+      // --- 5. accept ----------------------------------------------------
+      try {
+        this.acceptStage(taskId, { index, reviewer, verdictId })
+        return { accepted: true }
+      } catch (error) {
+        const retried = this.retryStage(taskId, index, String(error?.message ?? error))
+        if (retried === false) return { accepted: false, stop: 'attempts-exhausted' }
+        continue
+      }
+    }
+    return { accepted: false, stop: 'too-many-attempts' }
+  }
+
+  /**
+   * Run the reviewer for one stage and decide from its verdict.
+   *
+   * `ready` and `almost` pass; `escalate`/`manual` hand the stage to a human;
+   * anything else is a rejection that the caller turns into a retry.
+   */
+  async autoReview(taskId, index, state) {
+    const t = makeT(this.uiLanguage())
+    let review = null
+    try {
+      review = await this.reviewStage(taskId, { index })
+    } catch (error) {
+      const message = String(error?.message ?? error)
+      // A spent round budget is a real stop, not a transient error.
+      if (/round|轮/.test(message)) return { accepted: false, stop: 'review-rounds-exhausted' }
+      return { accepted: false, reason: message }
+    }
+    const verdict = String(review?.review?.verdict ?? 'needs-work')
+    const model = String(review?.review?.reviewerModel ?? 'reviewer')
+    if (verdict === 'escalate' || verdict === 'manual') {
+      try {
+        this.escalateStage(taskId, {
+          index,
+          reason: t('h.reason.reviewerEscalated', { verdict, model }),
+          by: `reviewer:${model}`,
+        })
+      } catch { /* already parked */ }
+      return { accepted: false, stop: 'escalated' }
+    }
+    const weaknesses = (review?.review?.weaknesses ?? [])
+      .filter(item => item?.severity === 'blocking')
+      .map(item => String(item?.title ?? ''))
+      .filter(Boolean)
+    if (verdict === 'ready' || verdict === 'almost') {
+      return {
+        accepted: true,
+        reviewer: `异族评审:${model}`,
+        verdictId: String(review?.review?.tracePath ?? '').split(/[\\/]/).pop()?.replace(/\.json$/, '')
+          || `review-${Date.now()}`,
+      }
+    }
+    return {
+      accepted: false,
+      reason: t('h.reopenReason.reviewRejected', {
+        verdict,
+        list: weaknesses.length > 0 ? weaknesses.join('、') : t('h.reason.noBlockingDetail'),
+      }),
+    }
+  }
+
+  /** Reopen a stage for another attempt; false when the budget is spent. */
+  retryStage(taskId, index, reason) {
+    const task = this.findTask(taskId)
+    const stage = (task.stages ?? []).find(item => item.index === index)
+    if (stage === undefined) return false
+    const policy = this.stagePolicyOf(task)
+    const used = Number(stage.attempts ?? 0)
+    if (used >= policy.maxAttempts) {
+      // Out of retries is exactly when a human should look, so park it.
+      try {
+        this.escalateStage(taskId, {
+          index,
+          reason: this.t('h.reason.attemptsExhausted', { count: used, max: policy.maxAttempts, detail: reason }),
+          by: 'runner',
+        })
+      } catch { /* already parked */ }
+      return false
+    }
+    try {
+      this.reopenStage(taskId, { index, reason, force: stage.status === 'accepted' })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Wait, but stop waiting as soon as the run is cancelled. */
+  sleepFor(ms, signal) {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms)
+      if (signal !== undefined) {
+        signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+      }
+    })
+  }
+
+  /**
    * Drive the running stage with a real agent.
    *
    * This is what makes a task actually progress instead of sitting at `running`
@@ -1846,6 +2229,10 @@ export class ResearchService {
       report = { ok: false, reason: 'executor-threw', detail: String(error?.message ?? error) }
     } finally {
       this.driving.delete(taskId)
+    }
+
+    if (this.runs.get(taskId)?.controller?.signal?.aborted === true) {
+      return { ok: false, reason: 'cancelled', report, progressed: false, stageStatus: 'cancelled', task: this.fullTask(this.findTask(taskId)) }
     }
 
     // Re-read: the agent may have completed the stage through its own tool call.
@@ -2031,7 +2418,13 @@ export class ResearchService {
     const policy = task?.workflowSnapshot?.stagePolicy ?? {}
     const maxRounds = Number(policy.maxRounds) > 0 ? Math.floor(Number(policy.maxRounds)) : 2
     const maxAttempts = Number(policy.maxAttempts) > 0 ? Math.floor(Number(policy.maxAttempts)) : 3
-    return { maxRounds, maxAttempts }
+    // Every stage defaults to the deterministic audit: autonomous acceptance must
+    // never invent a review that nobody paid for.
+    const count = (task?.stages ?? []).length
+    const declared = Array.isArray(policy.signers) ? policy.signers : []
+    const signers = Array.from({ length: count }, (_, i) =>
+      declared[i] === 'review' ? 'review' : 'audit')
+    return { maxRounds, maxAttempts, signers }
   }
 
   /** One stage, with the counters the policy needs. */

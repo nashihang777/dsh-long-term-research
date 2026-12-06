@@ -118,6 +118,9 @@ function actionHandler(service, ctx) {
       case 'executor.presets': return { ok: true, presets: await listPresets(ctx) }
       case 'executor.status': return { ok: true, ...executorAvailability(ctx) }
       case 'task.drive': return service.driveTask(payload.taskId, payload)
+      case 'task.run': return service.startRun(payload.taskId, payload)
+      case 'task.run.stop': return service.stopRun(payload.taskId)
+      case 'task.run.status': return { ok: true, ...service.runStatus(payload.taskId) }
       case 'executor.spike': {
         // B 方案验证：裸 Agent → 挂 preset → followup → 等空闲，逐步报告。
         const report = await probePresetRoute({
@@ -182,7 +185,7 @@ function toolDefinition(service) {
           type: 'string',
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
-            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task',
+            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task', 'run_task', 'stop_run', 'run_status',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
             'inspect_project', 'import_project', 'project_workflows', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
@@ -314,6 +317,32 @@ function toolDefinition(service) {
               list: result.report.checks.filter(item => item.status === 'fail').map(item => item.label).join(service.t('h.tool.join')),
             }),
         }
+      }
+      if (action === 'run_task') {
+        // Hands the whole workflow to the autonomous runner; returns immediately.
+        const started = service.startRun(String(args?.taskId ?? ''), {
+          maxStages: args?.maxStages,
+          stageTimeoutMs: args?.stageTimeoutMs,
+          rateLimitRetries: args?.rateLimitRetries,
+          reviewContent: args?.reviewContent,
+        })
+        return {
+          ok: started.ok === true,
+          summary: started.summary,
+          reason: started.reason ?? null,
+        }
+      }
+      if (action === 'stop_run') {
+        const stopped = service.stopRun(String(args?.taskId ?? ''))
+        return { ok: stopped.ok === true, summary: stopped.summary, reason: stopped.reason ?? null }
+      }
+      if (action === 'run_status') {
+        const status = service.runStatus(String(args?.taskId ?? ''))
+        return { ok: true, ...status, summary: service.t('h.tool.runStatus', {
+          running: status.running === true ? '1' : '0',
+          stage: status.stage === null ? '-' : String(status.stage.index),
+          reason: String(status.record?.stopReason ?? '-'),
+        }) }
       }
       if (action === 'drive_task') {
         // The agent doing the work calls this to hand one stage to a fresh executor.
@@ -629,6 +658,15 @@ export function apply(ctx, config = {}) {
       try { return agentDefaultModel?.currentSelection?.() } catch { return undefined }
     },
   })
+
+  // A run lives in memory, so this process starting means any leftover `running`
+  // marker is stale. Clear it now, before anything can read it as truth.
+  try {
+    const recovered = service.recoverInterruptedRuns()
+    if (recovered > 0) ctx.logger?.info?.(`research workbench: cleared ${recovered} interrupted run marker(s)`)
+  } catch (error) {
+    ctx.logger?.warn?.(`research workbench: run recovery failed: ${String(error?.message ?? error)}`)
+  }
 
   ctx.effect(() => {
     refreshSkills()

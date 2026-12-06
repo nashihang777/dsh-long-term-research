@@ -1416,6 +1416,13 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => { load() }, 6000)
         return () => clearInterval(timer)
       }, [load])
+      // Poll faster while the runner is working: an unattended run is exactly when
+      // the user wants to see progress without touching anything.
+      useEffect(() => {
+        if (detail?.run?.state !== 'running') return undefined
+        const timer = setInterval(() => { load() }, 2500)
+        return () => clearInterval(timer)
+      }, [load, detail?.run?.state])
 
       const family = useMemo(() => {
         if (detail === null) return []
@@ -1492,7 +1499,61 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rw-spacer' }),
           h(Tag, { tone: STATUS_TONE[detail.status] }, taskStatus(detail.status)),
           detail.inheritedFrom === null ? null : h(Tag, { tone: 'brand' }, T('taskDetail.inheritedTag', { index: detail.inheritedFrom.stageIndex })),
+          // The unattended switch: this is the control the whole feature exists for.
+          detail.status === 'completed'
+            ? null
+            : (detail.run?.state === 'running'
+              ? h(Btn, {
+                kind: 'danger',
+                onClick: async () => {
+                  try {
+                    await apiPost('task.run.stop', { taskId })
+                    toast(T('toast.runStopped'))
+                    await load()
+                    onRefresh()
+                  } catch (error) {
+                    toast(String(error.message ?? error), 'error')
+                  }
+                },
+              }, T('tasks.stopRun'))
+              : h(Btn, {
+                kind: 'primary',
+                onClick: async () => {
+                  try {
+                    await apiPost('task.run', { taskId })
+                    toast(T('toast.runStarted'))
+                    await load()
+                    onRefresh()
+                  } catch (error) {
+                    toast(String(error.message ?? error), 'error')
+                  }
+                },
+              }, T('tasks.runAll'))),
           h(Btn, { onClick: () => { load(); onRefresh() } }, T('common.refresh'))),
+        // While the runner works, keep the page polling so the user sees progress
+        // without clicking anything.
+        (() => {
+          if (detail.run?.state !== 'running') return null
+          return h('div', { className: 'rw-banner', 'data-tone': 'brand', style: { marginBottom: 8 } },
+            h('div', null, detail.run.lastEvent ?? T('taskDetail.runBanner', {
+              index: '…',
+              title: '',
+            })),
+            h('div', { className: 'rw-hint', style: { marginTop: 4 } }, T('tasks.runHint')))
+        })(),
+        (() => {
+          if (detail.status !== 'completed' || detail.run?.stopReason !== 'completed') return null
+          return h('div', { className: 'rw-banner', 'data-tone': 'ok', style: { marginBottom: 8 } },
+            T('taskDetail.runCompleted', { count: detail.stages.length }))
+        })(),
+        (() => {
+          // A stopped run that did not finish is worth explaining: it means a human
+          // is needed, and the reason says which.
+          if (detail.run?.state !== 'stopped') return null
+          if (detail.run.stopReason === 'completed' || detail.run.stopReason === null) return null
+          return h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } },
+            T('taskDetail.runStopped', { reason: String(detail.run.stopReason) }))
+        })(),
         // Tasks freeze their chain at creation time; when the workflow was fixed
         // later, an unstarted task is stuck on the old one. Say so and offer the fix.
         (() => {

@@ -143,6 +143,7 @@ function seedWorkflow(seed) {
       maxRounds: Number(seed.stagePolicy?.maxRounds) > 0 ? Number(seed.stagePolicy.maxRounds) : 2,
       maxAttempts: Number(seed.stagePolicy?.maxAttempts) > 0 ? Number(seed.stagePolicy.maxAttempts) : 3,
       backEdges: asArray(seed.stagePolicy?.backEdges),
+      signers: asArray(seed.stagePolicy?.signers),
     },
     createdAt: at,
     updatedAt: at,
@@ -224,6 +225,7 @@ function applySeeds(db, seed) {
       maxRounds: Number(entry.stagePolicy?.maxRounds) > 0 ? Number(entry.stagePolicy.maxRounds) : 2,
       maxAttempts: Number(entry.stagePolicy?.maxAttempts) > 0 ? Number(entry.stagePolicy.maxAttempts) : 3,
       backEdges: asArray(entry.stagePolicy?.backEdges),
+      signers: asArray(entry.stagePolicy?.signers),
     }
     existing.updatedAt = nowIso()
   }

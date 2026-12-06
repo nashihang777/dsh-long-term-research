@@ -172,6 +172,9 @@ const BASE_WORKFLOWS = [
     stagePolicy: {
       maxRounds: 2,
       maxAttempts: 3,
+      // 每环由谁签收：audit=确定性审计（机械产物，不花评审额度），
+      // review=异族评审（内容产物，需要一次真实评审）。自动驾驶按这个决定验收方式。
+      signers: ['audit', 'audit', 'review', 'review', 'review', 'audit'],
       backEdges: [
         { from: 6, to: 2, when: '正文数字在材料台账里找不到出处，需要补采集' },
         { from: 5, to: 3, when: '材料够但分析不到位、观点立不住或建议不可执行，需要重写成文' },
@@ -213,6 +216,7 @@ const BASE_WORKFLOWS = [
     stagePolicy: {
       maxRounds: 2,
       maxAttempts: 3,
+      signers: ['audit', 'audit', 'review', 'review', 'audit', 'review', 'review'],
       backEdges: [
         { from: 3, to: 2, when: '归纳时发现某维度文献不足，需要补检索' },
         { from: 4, to: 3, when: '成文时发现某判断缺归纳依据' },
@@ -397,7 +401,23 @@ function withProtocol(workflow) {
   return {
     ...workflow,
     // 默认策略对所有工作流生效；个别工作流（如 W2）可覆盖。
-    stagePolicy: { maxRounds: 2, maxAttempts: 3, ...(workflow.stagePolicy ?? {}) },
+    stagePolicy: (() => {
+      const declared = workflow.stagePolicy ?? {}
+      const keys = Array.isArray(workflow.skillKeys) ? workflow.skillKeys : []
+      // Compute the default first: spreading `declared` afterwards would otherwise
+      // let an explicit list win, and spreading it before would let the default win.
+      // Only an explicit 'review' entry asks for a paid review; everything else is
+      // signed by the deterministic audit.
+      const signers = Array.isArray(declared.signers) && declared.signers.length === keys.length
+        ? declared.signers.map(signer => (signer === 'review' ? 'review' : 'audit'))
+        : keys.map(() => 'audit')
+      return {
+        maxRounds: Number(declared.maxRounds) > 0 ? Number(declared.maxRounds) : 2,
+        maxAttempts: Number(declared.maxAttempts) > 0 ? Number(declared.maxAttempts) : 3,
+        ...declared,
+        signers,
+      }
+    })(),
     contracts: {
       review: [String(contracts.review ?? ''), STAGE_PROTOCOL.review].filter(Boolean).join('\n\n'),
       acceptance: [String(contracts.acceptance ?? ''), STAGE_PROTOCOL.acceptance].filter(Boolean).join('\n\n'),
