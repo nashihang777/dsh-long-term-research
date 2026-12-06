@@ -68,6 +68,7 @@ try {
   await service.validateTaskPreflight(service.findTask(created.taskId))
   const pre = service.findTask(created.taskId).preflight
   if (pre.ok !== true) service.acknowledgeRisks(created.taskId)
+  service.confirmPreflight(created.taskId)
   service.startTask(created.taskId)
   const refused = (() => {
     try {

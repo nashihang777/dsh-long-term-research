@@ -137,6 +137,7 @@ try {
   await service.validateTaskPreflight(task)
   const preflight = service.findTask(taskId).preflight
   if (preflight.ok !== true) service.acknowledgeRisks(taskId)
+  service.confirmPreflight(taskId)
   service.startTask(taskId)
 
   // Finish stage 1 with a real artifact so the audit can pass.

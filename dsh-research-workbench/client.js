@@ -573,7 +573,166 @@ window.__ModuleLoader__.load({
           }, busy ? T('preflight.running') : (report === null ? T('preflight.run') : T('preflight.rerun')))))
     }
 
-    function ReportView({ report, busy, onConfirm, confirmText, confirmDisabled, extra, onAcknowledge, acknowledged }) {
+    /**
+     * Debug knobs for manual runs.
+     *
+     * Manual mode exists to try out a new workflow and to explore uncertain
+     * research, so it has to be able to switch gates off — but every knob is
+     * persisted on the task and stamped into the gate log, so a debugged run can
+     * never be mistaken for a clean one.
+     */
+    function DebugPanel({ taskId, debug, busy, onSaved, toast }) {
+      const current = debug ?? {}
+      const [form, setForm] = useState({
+        skipAudit: current.skipAudit === true,
+        skipReview: current.skipReview === true,
+        keepFailedArtifacts: current.keepFailedArtifacts === true,
+        dryRun: current.dryRun === true,
+        stageTimeoutMs: current.stageTimeoutMs ?? '',
+        maxRounds: current.maxRounds ?? '',
+        maxAttempts: current.maxAttempts ?? '',
+        maxTokens: current.maxTokens ?? '',
+        startIndex: current.startIndex ?? '',
+        executorModel: current.executorModel ?? '',
+        reviewerModel: current.reviewerModel ?? '',
+        forceVerdict: current.forceVerdict ?? '',
+        note: current.note ?? '',
+      })
+      const [open, setOpen] = useState(false)
+      const active = Object.keys(current).length
+      const set = patch => setForm({ ...form, ...patch })
+      const save = async patch => {
+        try {
+          await apiPost('task.debug', { taskId, debug: patch })
+          await onSaved()
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        }
+      }
+      const toggles = [
+        ['skipAudit', 'debug.skipAudit', 'debug.skipAuditHint'],
+        ['skipReview', 'debug.skipReview', 'debug.skipReviewHint'],
+        ['keepFailedArtifacts', 'debug.keepFailedArtifacts', 'debug.keepFailedArtifactsHint'],
+        ['dryRun', 'debug.dryRun', 'debug.dryRunHint'],
+      ]
+      const numbers = [
+        ['stageTimeoutMs', 'debug.stageTimeoutMs', 1000],
+        ['maxRounds', 'debug.maxRounds', 1],
+        ['maxAttempts', 'debug.maxAttempts', 1],
+        ['maxTokens', 'debug.maxTokens', 256],
+        ['startIndex', 'debug.startIndex', 1],
+      ]
+      return h('div', { className: 'rw-card', style: { marginTop: 10, padding: '10px 12px' } },
+        h('div', { className: 'rw-row', style: { gap: 8 } },
+          h('span', { className: 'rw-label' }, T('debug.title')),
+          active === 0
+            ? null
+            : h(Tag, { tone: 'warn' }, T('debug.activeCount', { count: active })),
+          h('div', { className: 'rw-spacer' }),
+          h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setOpen(!open) }, open ? T('debug.collapse') : T('debug.expand'))),
+        h('div', { className: 'rw-hint', style: { marginTop: 4 } }, T('debug.intro')),
+        !open ? null : h('div', { className: 'rw-col', style: { gap: 10, marginTop: 8 } },
+          h('div', { className: 'rw-section' }, T('debug.gates')),
+          h('div', { className: 'rw-col', style: { gap: 6 } },
+            toggles.map(([key, label, hint]) => h('label', { key, className: 'rw-check', style: { cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox',
+                checked: form[key] === true,
+                disabled: busy,
+                onChange: event => {
+                  const next = { ...form, [key]: event.target.checked }
+                  set({ [key]: event.target.checked })
+                  save({ [key]: event.target.checked ? true : null })
+                },
+              }),
+              h('div', null,
+                h('div', { className: 'rw-name' }, T(label)),
+                h('div', { className: 'rw-hint' }, T(hint)))))),
+          h('div', { className: 'rw-section' }, T('debug.limits')),
+          h('div', { className: 'rw-split' },
+            numbers.map(([key, label]) => h(Field, { key, label: T(label) },
+              h('input', {
+                className: 'rw-input',
+                value: form[key],
+                disabled: busy,
+                placeholder: T('debug.blankMeansDefault'),
+                onChange: event => set({ [key]: event.target.value }),
+                onBlur: () => save({ [key]: form[key] }),
+              })))),
+          h('div', { className: 'rw-section' }, T('debug.models')),
+          h('div', { className: 'rw-split' },
+            h(Field, { label: T('debug.executorModel') },
+              h('input', {
+                className: 'rw-input',
+                value: form.executorModel,
+                disabled: busy,
+                placeholder: T('debug.modelPlaceholder'),
+                onChange: event => set({ executorModel: event.target.value }),
+                onBlur: () => save({ executorModel: form.executorModel }),
+              })),
+            h(Field, { label: T('debug.reviewerModel') },
+              h('input', {
+                className: 'rw-input',
+                value: form.reviewerModel,
+                disabled: busy,
+                placeholder: T('debug.modelPlaceholder'),
+                onChange: event => set({ reviewerModel: event.target.value }),
+                onBlur: () => save({ reviewerModel: form.reviewerModel }),
+              }))),
+          h('div', { className: 'rw-section' }, T('debug.forceVerdict')),
+          h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+            ['', 'ready', 'almost', 'needs-work', 'despair', 'escalate', 'manual'].map(value =>
+              h(Btn, {
+                key: value === '' ? 'off' : value,
+                size: 'sm',
+                kind: (form.forceVerdict || '') === value ? 'primary' : undefined,
+                disabled: busy,
+                onClick: () => { set({ forceVerdict: value }); save({ forceVerdict: value }) },
+              }, value === '' ? T('debug.verdictOff') : value))),
+          h('div', { className: 'rw-hint' }, T('debug.forceVerdictHint')),
+          h('div', { className: 'rw-section' }, T('debug.note')),
+          h('textarea', {
+            className: 'rw-textarea',
+            value: form.note,
+            disabled: busy,
+            placeholder: T('debug.notePlaceholder'),
+            onChange: event => set({ note: event.target.value }),
+            onBlur: () => save({ note: form.note }),
+          }),
+          h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', gap: 6 } },
+            h(Btn, {
+              size: 'sm',
+              kind: 'danger',
+              disabled: busy,
+              onClick: async () => {
+                set({
+                  skipAudit: false, skipReview: false, keepFailedArtifacts: false, dryRun: false,
+                  stageTimeoutMs: '', maxRounds: '', maxAttempts: '', maxTokens: '', startIndex: '',
+                  executorModel: '', reviewerModel: '', forceVerdict: '', note: '',
+                })
+                await save({
+                  skipAudit: null, skipReview: null, keepFailedArtifacts: null, dryRun: null,
+                  stageTimeoutMs: null, maxRounds: null, maxAttempts: null, maxTokens: null,
+                  startIndex: null, executorModel: null, reviewerModel: null, forceVerdict: null, note: null,
+                })
+              },
+            }, T('debug.clearAll')))))
+    }
+
+    function ReportView({
+      report,
+      busy,
+      onConfirm,
+      onAutoRun,
+      onManualRun,
+      debugPanel,
+      confirmed,
+      confirmText,
+      confirmDisabled,
+      extra,
+      onAcknowledge,
+      acknowledged,
+    }) {
       const [ack, setAck] = useState(acknowledged === true)
       if (report === null || report === undefined) return null
       const fails = report.checks.filter(check => check.status === 'fail')
@@ -639,13 +798,35 @@ window.__ModuleLoader__.load({
             h('input', { type: 'checkbox', checked: ack, onChange: event => setAck(event.target.checked), style: { marginTop: 3 } }),
             h('span', null, T('report.ackCheckbox')))
           : null,
-        h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', marginTop: 4 } },
+        h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', gap: 8, marginTop: 4, flexWrap: 'wrap' } },
+          // One gate, then two execution modes. The confirm button is the only way
+          // to unlock either of the others.
           onConfirm === undefined ? null : h(Btn, {
-            kind: 'primary',
-            disabled: busy === true || canConfirm !== true,
+            kind: confirmed === true ? 'ghost' : 'primary',
+            disabled: busy === true || confirmed === true || canConfirm !== true,
             onClick: confirm,
-            title: fails.length > 0 ? T('report.blockedTitle') : (needsAck && !ack ? T('report.ackFirst') : undefined),
-          }, confirmText ?? T('report.confirmDefault'))))
+            title: fails.length > 0
+              ? T('report.blockedTitle')
+              : (needsAck && !ack ? T('report.ackFirst') : undefined),
+          }, confirmed === true ? T('preflight.confirmed') : (confirmText ?? T('preflight.confirmOnly'))),
+          // Auto mode: the plugin drives every stage to the end.
+          onAutoRun === undefined ? null : h(Btn, {
+            kind: 'primary',
+            disabled: busy === true || confirmed !== true,
+            onClick: onAutoRun,
+            title: confirmed !== true ? T('preflight.confirmFirst') : undefined,
+          }, T('preflight.autoRun')),
+          // Manual mode: a human accepts each stage, with debug knobs available.
+          onManualRun === undefined ? null : h(Btn, {
+            disabled: busy === true || confirmed !== true,
+            onClick: onManualRun,
+            title: confirmed !== true ? T('preflight.confirmFirst') : undefined,
+          }, T('preflight.manualRun'))),
+        // Only manual mode exposes the knobs: auto mode is the clean path and must
+        // not silently inherit a debug setting.
+        onManualRun === undefined || confirmed !== true
+          ? null
+          : (debugPanel ?? null))
     }
 
     // ------------------------------------------------------------------ tasks view
@@ -1396,8 +1577,9 @@ window.__ModuleLoader__.load({
       const [summary, setSummary] = useState('')
       const [artifacts, setArtifacts] = useState([{ path: '', note: '' }])
       const [forkAt, setForkAt] = useState(null)
-      const [confirmed, setConfirmed] = useState(false)
       const [acknowledged, setAcknowledged] = useState(false)
+      // The preflight gate in front of both execution modes.
+      const [confirmed, setConfirmed] = useState(false)
 
       const load = useCallback(async () => {
         try {
@@ -1406,6 +1588,7 @@ window.__ModuleLoader__.load({
           setError(null)
           setReport(result.task.preflight ?? null)
           setAcknowledged(result.task.preflight?.acknowledged === true)
+          setConfirmed(result.task.preflight?.confirmed === true)
         } catch (err) {
           setError(String(err.message ?? err))
         }
@@ -1864,7 +2047,40 @@ window.__ModuleLoader__.load({
                     return false
                   }
                 },
-                onConfirm: () => act('task.start', { taskId }, T('toast.started')),
+                onConfirm: async () => {
+                  try {
+                    await apiPost('task.confirm', { taskId })
+                    await load()
+                    toast(T('toast.preflightConfirmed'))
+                    return true
+                  } catch (error) {
+                    toast(String(error.message ?? error), 'error')
+                    return false
+                  }
+                },
+                confirmed: confirmed === true,
+                onAutoRun: confirmed !== true
+                  ? undefined
+                  : async () => {
+                    try {
+                      await apiPost('task.run', { taskId })
+                      await load()
+                      onRefresh()
+                      toast(T('toast.runStarted'))
+                    } catch (error) {
+                      toast(String(error.message ?? error), 'error')
+                    }
+                  },
+                onManualRun: confirmed !== true
+                  ? undefined
+                  : () => act('task.start', { taskId }, T('toast.started')),
+                debugPanel: h(DebugPanel, {
+                  taskId,
+                  debug: detail.debug ?? null,
+                  busy,
+                  onSaved: async () => { await load() },
+                  toast,
+                }),
                 extra: (detail.status === 'completed' || detail.status === 'running')
                   ? h('div', { className: 'rw-banner', 'data-tone': 'info' },
                     detail.status === 'completed' ? T('taskDetail.completedNote') : T('taskDetail.runningNote', { title: detail.activeStage?.title ?? '' }))

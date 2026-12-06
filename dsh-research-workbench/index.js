@@ -124,6 +124,8 @@ function actionHandler(service, ctx) {
       case 'executor.presets': return { ok: true, presets: await listPresets(ctx) }
       case 'executor.status': return { ok: true, ...executorAvailability(ctx) }
       case 'task.drive': return service.driveTask(payload.taskId, payload)
+      case 'task.confirm': return service.confirmPreflight(payload.taskId)
+      case 'task.debug': return service.setDebugOptions(payload.taskId, payload.debug ?? payload)
       case 'task.run': return service.startRun(payload.taskId, payload)
       case 'task.run.stop': return service.stopRun(payload.taskId)
       case 'task.run.status': return { ok: true, ...service.runStatus(payload.taskId) }
@@ -191,7 +193,7 @@ function toolDefinition(service) {
           type: 'string',
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
-            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task', 'run_task', 'stop_run', 'run_status',
+            'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task', 'run_task', 'stop_run', 'run_status', 'confirm_preflight', 'set_debug_options',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
             'inspect_project', 'import_project', 'project_workflows', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
@@ -343,6 +345,20 @@ function toolDefinition(service) {
             : service.t('h.tool.auditFail', {
               list: result.report.checks.filter(item => item.status === 'fail').map(item => item.label).join(service.t('h.tool.join')),
             }),
+        }
+      }
+      if (action === 'confirm_preflight') {
+        const confirmed = service.confirmPreflight(String(args?.taskId ?? ''))
+        return { ok: true, summary: service.t('h.tool.confirmed'), task: confirmed.task }
+      }
+      if (action === 'set_debug_options') {
+        const result = service.setDebugOptions(String(args?.taskId ?? ''), args?.debug ?? {})
+        return {
+          ok: true,
+          debug: result.debug,
+          summary: service.t('h.tool.debugSet', {
+            list: result.debug === null ? service.t('h.event.debugCleared') : Object.keys(result.debug).join(', '),
+          }),
         }
       }
       if (action === 'run_task') {

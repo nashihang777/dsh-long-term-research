@@ -84,6 +84,7 @@ try {
   // --- driving a stage updates run.json and writes a verdict file --------
   const task = service.findTask(taskId)
   if (task.preflight.ok !== true) service.acknowledgeRisks(taskId)
+  service.confirmPreflight(taskId)
   service.startTask(taskId)
   writeFileSync(join(projectDir, 'report.md'), '# report\n\n42 records, accuracy 0.87\n', 'utf8')
   service.completeStage(taskId, {

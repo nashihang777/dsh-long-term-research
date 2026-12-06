@@ -27,7 +27,7 @@ import {
   toggleView,
 } from './toggles.js'
 import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
-import { CHANNELS, agentChannelAvailability, buildReviewPrompt, familyOf, parseVerdict, writeTrace } from './review.js'
+import { CHANNELS, VERDICTS, agentChannelAvailability, buildReviewPrompt, familyOf, parseVerdict, writeTrace } from './review.js'
 import {
   probeCapabilities,
   resetCapabilityCache,
@@ -501,6 +501,32 @@ export class ResearchService {
   async reviewStage(taskId, payload = {}) {
     this.assertNotExecutor('review_stage')
     const task = this.findTask(taskId)
+    // Debug knobs: a forced verdict skips the model entirely, and skipReview marks
+    // the stage as reviewed by the debug switch. Both are stamped in the trace.
+    const forced = String(task.debug?.forceVerdict ?? '').trim()
+    if (task.debug?.skipReview === true || forced !== '') {
+      const stage = this.stageOf(task, payload.index)
+      const verdict = VERDICTS.includes(forced) ? forced : 'ready'
+      stage.reviewRounds += 1
+      stage.review = {
+        at: nowIso(),
+        channel: 'debug',
+        round: stage.reviewRounds,
+        maxRounds: this.stagePolicyOf(task).maxRounds,
+        reviewerModel: 'debug-switch',
+        reviewerFamily: 'debug',
+        score: verdict === 'ready' ? 10 : (verdict === 'almost' ? 7 : 3),
+        verdict,
+        weaknesses: [],
+        tracePath: null,
+        independent: false,
+        debug: { skipReview: task.debug?.skipReview === true, forcedVerdict: forced !== '' },
+      }
+      this.event(task, 'review', this.t('h.event.reviewForced', { index: stage.index, verdict }))
+      this.gateLog(task, { action: 'review-forced', taskId: task.id, stageIndex: stage.index, verdict })
+      this.save()
+      return { ok: true, review: stage.review, tracePath: null, debug: true }
+    }
     const index = Number(payload.index)
     const stage = this.stageOf(task, index)
     if (stage.status !== 'done' && stage.status !== 'accepted') throw new Error(this.t('h.err.auditNotDone'))
@@ -1839,8 +1865,9 @@ export class ResearchService {
     const preflight = task.preflight
     if (preflight === null || preflight === undefined) throw new Error(this.t('h.err.validateFirst'))
     if (preflight.hardFail === true) throw new Error(this.t('h.err.hardFail'))
-    if (preflight.ok !== true && preflight.acknowledged !== true) {
-      throw new Error(this.t('h.err.needAck'))
+    // Both execution modes sit behind one gate: the checklist must be confirmed.
+    if (preflight.confirmed !== true) {
+      throw new Error(this.t('h.err.confirmFirst'))
     }
     const currentSignature = workflowSignature(this.taskWorkflow(task))
     if (preflight.signature !== currentSignature) throw new Error(this.t('h.err.signatureChanged'))
@@ -1850,6 +1877,24 @@ export class ResearchService {
     const entryMissing = this.missingEntryInputs(task)
     if (entryMissing.length > 0) {
       throw new Error(this.t('h.err.entryMissing', { list: entryMissing.join('、') }))
+    }
+    // Debug: skip straight to a stage. Earlier stages are marked skipped so the
+    // record still shows they were passed over rather than never existing.
+    const startIndex = Number(task.debug?.startIndex)
+    if (Number.isFinite(startIndex) && startIndex > 1) {
+      for (const stage of task.stages ?? []) {
+        if (stage.index >= startIndex) break
+        if (stage.status === 'pending') {
+          stage.status = 'skipped'
+          stage.verdict = {
+            id: `debug-skip-${stage.index}`,
+            reviewer: 'debug-switch',
+            at: nowIso(),
+            skip: true,
+            reason: this.t('h.reason.debugSkip'),
+          }
+        }
+      }
     }
     const next = this.nextOpenStage(task)
     if (next === undefined) throw new Error(this.t('h.err.noPendingStage'))
@@ -1898,6 +1943,12 @@ export class ResearchService {
     const task = this.findTask(taskId)
     if (task.status === 'completed') {
       return { ok: false, reason: 'completed', summary: t('h.err.taskCompleted') }
+    }
+    // Automatic mode sits behind the same gate as manual mode. Checking it here
+    // rather than relying on startTask keeps the refusal explicit instead of surfacing
+    // as a confusing intermediate failure inside the loop.
+    if (task.preflight?.confirmed !== true) {
+      return { ok: false, reason: 'unconfirmed', summary: t('h.err.confirmFirst') }
     }
 
     const controller = new AbortController()
@@ -2336,6 +2387,91 @@ export class ResearchService {
     return `执行第 ${stage.index} 环「${stage.title}」，完成后调用 research_workbench action=complete_stage（taskId=${task.id}, index=${stage.index}）。`
   }
 
+  /**
+   * Record that a human read the checklist and accepted it.
+   *
+   * This is the single gate in front of BOTH execution modes: nothing may start
+   * until the preflight has been confirmed. It is deliberately separate from
+   * `acknowledgeRisks`, which only accepts known judge risks — confirmation means
+   * "I read the whole checklist", acknowledgement means "I accept this risk".
+   */
+  confirmPreflight(taskId) {
+    const task = this.findTask(taskId)
+    const preflight = task.preflight
+    if (preflight === null || preflight === undefined) throw new Error(this.t('h.err.noPreflight'))
+    if (preflight.hardFail === true) throw new Error(this.t('h.err.hardFail'))
+    const judgeFails = (preflight.judge?.risks ?? []).filter(risk => risk.level === 'fail')
+    if (preflight.ok !== true && judgeFails.length > 0 && preflight.acknowledged !== true) {
+      throw new Error(this.t('h.err.ackBeforeConfirm'))
+    }
+    preflight.confirmed = true
+    preflight.confirmedAt = nowIso()
+    this.event(task, 'confirm', this.t('h.event.preflightConfirmed'))
+    this.gateLog(task, {
+      action: 'confirm',
+      taskId: task.id,
+      checks: preflight.checks?.length ?? 0,
+      fails: (preflight.checks ?? []).filter(check => check.status === 'fail').length,
+      judgeRisks: judgeFails.length,
+    })
+    this.save()
+    return { ok: true, task: this.fullTask(task) }
+  }
+
+  /** Undo a confirmation, e.g. after the workflow changed under it. */
+  revokeConfirmation(task) {
+    if (task?.preflight === null || task?.preflight === undefined) return
+    task.preflight.confirmed = false
+    task.preflight.confirmedAt = null
+  }
+
+  /**
+   * Debug knobs for manual runs.
+   *
+   * Manual mode exists for trying out a new workflow and for exploratory research,
+   * so it needs to be able to switch gates off — but a task that ran with gates off
+   * must never be mistaken for a clean run. Every applied knob is therefore stamped
+   * into the event log and into each gate log entry.
+   */
+  setDebugOptions(taskId, patch = {}) {
+    const task = this.findTask(taskId)
+    const current = task.debug ?? {}
+    const next = { ...current }
+    const bools = ['skipAudit', 'skipReview', 'keepFailedArtifacts', 'dryRun']
+    for (const key of bools) {
+      if (patch[key] === undefined) continue
+      if (patch[key] === null || patch[key] === false) delete next[key]
+      else next[key] = true
+    }
+    const numbers = {
+      stageTimeoutMs: [1_000, 7_200_000],
+      maxRounds: [1, 20],
+      maxAttempts: [1, 20],
+      maxTokens: [256, 64_000],
+      startIndex: [1, 999],
+    }
+    for (const [key, [min, max]] of Object.entries(numbers)) {
+      if (patch[key] === undefined) continue
+      if (patch[key] === null || patch[key] === '') { delete next[key]; continue }
+      const value = Number(patch[key])
+      if (!Number.isFinite(value)) throw new Error(this.t('h.err.debugBadNumber', { key }))
+      next[key] = Math.min(max, Math.max(min, Math.floor(value)))
+    }
+    for (const key of ['executorModel', 'reviewerModel', 'forceVerdict', 'note']) {
+      if (patch[key] === undefined) continue
+      const value = String(patch[key] ?? '').trim()
+      if (value === '') { delete next[key]; continue }
+      next[key] = value.slice(0, 200)
+    }
+    task.debug = Object.keys(next).length === 0 ? null : next
+    this.event(task, 'debug', this.t('h.event.debugOptions', {
+      list: Object.keys(next).length === 0 ? this.t('h.event.debugCleared') : Object.keys(next).join(', '),
+    }))
+    this.gateLog(task, { action: 'debug', taskId: task.id, options: task.debug })
+    this.save()
+    return { ok: true, debug: task.debug, task: this.fullTask(task) }
+  }
+
   acknowledgeRisks(taskId) {
     const task = this.findTask(taskId)
     if (task.preflight === null || task.preflight === undefined) throw new Error(this.t('h.err.noPreflight'))
@@ -2385,6 +2521,15 @@ export class ResearchService {
   auditStage(taskId, index) {
     this.assertNotExecutor('audit_stage')
     const task = this.findTask(taskId)
+    if (task.debug?.skipAudit === true) {
+      // Debug escape hatch: record that the audit was skipped so the ledger never
+      // pretends a check ran when it did not.
+      const stage = this.stageOf(task, index)
+      stage.audit = { at: nowIso(), ok: true, skipped: true, checks: [], warnings: [], stale: [], declaredAssertions: [] }
+      this.gateLog(task, { action: 'audit-skipped', taskId: task.id, stageIndex: Number(index) })
+      this.save()
+      return { ok: true, report: stage.audit, task: this.fullTask(task) }
+    }
     const stage = (task.stages ?? []).find(item => item.index === Number(index))
     if (stage === undefined) throw new Error(this.t('h.err.stageMissing'))
     if (stage.status !== 'done' && stage.status !== 'accepted') {
@@ -2491,6 +2636,7 @@ export class ResearchService {
    */
   stagePolicyOf(task) {
     const policy = task?.workflowSnapshot?.stagePolicy ?? {}
+    const debug = task?.debug ?? {}
     const maxRounds = Number(policy.maxRounds) > 0 ? Math.floor(Number(policy.maxRounds)) : 2
     const maxAttempts = Number(policy.maxAttempts) > 0 ? Math.floor(Number(policy.maxAttempts)) : 3
     // Every stage defaults to the deterministic audit: autonomous acceptance must
@@ -2499,7 +2645,10 @@ export class ResearchService {
     const declared = Array.isArray(policy.signers) ? policy.signers : []
     const signers = Array.from({ length: count }, (_, i) =>
       declared[i] === 'review' ? 'review' : 'audit')
-    return { maxRounds, maxAttempts, signers }
+    // Debug knobs may widen or narrow the budgets; the run records that they did.
+    const rounds = Number(debug.maxRounds) > 0 ? Math.floor(Number(debug.maxRounds)) : maxRounds
+    const attempts = Number(debug.maxAttempts) > 0 ? Math.floor(Number(debug.maxAttempts)) : maxAttempts
+    return { maxRounds: rounds, maxAttempts: attempts, signers }
   }
 
   /** One stage, with the counters the policy needs. */

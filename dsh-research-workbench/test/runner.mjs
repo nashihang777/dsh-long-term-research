@@ -116,6 +116,7 @@ async function prepare(service, workflowKey = 'survey') {
   const pre = service.findTask(created.taskId).preflight
   if (pre === null || pre === undefined) throw new Error('preflight was not recorded')
   if (pre.ok !== true) service.acknowledgeRisks(created.taskId)
+  service.confirmPreflight(created.taskId)
   service.startTask(created.taskId)
   return { service, taskId: created.taskId }
 }
