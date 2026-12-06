@@ -719,6 +719,69 @@ window.__ModuleLoader__.load({
             }, T('debug.clearAll')))))
     }
 
+    /**
+     * Read-only view of the workflow the user picked.
+     *
+     * Choosing an existing workflow means accepting its design as-is, so the wizard
+     * shows what that design IS — the skill chain, the flow and the three contracts
+     * the startup checklist will check — instead of three inputs whose edits would
+     * quietly not apply.
+     */
+    function WorkflowPreview({ workflow, skills }) {
+      const byKey = useMemo(() => new Map((skills ?? []).map(skill => [skill.key, skill])), [skills])
+      const [open, setOpen] = useState(false)
+      const steps = workflow.steps ?? []
+      const missing = steps.filter(step => step.missing === true)
+      const contracts = workflow.contracts ?? {}
+      return h('div', { className: 'rw-col', style: { gap: 6, marginTop: 12 } },
+        h('div', { className: 'rw-section' }, T('wizard.previewTitle')),
+        h('div', { className: 'rw-hint' }, T('wizard.previewHint')),
+
+        // 1. Skill composition
+        h('div', { className: 'rw-label', style: { marginTop: 4 } }, T('preview.skills', { count: steps.length })),
+        h('div', { className: 'rw-col', style: { gap: 3 } },
+          steps.map(step => {
+            const skill = byKey.get(step.skillKey)
+            return h('div', { key: step.index, className: 'rw-row', style: { gap: 6, padding: '2px 0', flexWrap: 'wrap' } },
+              h('span', { className: 'rw-hint', style: { minWidth: 18, textAlign: 'right' } }, `${step.index}.`),
+              h('span', { className: 'rw-name', style: { fontWeight: 500 } }, step.title),
+              h(Tag, null, step.category),
+              skill?.description
+                ? h('span', { className: 'rw-hint' }, skill.description)
+                : null,
+              step.missing === true ? h(Tag, { tone: 'error' }, T('preview.missingSkill')) : null)
+          })),
+
+        // 2. Flow: the linear order the runner will follow.
+        h('div', { className: 'rw-label', style: { marginTop: 6 } }, T('preview.flow')),
+        h('div', { className: 'rw-hint', style: { lineHeight: '1.7', whiteSpace: 'pre-wrap' } },
+          steps.map(step => `${step.index}. ${step.title}`).join(' → ')),
+        h('div', { className: 'rw-hint' },
+          T('preview.policy', {
+            rounds: workflow.stagePolicy?.maxRounds ?? 2,
+            attempts: workflow.stagePolicy?.maxAttempts ?? 3,
+            signers: (workflow.stagePolicy?.signers ?? []).join(' / ') || '—',
+          })),
+
+        // 3. Contracts, collapsible because they are long.
+        h('div', { className: 'rw-row', style: { marginTop: 6, gap: 6 } },
+          h('div', { className: 'rw-label' }, T('preview.contracts')),
+          h('div', { className: 'rw-spacer' }),
+          h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setOpen(!open) },
+            open ? T('preview.collapse') : T('preview.expand'))),
+        open
+          ? h(ContractBlock, { contracts })
+          : h('div', { className: 'rw-hint' }, T('preview.contractsCollapsed')),
+
+        missing.length > 0
+          ? h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 6 } },
+            T('preview.missingWarning', { count: missing.length }))
+          : null,
+        // Tell the user where the contract CAN be changed, so "not editable here"
+        // does not read as "not editable at all".
+        h('div', { className: 'rw-hint', style: { marginTop: 4 } }, T('preview.editWhere')))
+    }
+
     function ReportView({
       report,
       busy,
@@ -1319,12 +1382,21 @@ window.__ModuleLoader__.load({
           const payload = mode === 'builtin'
             ? { name: name.trim(), folder: folder.trim(), workflowId, entry }
             : (mode === 'file'
-              ? { name: name.trim(), folder: folder.trim(), workflowFile: projectFile.path }
+              // A project workflow also accepts the user's contract edits: its DSL
+              // supplies the chain, the user may tighten the three contracts.
+              ? {
+                name: name.trim(),
+                folder: folder.trim(),
+                workflowFile: projectFile.path,
+                entry,
+                contracts,
+              }
               : {
                 name: name.trim(),
                 folder: folder.trim(),
                 skillKeys,
                 workflowName: wlName.trim() || T('wizard.defaultComboName', { name: name.trim() }),
+                entry,
                 contracts,
                 saveWorkflow: saveAs,
               })
@@ -1417,13 +1489,22 @@ window.__ModuleLoader__.load({
               h('label', { className: 'rw-row', style: { gap: 6, whiteSpace: 'nowrap' } },
                 h('input', { type: 'checkbox', checked: saveAs, onChange: event => setSaveAs(event.target.checked) }),
                 h('span', { className: 'rw-hint' }, T('wizard.saveAs'))))),
-        h('div', { className: 'rw-section' }, T('wizard.contractsTitle')),
-        h(Field, { label: T('contracts.reviewHint') },
-          h('textarea', { className: 'rw-textarea', value: contracts.review, onChange: event => setContracts({ ...contracts, review: event.target.value }), placeholder: T('wizard.reviewPlaceholder') })),
-        h(Field, { label: T('contracts.acceptanceHint') },
-          h('textarea', { className: 'rw-textarea', value: contracts.acceptance, onChange: event => setContracts({ ...contracts, acceptance: event.target.value }), placeholder: T('wizard.acceptancePlaceholder') })),
-        h(Field, { label: T('contracts.exitHint') },
-          h('textarea', { className: 'rw-textarea', value: contracts.exit, onChange: event => setContracts({ ...contracts, exit: event.target.value }), placeholder: T('wizard.exitPlaceholder') }))) : null,
+        // A chosen workflow is shown, not edited: its contract is the library's
+        // text and the checklist will check exactly that. Editing here used to be a
+        // dead input — the value was never applied for built-in workflows.
+        mode === 'builtin'
+          ? (chosen === undefined ? null : h(WorkflowPreview, { workflow: chosen, skills: data.skills }))
+          : h('div', { className: 'rw-col', style: { gap: 4 } },
+            h('div', { className: 'rw-section' }, T('wizard.contractsTitle')),
+            h(Field, { label: T('contracts.reviewHint') },
+              h('textarea', { className: 'rw-textarea', value: contracts.review, onChange: event => setContracts({ ...contracts, review: event.target.value }), placeholder: T('wizard.reviewPlaceholder') })),
+            h(Field, { label: T('contracts.acceptanceHint') },
+              h('textarea', { className: 'rw-textarea', value: contracts.acceptance, onChange: event => setContracts({ ...contracts, acceptance: event.target.value }), placeholder: T('wizard.acceptancePlaceholder') })),
+            h(Field, { label: T('contracts.exitHint') },
+              h('textarea', { className: 'rw-textarea', value: contracts.exit, onChange: event => setContracts({ ...contracts, exit: event.target.value }), placeholder: T('wizard.exitPlaceholder') })),
+            // These three fields really do change what the checklist checks and what
+            // the reviewer is told, so say so before someone edits them casually.
+            h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginTop: 6 } }, T('contracts.editWarning')))) : null,
       // The entry questions render on the SAME step that validates them. Putting
       // them on a later step made this step unreachable: the gate demanded answers
       // the user had no way to give yet.
@@ -1548,6 +1629,9 @@ window.__ModuleLoader__.load({
           h(Btn, { size: 'sm', onClick: () => setOpen(!open) }, open ? T('contractEditor.collapse') : T('contractEditor.edit'))),
         open
           ? h('div', { className: 'rw-col', style: { gap: 8 } },
+            // Keep this: the task's own contract is the only place to change it, so
+            // the warning belongs here rather than in front of the whole panel.
+            h('div', { className: 'rw-banner', 'data-tone': 'warn' }, T('contractEditor.warning')),
             h(Field, { label: T('contracts.reviewHint') },
               h('textarea', { className: 'rw-textarea', value: current.review, onChange: event => setDraft({ ...current, review: event.target.value }), placeholder: T('wizard.reviewPlaceholder') })),
             h(Field, { label: T('contracts.acceptanceHint') },

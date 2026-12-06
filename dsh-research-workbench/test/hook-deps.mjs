@@ -14,7 +14,47 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const source = readFileSync(join(root, 'client.js'), 'utf8')
+
+/**
+ * Strip comments before scanning.
+ *
+ * Without this, an apostrophe inside a `//` comment (for example "user's") opens a
+ * fake string, the dependency-array scan then swallows the rest of the call, and
+ * every state read in a perfectly correct callback is reported as missing. That
+ * produced sixteen false failures in one go.
+ */
+function stripComments(text) {
+  let out = ''
+  let inString = null
+  let escaped = false
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]
+    const next = text[index + 1]
+    if (inString !== null) {
+      out += ch
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === inString) inString = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { inString = ch; out += ch; continue }
+    if (ch === '/' && next === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1
+      out += '\n'
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      index += 2
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) index += 1
+      index += 1
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+const source = stripComments(readFileSync(join(root, 'client.js'), 'utf8'))
 
 let failures = 0
 function check(label, condition, detail) {

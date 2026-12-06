@@ -1440,6 +1440,34 @@ export class ResearchService {
     }
     if (workflow === null && customWorkflow === null) throw new Error(this.t('h.err.workflowRequired'))
     const effective = workflow ?? customWorkflow
+    // A contract override supplied at creation time wins over the workflow's own
+    // text, for EVERY source (built-in, DSL file, self-composed). Before this, the
+    // wizard's three contract fields were silently dropped for built-in and file
+    // workflows: the inputs existed but had no effect.
+    //
+    // Computed into locals instead of written back onto `effective`: that object is
+    // the workflow LIBRARY entry (or a DSL object), so mutating it would rewrite the
+    // workflow for every later task.
+    let effectiveContracts = {
+      review: String(effective.contracts?.review ?? ''),
+      acceptance: String(effective.contracts?.acceptance ?? ''),
+      exit: String(effective.contracts?.exit ?? ''),
+    }
+    let contractsEdited = false
+    if (payload.contracts !== null && typeof payload.contracts === 'object') {
+      const override = {}
+      for (const key of ['review', 'acceptance', 'exit']) {
+        const value = asString(payload.contracts[key], 4000)
+        if (value.trim() === '') continue
+        override[key] = value
+      }
+      if (Object.keys(override).length > 0) {
+        effectiveContracts = { ...effectiveContracts, ...override }
+        // Record that the text is the user's, not the workflow's: the task must be
+        // able to explain why its contract differs from the library entry.
+        contractsEdited = true
+      }
+    }
     // Entry inputs are what the user must supply before the first stage can run.
     // The first skill's "input contract" assumes upstream artefacts exist; when a
     // user starts here, they do not, so they are collected and validated now.
@@ -1490,7 +1518,10 @@ export class ResearchService {
       workflowPath: effective.source === 'file' ? String(effective.path ?? '') : null,
       workflowSnapshot: {
         skillKeys,
-        contracts: effective.contracts,
+        contracts: effectiveContracts,
+        // True when the user overrode the text at creation time; the task detail and
+        // the reviewer both need to know the contract is not the library's.
+        contractsEdited,
         signature: workflowSignature(effective),
         // Snapshot the definitions so the task still explains itself after the
         // workflow is edited: the user must see what was asked for.
