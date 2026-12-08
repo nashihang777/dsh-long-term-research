@@ -555,7 +555,7 @@ window.__ModuleLoader__.load({
           })))
     }
 
-    function TaskTable({ tasks, activeId, onOpen, selected, onToggleSelect, onToggleAll, onPreview }) {
+    function TaskTable({ tasks, activeId, onOpen, selected, onToggleSelect, onToggleAll, onPreview, onDuplicate }) {
       const tree = useMemo(() => buildTree(tasks), [tasks])
       const rows = useMemo(() => {
         const out = []
@@ -600,6 +600,7 @@ window.__ModuleLoader__.load({
         h('td', { onClick: event => event.stopPropagation() },
           h('div', { className: 'rw-row', style: { gap: 4 } },
             h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onPreview(task) }, T('table.preview')),
+            h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onDuplicate(task) }, T('table.duplicate')),
             h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onOpen(task.id) }, T('table.enter'))))))))
     }
 
@@ -1114,6 +1115,8 @@ window.__ModuleLoader__.load({
       const [wizard, setWizard] = useState(false)
       const [preview, setPreview] = useState(null)
       const [pendingDelete, setPendingDelete] = useState(null)
+      // The task whose brief is being copied into a new, independent task.
+      const [duplicating, setDuplicating] = useState(null)
       const [importing, setImporting] = useState(false)
 
       // The tour opens the wizard itself so it can spotlight the real fields, and
@@ -1179,6 +1182,7 @@ window.__ModuleLoader__.load({
               onToggleSelect: toggle,
               onToggleAll: toggleAll,
               onPreview: setPreview,
+              onDuplicate: setDuplicating,
             })
             : h(TaskFlow, {
               tasks,
@@ -1188,6 +1192,12 @@ window.__ModuleLoader__.load({
               selected,
               onToggleSelect: toggle,
             })),
+        duplicating === null ? null : h(DuplicateDialog, {
+          task: duplicating,
+          onClose: () => setDuplicating(null),
+          onDone: taskId => { setDuplicating(null); onRefresh(); onOpen(taskId) },
+          toast,
+        }),
         wizard ? h(CreateTaskWizard, {
           data,
           onClose: () => setWizard(false),
@@ -1754,6 +1764,122 @@ window.__ModuleLoader__.load({
         h('div', { className: 'rw-banner', 'data-tone': 'warn' }, T('wizard.warning'))) : null)
     }
 
+    // ------------------------------------------------------------------ duplicate
+
+    /** Paths compare loosely: Windows is case-insensitive and both separators occur. */
+    function sameFolderPathText(a, b) {
+      const norm = value => String(value ?? '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
+      return norm(a) !== '' && norm(a) === norm(b)
+    }
+
+    /**
+     * Where a copy should start by default.
+     *
+     * Not the original's folder: one folder holds one task's .research record (run.json,
+     * BRIEF.md and verdicts are named per stage, not per task) and every save re-mirrors
+     * every task, so two tasks in one folder overwrite each other before either runs.
+     */
+    function suggestCopyFolder(folder) {
+      const base = String(folder ?? '').trim().replace(/[\\/]+$/, '')
+      if (base === '') return ''
+      return `${base} - 副本`
+    }
+
+    /**
+     * Copy a task's brief into a new, independent task.
+     *
+     * Duplicating is not forking: nothing is inherited, both tasks are peers, and the
+     * copy gets its own folder.
+     */
+    function DuplicateDialog({ task, onClose, onDone, toast }) {
+      const [name, setName] = useState(T('h.duplicate.defaultName', { name: task.name }))
+      const [folder, setFolder] = useState(suggestCopyFolder(task.folder))
+      const [protocol, setProtocol] = useState(null)
+      const [retrieval, setRetrieval] = useState('')
+      const [busy, setBusy] = useState(false)
+      const shared = sameFolderPathText(folder.trim(), String(task.folder ?? '').trim())
+      const entryCount = Object.keys(task.entry ?? {}).length
+
+      // Same rule as the create wizard: an earlier retrieval plan in the target folder
+      // makes "continue or start over" the user's decision, not the run's.
+      useEffect(() => {
+        const target = folder.trim()
+        if (target === '') { setProtocol(null); setRetrieval(''); return }
+        let cancelled = false
+        ;(async () => {
+          try {
+            const result = await apiPost('project.protocol', { folder: target })
+            if (cancelled) return
+            setProtocol(result.exists === true ? result : null)
+            setRetrieval('')
+          } catch {
+            if (!cancelled) { setProtocol(null); setRetrieval('') }
+          }
+        })()
+        return () => { cancelled = true }
+      }, [folder])
+
+      const needsChoice = protocol !== null && protocol.exists === true
+      const ready = name.trim() !== '' && folder.trim() !== '' && (!needsChoice || retrieval !== '')
+
+      const submit = useCallback(async () => {
+        setBusy(true)
+        try {
+          const result = await apiPost('task.duplicate', {
+            taskId: task.id,
+            name: name.trim(),
+            folder: folder.trim(),
+            retrieval: needsChoice ? { mode: retrieval } : { mode: 'fresh' },
+          })
+          toast(T('toast.taskDuplicated'))
+          onDone(result.taskId)
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [task.id, name, folder, needsChoice, retrieval, toast, onDone])
+
+      return h(Modal, {
+        title: T('duplicate.title'),
+        subtitle: T('duplicate.subtitle'),
+        onClose,
+        width: 'min(720px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onClose, disabled: busy }, T('common.cancel')),
+          h(Btn, { kind: 'primary', onClick: submit, disabled: busy || !ready },
+            busy ? T('common.creating') : T('duplicate.confirm'))),
+      },
+      h('div', { className: 'rw-col', style: { gap: 10 } },
+        h(Field, { label: T('duplicate.name') },
+          h('input', { className: 'rw-input', value: name, onChange: event => setName(event.target.value) })),
+        h(Field, { label: T('duplicate.folder'), hint: T('duplicate.folderHint') },
+          h(FolderField, { value: folder, onChange: setFolder })),
+        h('div', { className: 'rw-hint' },
+          T('duplicate.entrySummary', { count: entryCount, workflow: task.workflowName })),
+        shared
+          ? h('div', { className: 'rw-banner', 'data-tone': 'warn' }, T('duplicate.shareWarning'))
+          : null,
+        needsChoice
+          ? h('div', null,
+            h('div', { className: 'rw-label' }, T('wizard.retrievalTitle')),
+            h('div', { className: 'rw-hint', style: { marginBottom: 8 } },
+              T('wizard.retrievalFound', {
+                count: Number(protocol.uniqueCount ?? 0),
+                queries: Number(protocol.queryCount ?? 0),
+              })),
+            h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap' } },
+              h(Btn, {
+                kind: retrieval === 'reuse' ? 'primary' : 'default',
+                onClick: () => setRetrieval('reuse'),
+              }, T('wizard.retrievalReuse')),
+              h(Btn, {
+                kind: retrieval === 'fresh' ? 'primary' : 'default',
+                onClick: () => setRetrieval('fresh'),
+              }, T('wizard.retrievalFresh'))))
+          : null))
+    }
+
     // -------------------------------------------------------------------- detail
 
     function StageCard({ stage, active, onSelect, onFork, onAccept }) {
@@ -1904,6 +2030,7 @@ window.__ModuleLoader__.load({
 
       const stage = detail?.stages.find(item => item.index === selected) ?? detail?.stages[0] ?? null
       const [acceptAt, setAcceptAt] = useState(null)
+      const [duplicating, setDuplicating] = useState(false)
 
       const act = useCallback(async (type, payload, message) => {
         setBusy(true)
@@ -2002,7 +2129,15 @@ window.__ModuleLoader__.load({
                   }
                 },
               }, T('tasks.runAll'))),
+          // Copying starts an independent task with the same brief; it is a peer, not a fork.
+          h(Btn, { onClick: () => setDuplicating(true) }, T('table.duplicate')),
           h(Btn, { onClick: () => { load(); onRefresh() } }, T('common.refresh'))),
+        duplicating ? h(DuplicateDialog, {
+          task: detail,
+          onClose: () => setDuplicating(false),
+          onDone: () => { setDuplicating(false); onRefresh() },
+          toast,
+        }) : null,
         // While the runner works, keep the page polling so the user sees progress
         // without clicking anything.
         (() => {
@@ -4424,7 +4559,7 @@ window.__ModuleLoader__.load({
       // The tasks table and the flow canvas are here because neither had any render
       // coverage: a broken flow view shipped without a test noticing, since the smoke
       // test only ever exercised the list.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, tutorialSteps, tourLayout, buildTree, layoutTree },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, DuplicateDialog, TaskDetail, tutorialSteps, tourLayout, buildTree, layoutTree, suggestCopyFolder },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service

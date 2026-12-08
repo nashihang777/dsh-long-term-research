@@ -99,6 +99,7 @@ function actionHandler(service, ctx) {
         return service.validateTaskPreflight(task)
       }
       case 'task.fork': return service.forkTask(payload.taskId, payload)
+      case 'task.duplicate': return service.duplicateTask(payload.taskId, payload)
       case 'project.inspect': {
         const inspected = service.inspectProjectFolder(payload.folder)
         return { ...inspected, project: inspected }
@@ -198,7 +199,7 @@ function toolDefinition(service) {
           enum: [
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
             'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task', 'run_task', 'stop_run', 'run_status', 'confirm_preflight', 'set_debug_options', 'probe_model',
-            'validate_task', 'acknowledge_task_risks', 'fork_task',
+            'validate_task', 'acknowledge_task_risks', 'fork_task', 'duplicate_task',
             'inspect_project', 'import_project', 'project_workflows', 'project_protocol', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
           ],
@@ -227,6 +228,9 @@ function toolDefinition(service) {
         },
         failed: { type: 'boolean', description: 'For complete_stage: mark the stage failed instead of done.' },
         stageIndex: { type: 'number', description: 'For fork_task: inherit stages 1..stageIndex.' },
+      // duplicate_task takes the same inputs create_task does, because a copy is a fresh
+      // task carrying the original's brief.
+      retrieval: { type: 'object', description: 'For create_task / duplicate_task: { mode: fresh|reuse, reason } when the target folder already holds a retrieval plan. The user chooses this; the run must not.' },
         replace: { type: 'boolean', description: 'For import_project: overwrite an already imported task.' },
         channel: { type: 'string', description: 'For review_stage: single (default) or agent.' },
         reason: { type: 'string', description: 'For reopen_stage / escalate_stage / resolve_escalation: why (at least 10 characters).' },
@@ -530,6 +534,13 @@ function toolDefinition(service) {
               : service.t('h.tool.stageAdvanced', { title: result.task.activeStage?.title ?? '' })),
           task: result.task,
         }
+      }
+      if (action === 'duplicate_task') {
+        return service.duplicateTask(String(args?.taskId ?? ''), {
+          name: args?.name,
+          folder: args?.folder,
+          retrieval: args?.retrieval,
+        })
       }
       if (action === 'fork_task') {
         const result = await service.forkTask(String(args?.taskId ?? ''), { stageIndex: args?.stageIndex })

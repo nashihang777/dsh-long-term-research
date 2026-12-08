@@ -60,6 +60,10 @@ node test/search-protocol.mjs
 #     下限两图两表；造假数据、事后加结论、改论证地图都必须失败
 node test/chart-budget.mjs
 
+# 5g. 复制任务：新任务是同级副本（parentId 为 null）、入口参数与工作流快照相同、
+#     进度不复制、目录必须独立（同目录会互相覆盖 .research）、占用目录被拒
+node test/duplicate.mjs
+
 # 6a. 工作流入口入参：每个工作流声明 entryInputs、缺必填不能建任务、
 #     BRIEF.md 落盘内容正确、旧任务能被识别出缺必填
 node test/entry-inputs.mjs

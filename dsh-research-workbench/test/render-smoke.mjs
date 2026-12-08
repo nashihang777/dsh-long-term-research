@@ -700,7 +700,64 @@ try {
     }
   }
 
+  // --- the duplicate dialog renders and defaults to a NEW folder -----------
+  //
+  // Two tasks in one folder share one .research record and every save re-mirrors both,
+  // so they would overwrite each other before either runs. The default must therefore
+  // be a sibling folder, not the original's.
+  {
+    const { DuplicateDialog, suggestCopyFolder } = moduleApi.__test ?? {}
+    if (typeof DuplicateDialog !== 'function') {
+      failures += 1
+      console.log('duplicate: DuplicateDialog is not exported through __test')
+    } else {
+      currentHooks = []
+      hookIndex = 0
+      const dialog = DuplicateDialog({
+        task: {
+          id: 'task_x',
+          name: '原始任务',
+          folder: 'F:\\proj\\alpha',
+          workflowName: 'W9 自动调研',
+          entry: { topic: 't', goals: 'g', vision: 'v', principles: 'p' },
+        },
+        onClose: () => {},
+        onDone: () => {},
+        toast: () => {},
+      })
+      expect('duplicate: 对话框渲染出标题', dialog !== null && dialog !== undefined)
+      // `walk` only visits element objects, so collect the text nodes separately: the
+      // entry-summary line is a bare string child.
+      const texts = []
+      const collectText = node => {
+        if (typeof node === 'string') { texts.push(node); return }
+        if (node === null || node === undefined || typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(collectText); return }
+        const value = node.props?.value
+        if (typeof value === 'string') texts.push(value)
+        for (const child of node.children ?? []) collectText(child)
+      }
+      collectText(dialog)
+      // In this harness T() returns the key, so the assertions are about structure and
+      // about the one value that is computed rather than translated: the folder.
+      const inputs = []
+      walk(dialog, node => { if (node.type === 'input') inputs.push(node.props?.value) })
+      expect('duplicate: 有名称输入框', inputs.length >= 1, JSON.stringify(inputs))
+      expect('duplicate: 默认目录是原目录的兄弟目录，不是原目录本身',
+        inputs.some(value => String(value).includes('副本') && value !== 'F:\\proj\\alpha'),
+        JSON.stringify(inputs))
+      expect('duplicate: 渲染了「将复制几项入口信息」那一行',
+        texts.includes('duplicate.entrySummary'), texts.filter(text => typeof text === 'string').slice(0, 10).join(' | '))
+      expect('duplicate: 目录不同时不弹共用警告',
+        texts.includes('duplicate.shareWarning') === false, 'shareWarning 出现了')
+      expect('suggestCopyFolder 在原目录旁生成新目录',
+        suggestCopyFolder('F:\\proj\\alpha') === 'F:\\proj\\alpha - 副本',
+        suggestCopyFolder('F:\\proj\\alpha'))
+    }
+  }
+
   for (const [label, hooks] of [
+
     ['tasks-with-row', [withTask, null, false, 'tasks', null, null]],
     ['task-detail', [withTask, null, false, 'tasks', createdId, null]],
     ['skills-with-custom', [withTask, null, false, 'skills', null, null]],

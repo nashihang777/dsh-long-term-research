@@ -5,7 +5,7 @@
  * only writer, so every action goes through one place where fork relations and
  * stage history stay consistent.
  */
-import { readdirSync, existsSync, statSync } from 'node:fs'
+import { mkdirSync, readdirSync, existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { newId, nowIso } from './db.js'
@@ -46,6 +46,12 @@ const PACKAGE_NAME = '@local/dsh-research-workbench'
 const OUTPUT_LANGUAGES = {
   zh: '中文',
   en: 'English',
+}
+
+/** Two folder paths are the same folder when normalised case and separators match. */
+function sameFolderPath(a, b) {
+  const norm = value => String(value ?? '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
+  return norm(a) !== '' && norm(a) === norm(b)
 }
 
 function asString(value, limit = 4000) {
@@ -3222,6 +3228,132 @@ export class ResearchService {
       nextStage: next === undefined ? null : { index: next.index, title: next.title, status: next.status },
       task: this.fullTask(this.findTask(taskId)),
     }
+  }
+
+  /**
+   * Start a second task from the same brief.
+   *
+   * A duplicate is a PEER, not a child: `parentId` stays null and `rootId` points at
+   * itself, so it does not appear under the original in the tree and forking either
+   * one never mentions the other. The link is kept only as `duplicatedFrom` for
+   * traceability.
+   *
+   * What is copied is the brief, not the work: the same entry answers and the same
+   * frozen workflow snapshot, but every stage starts pending with no artifacts. Copying
+   * progress would be a fork, which is the opposite of this operation.
+   *
+   * The folder must not be one another task already owns. `.research/` holds one run's
+   * record per folder — `run.json`, `BRIEF.md` and `verdicts/` are named by stage, not
+   * by task — and `save()` re-mirrors every task, so two tasks in one folder would
+   * overwrite each other's record immediately, before either is even started. The
+   * folder is created when it does not exist, because a copy starting in a fresh
+   * directory is the normal case.
+   */
+  duplicateTask(taskId, payload = {}) {
+    const parent = this.findTask(taskId)
+    const at = nowIso()
+
+    const name = asString(payload.name, 120).trim() || this.t('h.duplicate.defaultName', { name: parent.name })
+    const folder = this.ensureCopyFolder(payload.folder ?? parent.folder)
+    // The original counts as an occupant too: copying a task back into its own folder is
+    // exactly the overwrite this guard exists to prevent.
+    const occupant = this.db.tasks.find(task => sameFolderPath(task.folder, folder))
+    if (occupant !== undefined) {
+      throw new Error(this.t('h.err.duplicateFolderBusy', {
+        folder,
+        name: occupant.name,
+      }))
+    }
+    // Same rule as creation: an earlier retrieval plan in this folder makes the choice
+    // the user's, not the run's.
+    const retrieval = this.resolveRetrievalPlan(folder, payload.retrieval)
+
+    const skillKeys = Array.isArray(parent.workflowSnapshot?.skillKeys) ? parent.workflowSnapshot.skillKeys : []
+    if (skillKeys.length === 0) throw new Error(this.t('h.err.duplicateNoWorkflow', { name: parent.name }))
+    const skillsByKey = this.skillsByKey()
+
+    // Every stage is rebuilt from the frozen snapshot, so the duplicate runs the same
+    // chain the original was created against even if the library has since changed.
+    const stages = skillKeys.map((key, index) => {
+      const skill = skillsByKey.get(key)
+      const original = (parent.stages ?? [])[index]
+      return {
+        id: newId('stage'),
+        index: index + 1,
+        skillKey: key,
+        title: skill?.name ?? original?.title ?? key,
+        category: skill?.category ?? original?.category ?? 'unknown',
+        status: 'pending',
+        summary: '',
+        artifacts: [],
+        startedAt: null,
+        endedAt: null,
+        gate: String(parent.workflowSnapshot?.contracts?.review ?? original?.gate ?? '').slice(0, 200),
+      }
+    })
+
+    const child = {
+      id: newId('task'),
+      name,
+      folder,
+      workflowId: parent.workflowId,
+      workflowKey: parent.workflowKey,
+      workflowName: parent.workflowName,
+      workflowSource: parent.workflowSource,
+      workflowPath: parent.workflowPath,
+      workflowSnapshot: JSON.parse(JSON.stringify(parent.workflowSnapshot ?? {})),
+      // The brief, verbatim: that is what "same entry parameters" means.
+      entry: JSON.parse(JSON.stringify(parent.entry ?? {})),
+      status: 'draft',
+      // A peer, not a fork.
+      parentId: null,
+      rootId: null,
+      forkStage: null,
+      inheritedFrom: null,
+      duplicatedFrom: { taskId: parent.id, name: parent.name, at },
+      retrieval,
+      createdAt: at,
+      updatedAt: at,
+      startedAt: null,
+      endedAt: null,
+      stages,
+      validations: [],
+      events: [{
+        at,
+        kind: 'duplicate',
+        text: this.t('h.event.duplicatedFrom', { name: parent.name }),
+      }],
+      preflight: null,
+    }
+    child.rootId = child.id
+
+    this.db.tasks.push(child)
+    this.event(parent, 'duplicate', this.t('h.event.duplicatedTo', { name: child.name }))
+    this.save()
+    return { ok: true, taskId: child.id, task: this.fullTask(child) }
+  }
+
+  /**
+   * Resolve a folder for a copy, creating it when absent.
+   *
+   * Unlike `ensureFolder`, which refuses a missing path, a duplicate legitimately lands
+   * in a directory that does not exist yet — that is what "a copy beside the original"
+   * means. The path still has to be absolute and must not be a file.
+   */
+  ensureCopyFolder(folder) {
+    if (typeof folder !== 'string' || folder.trim() === '') throw new Error(this.t('h.err.folderRequired'))
+    const target = folder.trim()
+    if (!isAbsolute(target)) throw new Error(this.t('h.err.folderNotAbsolute'))
+    try {
+      if (existsSync(target)) {
+        if (!statSync(target).isDirectory()) throw new Error(this.t('h.err.folderMissing', { path: target }))
+      } else {
+        mkdirSync(target, { recursive: true })
+      }
+    } catch (error) {
+      throw new Error(this.t('h.err.folderMissing', { path: target }))
+    }
+    return target
   }
 
   async forkTask(taskId, payload = {}) {
