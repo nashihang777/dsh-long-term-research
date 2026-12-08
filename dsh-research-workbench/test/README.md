@@ -51,8 +51,9 @@ node test/report-export.mjs
 #     抓住 docx 里退化成纯文本的链接，并确认审计把它判成 fail 而不是 warn
 node test/export-links.mjs
 
-# 5e-2. 检索协议：多式检索（≥6 查询/≥4 策略/≥2 通道）、饱和判定（尾部 3 条 <5%）、
-#       去重合并算式自洽；方案沿用的哈希与改版理由都必须成立
+# 5e-2. 检索协议：多式检索（≥6 查询/≥4 策略/≥2 通道/≥5 锚点）、四条饱和判据
+#       （双重阈值 min(5%,5条) + 每类策略各自收敛 + 跑题率≤15% + 锚点召回≥90%）、
+#       三态终局、未用策略需交代、结论保质期、去重合并算式自洽
 node test/search-protocol.mjs
 
 # 5f. 图表配比：Aquantity = Conclusion_N × AMethod_N，Charts = k×Aquantity×(1±t)，

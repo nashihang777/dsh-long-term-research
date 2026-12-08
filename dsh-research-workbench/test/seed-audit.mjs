@@ -3,8 +3,9 @@
  *
  * Run with: node test/seed-audit.mjs
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 const seedDir = join(root, 'lib', 'seed')
@@ -82,6 +83,13 @@ for (const group of GROUPS) {
     }
   }
   if (!Array.isArray(mod.SKILLS)) { problems.push(`${group}: SKILLS is not an array`); continue }
+  // A stray comma leaves an empty slot that survives the import and only explodes
+  // later inside applySeeds. Catch it here, where the message can name the file.
+  const holes = list.filter(entry => entry === undefined || entry === null)
+  if (holes.length > 0) {
+    problems.push(`${group}: ${holes.length} empty array slot(s) in ${file.split(/[\\/]/).pop()} — a stray comma`)
+    continue
+  }
   total += list.length
 
   const raw = readFileSync(file, 'utf8')
@@ -126,6 +134,36 @@ for (const group of GROUPS) {
 
 for (const key of expected.keys()) {
   if (!seen.has(key)) problems.push(`missing skill: ${key}`)
+}
+
+// --- no seed file may contain a hole in its array ----------------------
+//
+// A stray `,` between two entries yields an `undefined` element that survives the
+// import and only explodes later, in `applySeeds`, with "cannot read properties of
+// undefined". That happened four times while editing these files by script; the seed
+// loader is not the place to discover it.
+{
+  const seedModules = [...GROUPS.map(group => `skills-${group}.js`)]
+  const collected = []
+  for (const name of readdirSync(seedDir)) {
+    if (!name.startsWith('skills-') || !name.endsWith('.js')) continue
+    if (!seedModules.includes(name)) collected.push(name)
+  }
+  for (const name of [...seedModules, ...collected]) {
+    const file = join(seedDir, name)
+    if (!existsSync(file)) continue
+    try {
+      const module = await import(pathToFileURL(file).href)
+      const list = module.SKILLS ?? module.WORKFLOWS
+      if (!Array.isArray(list)) continue
+      const holes = list.filter(entry => entry === undefined || entry === null)
+      if (holes.length > 0) problems.push(`${name}: ${holes.length} empty array slot(s) — a stray comma`)
+      const nameless = list.filter(entry => entry !== undefined && entry !== null && typeof entry.key !== 'string')
+      if (nameless.length > 0) problems.push(`${name}: ${nameless.length} entr(ies) without a key`)
+    } catch (error) {
+      problems.push(`${name}: cannot import (${String(error?.message ?? error)})`)
+    }
+  }
 }
 
 console.log(`spec=${expected.size} implemented=${total} groups=${GROUPS.length}`)

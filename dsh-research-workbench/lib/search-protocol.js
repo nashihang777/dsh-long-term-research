@@ -8,22 +8,26 @@
  *
  * Rules, each checkable by machine:
  *
- *   1. MANY queries, by DIFFERENT strategies. One concept-intersection string finds
- *      one shape of the literature; synonyms, enumerated material names, citation
- *      chaining, author/institution passes and a second language each find another.
+ *   1. MANY queries, by DIFFERENT strategies, and EACH strategy must converge on its
+ *      own. A single concept-intersection string finds one shape of the literature;
+ *      synonyms, enumeration, citation chaining, author passes, a second language and
+ *      review trawling each find another. "We tried citation chaining once" is not a
+ *      covered strategy, so every strategy that was used has to show its own plateau.
  *   2. A run RESUMES or STARTS FRESH because the user pressed a button, never because
- *      an agent decided. `mode: 'reuse'` continues an earlier corpus — same evidence
- *      table, new queries appended to supplement it; `mode: 'fresh'` begins again from
- *      nothing. The choice is recorded with the hash of what it continued from.
- *   3. SATURATION needs BOTH conditions: the trailing queries stopped finding new
- *      items, AND the corpus is not polluted by off-topic hits. A run that plateaus
- *      because every remaining query drifts is not saturated, it is exhausted.
- *   4. OFF-TOPIC CONTROL per query. A query whose off-topic rate is too high is a
- *      broken query, not a corpus problem: it must name the revised query that
- *      replaced it, and the overall rate is computed from the queries that survived.
- *   5. DEDUPE AND MERGE, with the rule recorded. The same fact arrives as a preprint,
- *      a published paper, a patent and a news item; those are one item, and the merge
- *      has to say why.
+ *      an agent decided.
+ *   3. SATURATION is a proportion AND an absolute count. A pure ratio gets LOOSER as
+ *      the corpus grows — a 1700-item corpus would accept 85 new items per trailing
+ *      query as "nothing new" — so the bar is `min(5% of the corpus, 5 items)`.
+ *   4. KNOWN ANCHORS must be recovered. Every other signal is internal: it can say
+ *      "I found nothing more", never "I missed a whole class of material". A frozen
+ *      list of must-have papers is the only external check available.
+ *   5. THREE terminal states, because "searched out" and "searched wrong" are not the
+ *      same thing: `saturated`, `exhausted-with-drift` (needs a human to accept the
+ *      drift), `not-saturated`.
+ *   6. UNUSED strategies are disclosed with a reason, so "we never looked at Chinese
+ *      sources" is a sentence in the record instead of a guess by the reader.
+ *   7. A shelf life, because a field growing 95% a year invalidates a plateau quickly.
+ *   8. OFF-TOPIC CONTROL per query, plus dedupe with the merge rule recorded.
  *
  * Everything here reads files and does arithmetic. It never calls a model, so a claim
  * of saturation is a measurement rather than a sentence in the report.
@@ -46,6 +50,9 @@ export const STRATEGIES = [
 /** The two ways a run may begin, both decided by the user before the first query. */
 export const RUN_MODES = ['fresh', 'reuse']
 
+/** The three ways a run may end. */
+export const TERMINAL_STATES = ['saturated', 'exhausted-with-drift', 'not-saturated']
+
 /** Defaults a plan may tighten but not loosen. */
 export const DEFAULTS = {
   minQueries: 6,
@@ -53,11 +60,21 @@ export const DEFAULTS = {
   minChannels: 2,
   tailWindow: 3,
   noveltyThreshold: 0.05,
+  // The ratio alone gets looser as the corpus grows, so an absolute ceiling rides
+  // with it: whichever of the two is stricter wins.
+  absoluteNoveltyFloor: 5,
   maxExploratoryRatio: 0.2,
   // A corpus that is a fifth off-topic is not a corpus, it is a search that drifted.
   maxOffTopicRate: 0.15,
   // Any single query above this share of off-topic hits has to be rewritten.
   maxQueryOffTopicRate: 0.5,
+  // Must-have papers the plan has to recover.
+  minAnchors: 5,
+  minAnchorRecall: 0.9,
+  // Above this yearly growth a plateau is only good for about half a year.
+  fastGrowthRate: 0.5,
+  shortShelfLifeMonths: 6,
+  longShelfLifeMonths: 12,
 }
 
 /** Merge rules that may be cited, with the meaning each one asserts. */
@@ -107,6 +124,43 @@ function readJsonLines(path) {
 }
 
 /**
+ * Normalise a title for anchor matching.
+ *
+ * Subtitles get added and dropped between the preprint and the published version, so
+ * an exact comparison would report a recovered anchor as missing. Punctuation and
+ * dashes go, letters and digits stay, and short results are rejected as too weak to
+ * match on.
+ */
+export function normalizeTitle(text) {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[\u2010-\u2015\-_/]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+/**
+ * Was this anchor found in the evidence table?
+ *
+ * Strong identifiers first (DOI, arXiv id), then the normalised title with a
+ * containment test in either direction — a published version usually carries the
+ * preprint's title as a prefix.
+ */
+export function anchorRecovered(anchor, items) {
+  const doi = String(anchor?.doi ?? '').trim().toLowerCase()
+  const arxivId = String(anchor?.arxivId ?? '').trim().toLowerCase()
+  const title = normalizeTitle(anchor?.title)
+  for (const item of asArray(items)) {
+    if (doi !== '' && String(item?.doi ?? '').trim().toLowerCase() === doi) return true
+    if (arxivId !== '' && String(item?.arxivId ?? '').trim().toLowerCase() === arxivId) return true
+    if (title.length >= 12) {
+      const other = normalizeTitle(item?.title)
+      if (other.length >= 12 && (other.includes(title) || title.includes(other))) return true
+    }
+  }
+  return false
+}
+
+/**
  * Look for a protocol a previous run left in the project.
  *
  * This is what the UI asks about before a task starts, so the user — not an agent —
@@ -136,22 +190,23 @@ export function findReusableProtocol(folder) {
 /**
  * Compute saturation from the execution log.
  *
- * A query's contribution is measured against the unique total it lands in: the same
- * three new items are noise in a 2000-item corpus and a signal in a 40-item one.
+ * Novelty is two conditions in one: a proportion against the final corpus AND an
+ * absolute count. The proportion alone is a trap — it scales with the corpus, so a
+ * large corpus passes more easily than a small one. The absolute floor keeps a
+ * 1700-item run from declaring victory while 85 items per query still arrive.
  *
- * Two gates, both required:
- *   - novelty: the trailing queries each added less than the threshold share, so
- *     further query invention is unlikely to surface anything new;
- *   - purity: the surviving queries' combined off-topic rate is under the ceiling, so
- *     "nothing new" means nothing new *on topic*, not that the search drifted away.
+ * Novelty is also required PER STRATEGY: the last query of every strategy used has to
+ * plateau on its own, which is what stops "we tried that angle once" from counting as
+ * coverage.
  *
- * Queries that were rewritten (`revisedBy`) are excluded from purity but their
- * replacement is what remains, so a fixed query is not punished for its first try.
+ * Purity is measured only over queries that were not superseded, since a query that
+ * was rewritten for drift has already been corrected.
  */
 export function computeSaturation({
   queries,
   tailWindow = DEFAULTS.tailWindow,
   noveltyThreshold = DEFAULTS.noveltyThreshold,
+  absoluteNoveltyFloor = DEFAULTS.absoluteNoveltyFloor,
   maxOffTopicRate = DEFAULTS.maxOffTopicRate,
 }) {
   const ordered = [...queries].sort((a, b) => Number(a.batch ?? 0) - Number(b.batch ?? 0))
@@ -179,13 +234,33 @@ export function computeSaturation({
     }
   })
 
+  const finalTotal = cumulative
+  // The bar: whichever of the two is stricter. A 50-item corpus keeps 2.5; a 1700-item
+  // corpus gets 5 instead of 85.
+  const ratioBar = noveltyThreshold * finalTotal
+  const noveltyBar = round4(Math.min(ratioBar, absoluteNoveltyFloor))
+
   const window = Math.min(tailWindow, rows.length)
   const tail = rows.slice(rows.length - window)
-  const finalTotal = cumulative
   const tailRatios = tail.map(row => (finalTotal === 0 ? 0 : row.uniqueNew / finalTotal))
+  const tailNew = tail.map(row => row.uniqueNew)
   const noveltyReached = rows.length > 0
     && window === tailWindow
-    && tailRatios.every(ratio => ratio < noveltyThreshold)
+    && tailNew.every(value => value < noveltyBar)
+
+  // Per-strategy: the last query of each strategy used has to be under the same bar.
+  const byStrategy = new Map()
+  for (const row of rows) {
+    if (row.strategy === '') continue
+    byStrategy.set(row.strategy, row)
+  }
+  const perStrategy = [...byStrategy.entries()].map(([strategy, last]) => ({
+    strategy,
+    lastQueryId: last.queryId,
+    uniqueNew: last.uniqueNew,
+    passed: last.uniqueNew < noveltyBar,
+  }))
+  const strategyNoveltyReached = perStrategy.length > 0 && perStrategy.every(entry => entry.passed)
 
   // Purity is measured only over queries that were not superseded.
   const kept = rows.filter(row => row.revisedBy === null)
@@ -194,14 +269,27 @@ export function computeSaturation({
   const overallOffTopicRate = keptReviewed > 0 ? round4(keptOffTopic / keptReviewed) : null
   const purityReached = overallOffTopicRate !== null && overallOffTopicRate <= maxOffTopicRate
 
+  const noveltyAll = noveltyReached && strategyNoveltyReached
+  // Three terminal states: "searched out", "searched out but the tail was mostly
+  // noise", and "still finding things".
+  const verdict = noveltyAll && purityReached
+    ? 'saturated'
+    : (noveltyAll ? 'exhausted-with-drift' : 'not-saturated')
+
   return {
     rows,
     totalQueries: rows.length,
     finalTotal,
+    noveltyBar,
+    ratioBar: round4(ratioBar),
+    absoluteNoveltyFloor,
     window,
     tailRatios: tailRatios.map(round4),
+    tailNew,
     noveltyThreshold,
     noveltyReached,
+    perStrategy,
+    strategyNoveltyReached,
     keptQueries: kept.length,
     revisedQueries: rows.length - kept.length,
     reviewedTotal: keptReviewed,
@@ -209,17 +297,67 @@ export function computeSaturation({
     overallOffTopicRate,
     maxOffTopicRate,
     purityReached,
-    // The stopping rule the workflow quotes: both gates, never one.
-    saturated: noveltyReached && purityReached,
+    verdict,
+    // Kept for callers that only ask "may this run stop?"; the acknowledgment check
+    // happens in verifyRetrievalProtocol, which knows about the protocol document.
+    saturated: verdict === 'saturated',
+  }
+}
+
+/**
+ * Estimate how long a saturation claim stays true.
+ *
+ * A field that doubles yearly does not stay surveyed for long. The rate comes from the
+ * evidence table's publication years when they exist, else from a declared figure.
+ */
+export function shelfLife({ items = [], declaredGrowthRate = null, saturatedAt = null, limits = DEFAULTS }) {
+  // Number(null) is 0, which would read as a declared flat growth rate and skip the
+  // evidence entirely. Check for absence first.
+  const declared = declaredGrowthRate === null || declaredGrowthRate === undefined
+    ? NaN
+    : Number(declaredGrowthRate)
+  let growth = Number.isFinite(declared) ? declared : null
+  let source = growth === null ? null : 'protocol'
+  if (growth === null) {
+    const counts = new Map()
+    for (const item of asArray(items)) {
+      const year = Number(item?.year)
+      if (!Number.isFinite(year) || year < 1900) continue
+      counts.set(year, (counts.get(year) ?? 0) + 1)
+    }
+    const years = [...counts.keys()].sort((a, b) => a - b)
+    if (years.length >= 2) {
+      const latest = years[years.length - 1]
+      const previous = latest - 1
+      const a = counts.get(previous) ?? 0
+      const b = counts.get(latest) ?? 0
+      if (a >= 10) {
+        growth = round4((b - a) / a)
+        source = `evidence ${previous}→${latest}`
+      }
+    }
+  }
+  if (growth === null) {
+    return { growthRate: null, growthSource: null, shelfLifeMonths: null, expiresAt: null, saturatedAt }
+  }
+  const months = growth >= limits.fastGrowthRate ? limits.shortShelfLifeMonths : limits.longShelfLifeMonths
+  let expiresAt = null
+  const at = String(saturatedAt ?? '')
+  if (at !== '') {
+    const stamp = Date.parse(at)
+    if (Number.isFinite(stamp)) expiresAt = new Date(stamp + months * 30 * 24 * 60 * 60 * 1000).toISOString()
+  }
+  return {
+    growthRate: growth,
+    growthSource: source,
+    shelfLifeMonths: months,
+    expiresAt,
+    saturatedAt: at === '' ? null : at,
   }
 }
 
 /**
  * Verify a retrieval protocol against its own log and dedupe record.
- *
- * `evidencePath` is optional; when given, the evidence table's unique count must
- * match the dedupe record, because a table that silently disagrees with its own
- * bookkeeping is how a corpus shrinks between stages.
  */
 export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = null, evidencePath = null }) {
   const problems = []
@@ -233,10 +371,6 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
   const channels = asArray(protocol.channels).map(value => String(value))
 
   // --- the user chose the mode, before the first query -------------------
-  //
-  // Resuming and restarting are different research acts, so neither may be an agent's
-  // improvisation: the record has to name which one the user picked, and a restart
-  // over an existing corpus has to say why the earlier one was abandoned.
   const mode = String(protocol.mode ?? '')
   if (!RUN_MODES.includes(mode)) {
     problems.push(`run mode "${mode || '(none)'}" is not one of ${RUN_MODES.join(', ')}; the user decides this, not the run`)
@@ -293,6 +427,27 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
   if (strategies.size < limits.minStrategies) {
     problems.push(`only ${strategies.size} distinct strateg${strategies.size === 1 ? 'y' : 'ies'}; at least ${limits.minStrategies} are needed (${[...strategies].join(', ') || 'none'})`)
   }
+
+  // --- a strategy not used has to be explained --------------------------
+  //
+  // "We never looked at Chinese sources" is a legitimate decision, but it must be a
+  // sentence in the record rather than something the reader has to infer from absence.
+  const skipped = asArray(protocol.skippedStrategies)
+  const skippedMap = new Map()
+  for (const entry of skipped) {
+    const strategy = String(entry?.strategy ?? '')
+    if (strategy === '') { problems.push('a skippedStrategies entry names no strategy'); continue }
+    if (!STRATEGIES.includes(strategy)) problems.push(`skipped strategy "${strategy}" is not one of the seven`)
+    if (String(entry?.reason ?? '').trim() === '') problems.push(`skipped strategy "${strategy}" gives no reason`)
+    if (strategies.has(strategy)) problems.push(`strategy "${strategy}" is both used and declared skipped`)
+    skippedMap.set(strategy, entry)
+  }
+  const unused = STRATEGIES.filter(strategy => !strategies.has(strategy))
+  const undisclosed = unused.filter(strategy => !skippedMap.has(strategy))
+  if (undisclosed.length > 0) {
+    problems.push(`${undisclosed.length} strateg${undisclosed.length === 1 ? 'y' : 'ies'} neither used nor explained: ${undisclosed.join(', ')}`)
+  }
+
   const window = isPlainObject(protocol.timeWindow) ? protocol.timeWindow : null
   if (window === null || String(window.from ?? '') === '' || String(window.to ?? '') === '') {
     problems.push('the plan records no time window; a corpus without a window cannot be reproduced')
@@ -313,8 +468,6 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
     if (!Number.isFinite(Number(entry?.hits))) problems.push(`log entry ${id} records no hit count`)
     if (!Number.isFinite(Number(entry?.uniqueNew))) problems.push(`log entry ${id} records no uniqueNew count`)
     if (String(entry?.at ?? '').trim() === '') problems.push(`log entry ${id} records no timestamp`)
-    // Off-topic judgement is what makes the stopping rule mean "on topic and exhausted"
-    // rather than "exhausted".
     if (!Number.isFinite(Number(entry?.reviewed))) {
       problems.push(`log entry ${id} records no reviewed count; an off-topic rate cannot be computed without it`)
     } else if (Number(entry.reviewed) <= 0) {
@@ -345,11 +498,6 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
   }
 
   // --- a drifting query must be rewritten, not kept ----------------------
-  //
-  // The user's rule: one search that wanders too far means the query itself is broken
-  // and the next one has to change. So a high-drift query cannot simply sit in the log
-  // contributing to the corpus; it has to name the query that replaced it, and that
-  // replacement has to exist.
   for (const entry of log) {
     const id = String(entry?.queryId ?? '')
     const reviewed = Number(entry?.reviewed ?? 0)
@@ -372,22 +520,110 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
     queries: log,
     tailWindow: limits.tailWindow,
     noveltyThreshold: limits.noveltyThreshold,
+    absoluteNoveltyFloor: limits.absoluteNoveltyFloor,
     maxOffTopicRate: limits.maxOffTopicRate,
   })
   if (!saturation.noveltyReached) {
     const why = saturation.totalQueries < limits.tailWindow
       ? `only ${saturation.totalQueries} queries logged; at least ${limits.tailWindow} trailing queries are needed to show a plateau`
-      : `the last ${saturation.window} queries still added ${saturation.tailRatios.map(r => `${(r * 100).toFixed(1)}%`).join(', ')} new items each; under ${(limits.noveltyThreshold * 100).toFixed(0)}% is the saturation point`
+      : `the last ${saturation.window} queries added ${saturation.tailNew.join(', ')} new items each; the bar is fewer than ${saturation.noveltyBar} (the stricter of ${Math.round(limits.noveltyThreshold * 100)}% of ${saturation.finalTotal} and ${limits.absoluteNoveltyFloor})`
     problems.push(`not saturated on novelty: ${why}`)
   }
-  if (!saturation.purityReached) {
-    problems.push(saturation.overallOffTopicRate === null
-      ? 'not saturated on purity: no query recorded an off-topic judgement'
-      : `not saturated on purity: ${(saturation.overallOffTopicRate * 100).toFixed(1)}% of reviewed items were off-topic (ceiling ${(limits.maxOffTopicRate * 100).toFixed(0)}%)`)
+  if (!saturation.strategyNoveltyReached && saturation.perStrategy.length > 0) {
+    const lagging = saturation.perStrategy.filter(entry => !entry.passed)
+    problems.push(`${lagging.length} strateg${lagging.length === 1 ? 'y' : 'ies'} never plateaued on their own: ${lagging.map(entry => `${entry.strategy} (last ${entry.lastQueryId} added ${entry.uniqueNew})`).join('; ')}`)
   }
-  notes.push(`saturation: ${saturation.totalQueries} queries, ${saturation.finalTotal} unique items, novelty tail ${saturation.tailRatios.map(r => `${(r * 100).toFixed(1)}%`).join('/')}, off-topic ${saturation.overallOffTopicRate === null ? 'n/a' : `${(saturation.overallOffTopicRate * 100).toFixed(1)}%`}`)
+  notes.push(`novelty bar: fewer than ${saturation.noveltyBar} new items per trailing query (ratio ${Math.round(limits.noveltyThreshold * 100)}% of ${saturation.finalTotal} = ${saturation.ratioBar}, absolute floor ${limits.absoluteNoveltyFloor}); observed ${saturation.tailNew.join('/')}`)
+  notes.push(`per-strategy plateau: ${saturation.perStrategy.map(entry => `${entry.strategy}=${entry.passed ? 'ok' : 'still finding'}`).join(', ')}`)
   if (saturation.revisedQueries > 0) {
     notes.push(`${saturation.revisedQueries} query/queries were rewritten for drift and excluded from the purity rate`)
+  }
+
+  // --- known anchors: the only external check on a blind spot -----------
+  const anchors = asArray(protocol.anchors)
+  if (anchors.length < limits.minAnchors) {
+    problems.push(`only ${anchors.length} known anchor(s); at least ${limits.minAnchors} must-have items are needed to show the plan finds what a competent survey of this topic has to find`)
+  }
+  let anchorReport = { total: anchors.length, checkable: 0, recovered: 0, recall: null, found: [], missing: [], exempt: [] }
+  if (anchors.length > 0) {
+    // An anchor that is declared impossible to obtain is removed from the denominator
+    // with its reason recorded, instead of quietly dragging recall down forever.
+    const checkable = anchors.filter(anchor => anchor?.available !== false)
+    anchorReport.exempt = anchors.filter(anchor => anchor?.available === false).map(anchor => ({
+      id: String(anchor?.id ?? '?'),
+      reason: String(anchor?.unavailableReason ?? ''),
+    }))
+    for (const entry of anchorReport.exempt) {
+      if (entry.reason.trim() === '') problems.push(`anchor ${entry.id} is declared unavailable without a reason`)
+    }
+    if (evidencePath === null || !existsSync(evidencePath)) {
+      problems.push('the plan declares known anchors but no evidence table was supplied, so their recall cannot be checked')
+    } else {
+      const evidence = readJson(evidencePath)
+      const items = evidence === null ? [] : asArray(evidence.items ?? evidence.records ?? evidence)
+      const found = []
+      const missed = []
+      for (const anchor of checkable) {
+        const id = String(anchor?.id ?? '?')
+        if (String(anchor?.title ?? '').trim() === '' && String(anchor?.doi ?? '').trim() === '') {
+          problems.push(`anchor ${id} has neither a title nor a DOI`)
+          continue
+        }
+        if (anchorRecovered(anchor, items)) found.push(id)
+        else missed.push(id)
+      }
+      const checkableCount = checkable.length
+      const recall = checkableCount === 0 ? null : round4(found.length / checkableCount)
+      anchorReport = { ...anchorReport, checkable: checkableCount, recovered: found.length, recall, found, missing: missed }
+      if (recall === null) {
+        problems.push('no anchor was checkable, so recall cannot be established')
+      } else if (recall < limits.minAnchorRecall) {
+        problems.push(`anchor recall is ${Math.round(recall * 100)}% (needs ${Math.round(limits.minAnchorRecall * 100)}%); the plan has a blind spot around: ${missed.slice(0, 6).join(', ')}`)
+      } else {
+        notes.push(`anchor recall: ${found.length}/${checkableCount} (${Math.round(recall * 100)}%)`)
+      }
+      if (anchorReport.exempt.length > 0) {
+        notes.push(`${anchorReport.exempt.length} anchor(s) exempted as unavailable: ${anchorReport.exempt.map(entry => entry.id).join(', ')}`)
+      }
+    }
+  }
+
+  // --- the terminal state, including the drift acknowledgment -----------
+  let verdict = saturation.verdict
+  if (verdict === 'exhausted-with-drift') {
+    // "Searched out" and "searched wrong" are different, and the second one needs a
+    // human to accept it rather than an agent deciding the drift is fine.
+    const ack = isPlainObject(protocol.driftAcknowledgment) ? protocol.driftAcknowledgment : null
+    if (ack === null) {
+      problems.push(`the run exhausted the topic but ${(saturation.overallOffTopicRate * 100).toFixed(1)}% of reviewed items were off-topic (ceiling ${Math.round(limits.maxOffTopicRate * 100)}%); record a driftAcknowledgment (who accepted it and why) or keep searching`)
+    } else {
+      if (String(ack.by ?? '').trim() === '') problems.push('driftAcknowledgment names nobody')
+      if (String(ack.reason ?? '').trim() === '') problems.push('driftAcknowledgment gives no reason')
+      notes.push(`drift accepted by ${ack.by}: ${ack.reason}`)
+    }
+  } else if (verdict === 'not-saturated') {
+    if (!saturation.purityReached && saturation.overallOffTopicRate !== null) {
+      notes.push(`off-topic rate ${(saturation.overallOffTopicRate * 100).toFixed(1)}% (ceiling ${Math.round(limits.maxOffTopicRate * 100)}%) — secondary to the novelty failure above`)
+    }
+  }
+
+  // --- how long the claim lasts ----------------------------------------
+  const lastAt = String(log[log.length - 1]?.at ?? '')
+  let evidenceItems = []
+  if (evidencePath !== null && existsSync(evidencePath)) {
+    const evidence = readJson(evidencePath)
+    evidenceItems = evidence === null ? [] : asArray(evidence.items ?? evidence.records ?? evidence)
+  }
+  const shelf = shelfLife({
+    items: evidenceItems,
+    declaredGrowthRate: protocol.annualGrowthRate ?? null,
+    saturatedAt: lastAt,
+    limits,
+  })
+  if (shelf.growthRate === null) {
+    notes.push('shelf life unknown: no publication years in the evidence table and no declared growth rate')
+  } else {
+    notes.push(`shelf life: ${shelf.shelfLifeMonths} months (growth ${(shelf.growthRate * 100).toFixed(1)}% from ${shelf.growthSource})${shelf.expiresAt === null ? '' : `, expires ${shelf.expiresAt.slice(0, 10)}`}`)
   }
 
   // --- dedupe and merge arithmetic -------------------------------------
@@ -430,7 +666,6 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
         if (merges.length === 0 && removed > 0) {
           problems.push(`${removed} item(s) were removed but no merge group explains them`)
         }
-        // A reuse run may only grow the corpus it continued.
         const base = isPlainObject(protocol.base) ? protocol.base : null
         if (mode === 'reuse' && base !== null && Number.isFinite(Number(base.uniqueCount))) {
           const baseCount = Number(base.uniqueCount)
@@ -476,9 +711,13 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
     notes: [...new Set(notes)],
     protocolSha256: sha256OfFile(protocolPath),
     mode,
+    verdict,
     strategies: [...strategies],
+    skipped: [...skippedMap.keys()],
     channels,
     saturation,
+    anchors: anchorReport,
+    shelfLife: shelf,
   }
 }
 
