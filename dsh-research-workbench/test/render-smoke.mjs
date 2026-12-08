@@ -555,7 +555,19 @@ try {
       })
       const inner = flow.children?.[0]
       const kids = (inner?.children ?? []).flat(4)
-      const cards = kids.filter(child => child && child.props && String(child.props.className).includes('rw-flow-card'))
+      // lat only unwraps arrays, so nodes nested inside the <svg> need a real walk.
+      const collect = (node, predicate, out = []) => {
+        if (!node || typeof node !== 'object') return out
+        if (Array.isArray(node)) { node.forEach(child => collect(child, predicate, out)); return out }
+        if (predicate(node)) out.push(node)
+        for (const child of node.children ?? []) collect(child, predicate, out)
+        return out
+      }
+      const isConnector = node => node.type === 'path'
+        && String(node.props?.className ?? '').includes('rw-flow-edge')
+        && typeof node.props?.d === 'string'
+      const isCard = node => node.props && String(node.props.className ?? '').includes('rw-flow-card')
+      const cards = collect(inner, isCard)
       const svgNode = kids.find(child => child && child.type === 'svg')
       expect('flow: 每个任务都渲染出一张卡片', cards.length === tasksForFlow.length,
         `${cards.length} cards vs ${tasksForFlow.length} tasks`)
@@ -577,6 +589,114 @@ try {
       const canvasHeight = Number(String(flow.props?.style?.minHeight ?? '').replace('px', ''))
       expect('flow: 画布有高度', Number.isFinite(canvasHeight) && canvasHeight > 80, String(canvasHeight))
       expect('flow: 卡片有定位', cards.every(card => card.props.style?.left !== undefined && card.props.style?.top !== undefined))
+      expect('flow: 卡片自带尺寸（不依赖样式表）',
+        cards.every(card => Number(card.props.style?.width) > 100 && Number(card.props.style?.height) > 40),
+        JSON.stringify(cards.map(card => [card.props.style?.width, card.props.style?.height])))
+
+      // No two cards may overlap: the layout used to assume a 232px card while the
+      // stylesheet drew 248px, so neighbours touched and hid the connector.
+      const boxes = cards.map(card => ({
+        left: Number(card.props.style.left),
+        top: Number(card.props.style.top),
+        width: Number(card.props.style.width),
+        height: Number(card.props.style.height),
+        name: card.props.title?.split('\n')[0] ?? '',
+      }))
+      const overlaps = []
+      for (let a = 0; a < boxes.length; a += 1) {
+        for (let b = a + 1; b < boxes.length; b += 1) {
+          const A = boxes[a]
+          const B = boxes[b]
+          if (A.left < B.left + B.width && B.left < A.left + A.width
+            && A.top < B.top + B.height && B.top < A.top + A.height) {
+            overlaps.push(`${A.name} × ${B.name}`)
+          }
+        }
+      }
+      expect('flow: 卡片之间不重叠', overlaps.length === 0, overlaps.join(', '))
+
+      // A connector must run in the gap between two cards, from one card's right edge
+      // to the other's left edge. Its endpoints being inside a card is what made the
+      // line invisible even after the cards appeared.
+      const paths = collect(inner, isConnector)
+      const connectorProblems = []
+      for (const path of paths) {
+        const numbers = String(path.props.d).match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? []
+        const [x1, y1] = [numbers[0], numbers[1]]
+        const x2 = numbers[numbers.length - 2]
+        const y2 = numbers[numbers.length - 1]
+        const startCard = boxes.find(box => x1 > box.left && x1 < box.left + box.width && y1 > box.top && y1 < box.top + box.height)
+        const endCard = boxes.find(box => x2 > box.left && x2 < box.left + box.width && y2 > box.top && y2 < box.top + box.height)
+        if (startCard !== undefined) connectorProblems.push(`start inside ${startCard.name}`)
+        if (endCard !== undefined) connectorProblems.push(`end inside ${endCard.name}`)
+        if (!(x2 - x1 >= 40)) connectorProblems.push(`run too short: ${(x2 - x1).toFixed(1)}px`)
+      }
+      expect('flow: 没有连线时跳过几何断言（全是根节点）', paths.length === 0 || connectorProblems.length === 0,
+        connectorProblems.join('; '))
+      expect('flow: 连线长度足够看清（≥40px）',
+        paths.every(path => {
+          const numbers = String(path.props.d).match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? []
+          return (numbers[numbers.length - 2] - numbers[0]) >= 40
+        }),
+        `${paths.length} connector(s)`)
+
+      // --- a fork is the only thing that draws a connector, and the live database
+      // may have none, so the geometry is exercised with a synthetic parent + children.
+      const forked = [
+        { id: 'fp', name: '父任务', workflowName: 'W9', folder: 'F:/x', parentId: null, forkStage: null, status: 'completed', progress: { done: 9, total: 9 }, createdAt: '2026-12-08' },
+        { id: 'fk1', name: '子一', workflowName: 'W9', folder: 'F:/x', parentId: 'fp', forkStage: 2, status: 'running', progress: { done: 3, total: 9 }, createdAt: '2026-12-08' },
+        { id: 'fk2', name: '子二', workflowName: 'W9', folder: 'F:/x', parentId: 'fp', forkStage: 5, status: 'draft', progress: { done: 0, total: 9 }, createdAt: '2026-12-08' },
+        { id: 'fg1', name: '孙', workflowName: 'W9', folder: 'F:/x', parentId: 'fk1', forkStage: 4, status: 'completed', progress: { done: 9, total: 9 }, createdAt: '2026-12-08' },
+      ]
+      currentHooks = []
+      hookIndex = 0
+      const forkFlow = TaskFlow({ tasks: forked, activeId: 'fk1', onOpen: noop, selectable: false, selected: new Set(), onToggleSelect: noop })
+      const forkInner = forkFlow.children?.[0]
+      const forkCards = collect(forkInner, isCard)
+      const forkPaths = collect(forkInner, isConnector)
+      expect('flow: 分叉后有连线', forkPaths.length === 3, `${forkPaths.length} connector(s) for 3 parent-child pairs`)
+      expect('flow: 分叉的卡片数正确', forkCards.length === 4, String(forkCards.length))
+
+      const forkBoxes = forkCards.map(card => ({
+        left: Number(card.props.style.left),
+        top: Number(card.props.style.top),
+        width: Number(card.props.style.width),
+        height: Number(card.props.style.height),
+        name: card.props.title?.split('\n')[0] ?? '',
+      }))
+      const forkIssues = []
+      for (const path of forkPaths) {
+        const numbers = String(path.props.d).match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? []
+        const x1 = numbers[0]
+        const y1 = numbers[1]
+        const x2 = numbers[numbers.length - 2]
+        const y2 = numbers[numbers.length - 1]
+        const startsIn = forkBoxes.find(box => x1 > box.left && x1 < box.left + box.width && y1 > box.top && y1 < box.top + box.height)
+        const endsIn = forkBoxes.find(box => x2 > box.left && x2 < box.left + box.width && y2 > box.top && y2 < box.top + box.height)
+        if (startsIn !== undefined) forkIssues.push(`起点落在卡片「${startsIn.name}」内部`)
+        if (endsIn !== undefined) forkIssues.push(`终点落在卡片「${endsIn.name}」内部`)
+        if (!(x2 - x1 >= 40)) forkIssues.push(`可见段只有 ${(x2 - x1).toFixed(1)}px`)
+      }
+      expect('flow: 连线两端都在卡片外，且可见段 ≥40px', forkIssues.length === 0, forkIssues.join('; '))
+
+      // Cards in different columns must not touch, or the connector has nowhere to go.
+      const touching = []
+      for (let a = 0; a < forkBoxes.length; a += 1) {
+        for (let b = 0; b < forkBoxes.length; b += 1) {
+          if (a === b) continue
+          const A = forkBoxes[a]
+          const B = forkBoxes[b]
+          if (A.left < B.left && A.left + A.width > B.left
+            && A.top < B.top + B.height && B.top < A.top + A.height) {
+            touching.push(`${A.name} 压住 ${B.name}`)
+          }
+        }
+      }
+      expect('flow: 同层卡片之间留有列间距', touching.length === 0, touching.join('; '))
+
+      const forkCanvasHeight = Number(String(forkFlow.props?.style?.minHeight ?? '').replace('px', ''))
+      const lowest = Math.max(...forkBoxes.map(box => box.top + box.height))
+      expect('flow: 画布高度容得下最下方的卡片', forkCanvasHeight >= lowest, `${forkCanvasHeight} vs ${lowest}`)
     }
   }
 

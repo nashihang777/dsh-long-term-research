@@ -278,9 +278,30 @@ window.__ModuleLoader__.load({
       .rw-stage[data-status="running"] { border-color: var(--dsw-alias-brand-primary); }
       .rw-stage[data-status="escalated"] { border-color: var(--dsw-alias-state-error-primary); border-style: dashed; }
       .rw-stage-idx { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
-      .rw-flow-canvas { position: relative; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); overflow: auto; padding: 10px; }
-      .rw-flow-card { position: absolute; width: 248px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
-      .rw-flow-card[data-active="1"] { border-color: var(--dsw-alias-brand-primary); }
+      /* The canvas is RECESSED and the cards are raised: a raised card on a raised
+         canvas gives the eye no edge to follow, which is why the outlines read as
+         invisible. Base underneath, layer-1 on top, plus a shadow for depth. */
+      .rw-flow-canvas { position: relative; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-bg-base); overflow: auto; padding: 12px; }
+      .rw-flow-card {
+        position: absolute;
+        box-sizing: border-box;
+        border: 1.5px solid var(--dsw-alias-border-l2);
+        background: var(--dsw-alias-bg-layer-1);
+        border-radius: 10px;
+        padding: 10px 12px;
+        cursor: pointer;
+        overflow: hidden;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.14), 0 1px 1px rgba(15, 23, 42, 0.08);
+        transition: border-color 0.15s, box-shadow 0.15s;
+      }
+      .rw-flow-card:hover { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18); }
+      .rw-flow-card[data-active="1"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary), 0 4px 14px rgba(15, 23, 42, 0.18); }
+      /* A three-pixel status stripe on the left edge: readable without depending on
+         colour alone, and it survives the card being selected. */
+      .rw-flow-card[data-status="running"] { border-left: 3px solid var(--dsw-alias-brand-primary); }
+      .rw-flow-card[data-status="completed"] { border-left: 3px solid var(--dsw-alias-state-success-primary); }
+      .rw-flow-card[data-status="failed"] { border-left: 3px solid var(--dsw-alias-state-error-primary); }
+      .rw-flow-card[data-status="draft"] { border-left: 3px solid var(--dsw-alias-state-idle-primary); }
 
       /* 提示条：左侧加 3px 色条，颜色不只靠文字 */
       .rw-banner { border-radius: 10px; padding: 10px 13px; font-size: 13.5px; line-height: 1.6; border: 1px solid; border-left-width: 3px; }
@@ -428,44 +449,70 @@ window.__ModuleLoader__.load({
       return { positions, rows: Math.max(1, leaf) }
     }
 
+    // One set of numbers drives both the card box and the connector geometry.
+    //
+    // These used to disagree — the layout assumed a 232px card while the stylesheet
+    // drew 248px — so the connector started 20px inside the card it was leaving and
+    // the visible run was a stub hidden under the arrow head. The card's own width and
+    // height are now applied inline from these constants, so CSS cannot drift away
+    // from them again.
+    const FLOW_CARD_W = 248
+    const FLOW_CARD_H = 90
+    const FLOW_GAP_X = 104
+    const FLOW_GAP_Y = 56
+    const FLOW_PAD = 18
+    const FLOW_STUB = 6
+    const FLOW_PITCH_X = FLOW_CARD_W + FLOW_GAP_X
+    const FLOW_PITCH_Y = FLOW_CARD_H + FLOW_GAP_Y
+
     function TaskFlow({ tasks, activeId, onOpen, selectable, selected, onToggleSelect }) {
       const tree = useMemo(() => buildTree(tasks), [tasks])
       const layout = useMemo(() => layoutTree(tree), [tree])
-      const cardWidth = 232
-      const cardHeight = 84
-      const gapX = 268
-      const gapY = 100
       const nodes = [...layout.positions.entries()]
-      const width = Math.max(320, (Math.max(0, ...nodes.map(([, p]) => p.x)) + 1) * gapX + 16)
-      const height = Math.max(140, layout.rows * gapY + 16)
+      const maxX = Math.max(0, ...nodes.map(([, p]) => p.x))
+      const maxY = Math.max(0, ...nodes.map(([, p]) => p.y))
+      // Size from the far card edge, not from a column count: a centered parent sits
+      // at a fractional y, so counting rows would clip the lowest card.
+      const width = Math.max(320, maxX * FLOW_PITCH_X + FLOW_PAD * 2 + FLOW_CARD_W)
+      const height = Math.max(FLOW_CARD_H + FLOW_PAD * 2, maxY * FLOW_PITCH_Y + FLOW_PAD * 2 + FLOW_CARD_H)
+      const cardLeft = pos => pos.x * FLOW_PITCH_X + FLOW_PAD
+      const cardTop = pos => pos.y * FLOW_PITCH_Y + FLOW_PAD
       const edges = []
       for (const [id, pos] of nodes) {
         for (const child of tree.childrenOf.get(id) ?? []) {
           const childPos = layout.positions.get(child.id)
           if (childPos === undefined) continue
-          const x1 = pos.x * gapX + cardWidth + 4
-          const y1 = pos.y * gapY + cardHeight / 2 + 8
-          const x2 = childPos.x * gapX + 8
-          const y2 = childPos.y * gapY + cardHeight / 2 + 8
+          // Start past the card's right edge and stop before the child's left edge, so
+          // the whole run stays visible instead of hiding beneath either card.
+          const x1 = cardLeft(pos) + FLOW_CARD_W + FLOW_STUB
+          const y1 = cardTop(pos) + FLOW_CARD_H / 2
+          const x2 = cardLeft(childPos) - FLOW_STUB
+          const y2 = cardTop(childPos) + FLOW_CARD_H / 2
           const mid = (x1 + x2) / 2
           edges.push({ id: `${id}-${child.id}`, d: `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}` })
         }
       }
-      return h('div', { className: 'rw-flow-canvas', style: { width: '100%', minHeight: height + 16 } },
+      return h('div', { className: 'rw-flow-canvas', style: { width: '100%', minHeight: height + FLOW_PAD * 2 } },
         h('div', { style: { position: 'relative', width, height } },
           h('svg', { width, height, style: { position: 'absolute', inset: 0, pointerEvents: 'none' } },
             edges.map(edge => h('path', {
               key: edge.id,
+              // A class of its own: the arrow marker is also a <path>, so anything
+              // selecting connectors by tag would count it too.
+              className: 'rw-flow-edge',
+              'data-edge': edge.id,
               d: edge.d,
               fill: 'none',
-              stroke: 'var(--dsw-alias-border-l2)',
-              strokeWidth: 1.3,
+              // order-l2 on the recessed canvas was too faint to see at 20px long;
+              // label-secondary is a readable grey in both themes.
+              stroke: 'var(--dsw-alias-label-secondary)',
+              strokeWidth: 1.6,
               markerEnd: 'url(#rw-arrow)',
             })),
             h('defs', null, h('marker', {
               id: 'rw-arrow', viewBox: '0 0 8 8', refX: 6, refY: 4,
               markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
-            }, h('path', { d: 'M 0 0 L 8 4 L 0 8 z', fill: 'var(--dsw-alias-border-l2)' })))),
+            }, h('path', { d: 'M 0 0 L 8 4 L 0 8 z', fill: 'var(--dsw-alias-label-secondary)' })))),
           // The cards must be SIBLINGS of the <svg>, not children of it: a browser
           // parses `<div>` inside `<svg>` as an unknown SVG element and drops it, so
           // the canvas showed an empty dashed box with no cards at all.
@@ -476,7 +523,15 @@ window.__ModuleLoader__.load({
               key: id,
               className: 'rw-flow-card',
               'data-active': id === activeId ? '1' : '0',
-              style: { left: pos.x * gapX + 8, top: pos.y * gapY + 8, height: cardHeight - 16 },
+              'data-status': task.status,
+              // The box is sized from the same constants the connectors use, so the
+              // line always starts exactly at the card's edge.
+              style: {
+                left: cardLeft(pos),
+                top: cardTop(pos),
+                width: FLOW_CARD_W,
+                height: FLOW_CARD_H,
+              },
               onClick: () => onOpen(task.id),
               title: `${task.name}\n${task.workflowName}\n${task.folder}`,
             },
