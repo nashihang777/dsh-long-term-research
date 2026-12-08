@@ -60,10 +60,23 @@ REPORT_HUMAN.md（润色稿，主交付）、REPORT_STIFF.md（原稿备份，�
 两条硬约束先写在前面：不许为了凑数量编造数据，不许为了凑数量额外增加结论或论证方式。图表是论证的呈现，不是论证本身。
 
 ## 配比规则
-设 Conclusion_N 为正文结论数，AMethod_N 为「论证一个结论平均用了几种论证方式」，则
+设第 j 个结论的独立性为 Conclusion_I(j)、它的论证方式数为 AMethod_N(j)，则
 
-    论证量 Aquantity_N = Conclusion_N × AMethod_N
+    论证量 Aquantity_N = Σ_j  Conclusion_I(j) × AMethod_N(j)
     图表数 Charts_N    = k × Aquantity_N × (1 ± tolerance)      Charts_N = 图数 + 表数
+
+两个因子各自解决一类偏差，不要省掉任何一个：
+
+**AMethod_N(j) 是一个结论用了几种方法，不是一个结论算一分。** 断定某材料是某种晶体结构，
+靠的不是一张衍射图，而是 XRD、透射电镜、光谱、高能 XRD 精修合起来；只写一句「据 XRD 判断」
+的结论，方法数就是 1，论证量也就小。
+
+**Conclusion_I(j) 是这条结论相对其他结论的独立性，取值 0.1 到 1.0。** 有些结论是别的结论的
+推论，它的论证有一部分已经算在上游那条结论里了，所以不能按整条计。独立结论取 1（且不写
+dependsOn）；推论取小于 1 的值，**并且必须用 dependsOn 写出它派生于哪几条结论**——不写来源
+的「独立性 0.5」只是自说自话，没人能核。派生关系不许成环，不许指向不存在的结论。
+
+把一条结论拆成五条推论不会抬高论证量，这正是 Conclusion_I 存在的理由。
 
 参数取值范围（少于此会欠配图，多于此是在堆图）：
 - k（配比系数）取 0.3 到 1.0 之间，正文以文字为主取 0.5，以对比与分布为主取 0.7；
@@ -76,8 +89,8 @@ REPORT_HUMAN.md（润色稿，主交付）、REPORT_STIFF.md（原稿备份，�
 已写成的正文 Markdown、正文的论证地图 ARGUMENT_MAP.json（成文环节产出，含每条结论的 id 与它用到的论证方式）、去重后的证据表（含条目 id）、目标语言。作为工作流成文之后的一环时，输入来自上游成文产物。
 
 ## 步骤
-1. 读论证地图，不做任何增删：Conclusion_N 与每条结论的 methods 直接取自地图。地图里没有的结论不许在这里补；
-2. 由上述公式算出 Aquantity_N、Charts_N 与可接受区间；一次算完写进 CHART_BUDGET.json，别边画边改数；
+1. 读论证地图，不做任何增删：每条结论的 independence、methods、dependsOn 直接取自地图，不许在此处补结论、也不许调高某条结论的独立性；
+2. 由上述公式逐条算 Conclusion_I(j) × AMethod_N(j) 再求和，得到 Aquantity_N、Charts_N 与可接受区间；一次算完写进 CHART_BUDGET.json，别边画边改数；
 3. 选图表：每张图表回答一个读者从正文看不出来的问题。候选——年份分布、分类维度构成、影响力分布（统计图）；代表工作对比表、维度覆盖矩阵（正文表）。回答问题说不清的砍掉，不为凑数放图；
 4. 出统计图：matplotlib，中文显式设字体（SimHei 或 Microsoft YaHei），尺寸按栏宽（单栏 8.5cm、通栏 17cm），300dpi PNG 与矢量 PDF 各一份；
 5. 出正文表：Markdown 表格，行是方法、列是年份／类别／关键设定／报告指标／局限，每行末尾挂引文编号；维度覆盖矩阵的行是文献、列是维度，末行给合计；
@@ -88,11 +101,11 @@ REPORT_HUMAN.md（润色稿，主交付）、REPORT_STIFF.md（原稿备份，�
 10. 写 FIGURES.md：编号、路径、支撑的哪条结论、证据条目、生成脚本与参数。
 
 ## 产物
-CHART_BUDGET.json（结论数与论证方式明细、k、tolerance、Aquantity、Charts_N、可接受区间、是否下限接管、每张图表的 id 与 evidenceIds）、正文图（PNG + PDF）、正文表（Markdown）、FIGURES.md、更新后的正文（图表已插入并交叉引用）。
+CHART_BUDGET.json（每条结论的 independence/methods/dependsOn、逐条贡献、Aquantity、k、tolerance、Charts_N、可接受区间、是否下限接管、独立性折扣、每张图表的 id 与 evidenceIds）、正文图（PNG + PDF）、正文表（Markdown）、FIGURES.md、更新后的正文（图表已插入并交叉引用）。
 
 ## 验收断言
-- 图 ≥ 2 张且正文表 ≥ 2 张，附录的引文编号对照表不计入；Charts_N 等于图数与表数之和；
-- Aquantity_N 恰好等于 Conclusion_N × AMethod_N，且 Conclusion_N 与论证地图完全一致（哈希比对），没有为了多配图而新增结论；
+- 图 ≥ 2 张且正文表 ≥ 2 张，附录的引文编号对照表不计入；Charts_N 等于图数与表数之和；每条结论都写了 independence（0.1–1.0），独立性小于 1 的都写了 dependsOn 且指向真实存在的结论、派生关系不成环；
+- Aquantity_N 恰好等于 Σ 独立性×方法数，且结论清单（含各自的独立性与依赖来源）与论证地图完全一致（哈希比对），没有为了多配图而新增结论或调高独立性；
 - k 落在 0.3–1.0、tolerance 落在 0.05–0.2；未触发下限时 Charts_N 落在 k×Aquantity×(1±tolerance) 区间内，触发下限时等于 4 并标注 floorBound；
 - 每张图与每张表的 evidenceIds 都来自证据表、且非空，dataSource 写明来源；任一柱子或单元格的数值都能在证据里数出来，数不出来的必须删；
 - 每张图有编号、一句话结论、N、数据来源与检索时间；每张表有编号、一句话结论与文献数；每张图表在正文至少被引用一次且引用处给结论；

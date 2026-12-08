@@ -48,6 +48,8 @@ function mapOf(count, methods) {
     conclusions: Array.from({ length: count }, (_, index) => ({
       id: `C${index + 1}`,
       text: `结论 ${index + 1}`,
+      independence: 1,
+      dependsOn: [],
       methods: Array.from({ length: methods }, (_, m) => `m${m + 1}`),
     })),
   }
@@ -71,7 +73,15 @@ function writeCase(tag, { map, coefficient, tolerance, figures, tables, evidence
   writeFileSync(mapPath, JSON.stringify(map, null, 2), 'utf8')
   const computed = computeBudget({ conclusions: map.conclusions, coefficient, tolerance })
   const budget = {
-    conclusions: map.conclusions.map(item => ({ id: item.id, methods: item.methods })),
+    conclusions: map.conclusions.map(item => ({
+      id: item.id,
+      methods: item.methods,
+      // The independence and its derivation edges are part of the argument volume, so
+      // the budget has to carry them; dropping them here would make every fixture look
+      // fully independent.
+      independence: item.independence,
+      dependsOn: item.dependsOn,
+    })),
     evidenceIds,
     coefficient,
     tolerance,
@@ -331,6 +341,156 @@ try {
     check('结论没有论证方式时失败',
       verifyChartBudget(broken.budgetPath, { argumentMapPath: broken.mapPath })
         .problems.some(text => /no argumentation method/.test(text)))
+  }
+
+  // --- 11b. the argument volume is a weighted sum, not a product --------
+  //
+  //   Aquantity = Σ_j Conclusion_I(j) × AMethod_N(j)
+  //
+  // A claim that a material has a given crystal structure is argued by XRD, TEM,
+  // spectroscopy and high-energy XRD refinement together; a corollary of another
+  // conclusion has had part of its argument made upstream, so it counts for less.
+  {
+    const mixed = {
+      conclusions: [
+        // Four independent methods for the structural claim.
+        { id: 'C1', independence: 1.0, methods: ['XRD', 'TEM', '光谱', '高能XRD精修'], dependsOn: [] },
+        // A corollary: two methods, but only 40% of the argument is its own.
+        { id: 'C2', independence: 0.4, methods: ['XRD', 'TEM'], dependsOn: ['C1'] },
+        { id: 'C3', independence: 1.0, methods: ['统计', '对照'], dependsOn: [] },
+      ],
+    }
+    const computed = computeBudget({ conclusions: mixed.conclusions, coefficient: 0.7, tolerance: 0.1 })
+    check('论证量是逐条独立性×方法数的加权和',
+      computed.quantity === 6.8,
+      `${computed.contributions.join('+')} = ${computed.quantity}`)
+    check('逐条贡献 = 独立性 × 方法数',
+      computed.contributions[0] === 4 && computed.contributions[1] === 0.8 && computed.contributions[2] === 2,
+      computed.contributions.join(','))
+    check('朴素乘积会高估，差值被记录下来',
+      computed.naiveQuantity === 8.1 && computed.independenceDiscount === 1.3,
+      `${computed.naiveQuantity} → ${computed.quantity}`)
+    check('平均独立性被报告', computed.averageIndependence === 0.8, String(computed.averageIndependence))
+
+    // The whole point of the factor: splitting one claim into corollaries must not
+    // manufacture argument volume.
+    const padded = {
+      conclusions: [
+        { id: 'C1', independence: 1.0, methods: ['m1', 'm2'], dependsOn: [] },
+        { id: 'C2', independence: 0.1, methods: ['m1'], dependsOn: ['C1'] },
+        { id: 'C3', independence: 0.1, methods: ['m1'], dependsOn: ['C1'] },
+        { id: 'C4', independence: 0.1, methods: ['m1'], dependsOn: ['C1'] },
+      ],
+    }
+    const paddedVolume = computeBudget({ conclusions: padded.conclusions, coefficient: 0.7, tolerance: 0.1 })
+    check('拆出一堆低独立性推论不会抬高论证量',
+      paddedVolume.quantity < paddedVolume.naiveQuantity,
+      `${paddedVolume.quantity} < ${paddedVolume.naiveQuantity}`)
+  }
+
+  // --- 11c. independence must be auditable -----------------------------
+  {
+    const base = mapOf(6, 3)
+    const run = (tag, conclusions, extra = {}) => {
+      const map = { conclusions }
+      const built = writeCase(tag, {
+        map,
+        coefficient: 0.7,
+        tolerance: 0.1,
+        figures: charts('F', 6, evidenceIds),
+        tables: charts('T', 7, evidenceIds),
+        evidenceIds,
+        override: { conclusionCount: conclusions.length, ...extra },
+      })
+      return verifyChartBudget(built.budgetPath, { argumentMapPath: built.mapPath })
+    }
+
+    const missing = run('no-independence', base.conclusions.map(({ independence, ...rest }) => rest))
+    check('省略独立性会失败（不许默默当作 1）',
+      missing.problems.some(text => /declare no independence/.test(text)),
+      JSON.stringify(missing.problems))
+
+    const tooLow = run('independence-low', base.conclusions.map((item, index) => index === 0
+      ? { ...item, independence: 0.01, dependsOn: ['C2'] }
+      : item))
+    check('独立性低于 0.1 会失败',
+      tooLow.problems.some(text => /independence outside/.test(text)),
+      JSON.stringify(tooLow.problems))
+
+    const noEdge = run('derived-without-edge', base.conclusions.map((item, index) => index === 0
+      ? { ...item, independence: 0.5 }
+      : item))
+    check('声明低独立性却不说从哪里派生会失败',
+      noEdge.problems.some(text => /names nothing it derives from/.test(text)),
+      JSON.stringify(noEdge.problems))
+
+    const fullButDerived = run('full-with-edge', base.conclusions.map((item, index) => index === 0
+      ? { ...item, independence: 1, dependsOn: ['C2'] }
+      : item))
+    check('声明完全独立却又给依赖会失败',
+      fullButDerived.problems.some(text => /full independence yet names dependencies/.test(text)),
+      JSON.stringify(fullButDerived.problems))
+
+    const dangling = run('dangling-edge', base.conclusions.map((item, index) => index === 0
+      ? { ...item, independence: 0.5, dependsOn: ['C99'] }
+      : item))
+    check('依赖不存在的结论会失败',
+      dangling.problems.some(text => /unknown id/.test(text)),
+      JSON.stringify(dangling.problems))
+
+    const selfRef = run('self-edge', base.conclusions.map((item, index) => index === 0
+      ? { ...item, independence: 0.5, dependsOn: ['C1'] }
+      : item))
+    check('自称从自己派生会失败',
+      selfRef.problems.some(text => /derives from itself/.test(text)),
+      JSON.stringify(selfRef.problems))
+
+    const cyclic = run('cyclic', base.conclusions.map((item, index) => {
+      if (index === 0) return { ...item, independence: 0.5, dependsOn: ['C2'] }
+      if (index === 1) return { ...item, independence: 0.5, dependsOn: ['C1'] }
+      return item
+    }))
+    check('派生关系成环会失败',
+      cyclic.problems.some(text => /cycle/.test(text)),
+      JSON.stringify(cyclic.problems))
+
+    const duplicate = run('duplicate', [...base.conclusions, { ...base.conclusions[0] }])
+    check('重复的结论 id 会失败',
+      duplicate.problems.some(text => /duplicate conclusion id/.test(text)),
+      JSON.stringify(duplicate.problems))
+  }
+
+  // --- 11d. a derived conclusion cannot be swapped for an independent one ---
+  //
+  // Editing only the independence of a conclusion after the budget was computed has to
+  // fail too, otherwise the hash would match while the arithmetic was built on a
+  // different value.
+  {
+    const derived = {
+      conclusions: [
+        { id: 'C1', independence: 1, methods: ['m1', 'm2', 'm3'], dependsOn: [] },
+        { id: 'C2', independence: 0.5, methods: ['m1', 'm2'], dependsOn: ['C1'] },
+      ],
+    }
+    const built = writeCase('swapped', {
+      map: derived,
+      coefficient: 0.7,
+      tolerance: 0.1,
+      figures: charts('F', 2, evidenceIds),
+      tables: charts('T', 2, evidenceIds),
+      evidenceIds,
+    })
+    const swappedMap = {
+      conclusions: [
+        { id: 'C1', independence: 1, methods: ['m1', 'm2', 'm3'], dependsOn: [] },
+        { id: 'C2', independence: 1, methods: ['m1', 'm2'], dependsOn: [] },
+      ],
+    }
+    writeFileSync(built.mapPath, JSON.stringify(swappedMap, null, 2), 'utf8')
+    const report = verifyChartBudget(built.budgetPath, { argumentMapPath: built.mapPath })
+    check('只改独立性也会被发现（哈希漂移）',
+      report.problems.some(text => /argument map changed/.test(text)),
+      JSON.stringify(report.problems))
   }
 
   // --- 12. the audit surfaces it as a check, not a warning -------------

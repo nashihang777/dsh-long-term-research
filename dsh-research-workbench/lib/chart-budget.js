@@ -3,22 +3,32 @@
  *
  * The rule a report has to satisfy is a proportion, not a fixed number:
  *
- *   Aquantity = Conclusion_N × AMethod_N        (conclusions × argumentation methods)
- *   Charts_N  = k × Aquantity × (1 ± tolerance) (k and tolerance are declared)
- *   Charts_N  = figures + tables
+ *   Aquantity = Σ_j  Conclusion_I(j) × AMethod_N(j)
+ *   Charts_N  = k × Aquantity × (1 ± tolerance)          Charts_N = figures + tables
  *
- * with a floor that the proportion may not talk you out of: at least two figures and
- * two tables. A short report therefore lands on the floor, a long one on the band.
+ * Why the sum rather than conclusions × methods:
+ *
+ *   - `AMethod_N(j)` is how many ways the j-th conclusion is argued. A claim that a
+ *     material has a particular crystal structure is not established by one method —
+ *     XRD, TEM, spectroscopy and high-energy XRD refinement together are the argument.
+ *     So a conclusion argued four ways contributes four units, not one.
+ *   - `Conclusion_I(j)` is that conclusion's independence. A corollary of another
+ *     conclusion has already had part of its argument made for it upstream, so it
+ *     counts for less than 1. Without this factor, splitting one claim into five
+ *     corollaries would multiply the apparent argument volume by five.
+ *
+ * With a floor the proportion may not talk you out of: at least two figures and two
+ * tables. A short report therefore lands on the floor, a long one on the band.
  *
  * Two failure modes this exists to stop:
  *
  *   1. inventing data to hit a ratio — so every chart must name evidence ids, and
  *      those ids must come from the universe the evidence table declares;
- *   2. padding the argument to justify more charts — so the conclusion list is
- *      hashed from the writing stage's ARGUMENT_MAP.json, and a later stage cannot
- *      quietly add conclusions to raise its own chart budget.
+ *   2. padding the argument to justify more charts — so the conclusion list (including
+ *      independences and their dependencies) is hash-bound to the stage that wrote it,
+ *      and a conclusion that discounts its independence must name what it derives from.
  *
- * Nothing here calls a model: it is arithmetic plus a hash.
+ * Nothing here calls a model: it is arithmetic plus a graph walk plus a hash.
  */
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -32,6 +42,12 @@ export const FLOOR_TOTAL = FLOOR_FIGURES + FLOOR_TABLES
 export const COEFFICIENT_RANGE = [0.3, 1.0]
 export const TOLERANCE_RANGE = [0.05, 0.2]
 
+/**
+ * Independence must stay strictly above zero: a conclusion whose argument is entirely
+ * contained in another's is not a conclusion, it is a restatement of one.
+ */
+export const INDEPENDENCE_RANGE = [0.1, 1.0]
+
 function sha256OfFile(path) {
   try {
     return createHash('sha256').update(readFileSync(path)).digest('hex')
@@ -43,6 +59,12 @@ function sha256OfFile(path) {
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const asArray = value => (Array.isArray(value) ? value : [])
 const round1 = value => Math.round(value * 10) / 10
+const round2 = value => Math.round(value * 100) / 100
+
+/** The argumentation methods actually recorded for one conclusion. */
+function methodsOf(conclusion) {
+  return asArray(conclusion?.methods).filter(method => String(method ?? '').trim() !== '')
+}
 
 /**
  * Recompute the budget from its own inputs.
@@ -60,13 +82,27 @@ const round1 = value => Math.round(value * 10) / 10
 export function computeBudget({ conclusions, coefficient, tolerance }) {
   const list = asArray(conclusions)
   const conclusionCount = list.length
-  const methodCounts = list.map(item => asArray(item?.methods).filter(method => String(method ?? '').trim() !== '').length)
+
+  const methodCounts = list.map(item => methodsOf(item).length)
+  // A missing independence is treated as 1 here so the arithmetic still returns a
+  // number; `verifyChartBudget` is what refuses the omission, because silently
+  // assuming full independence is exactly how derived conclusions inflate a budget.
+  const independences = list.map(item => {
+    const value = Number(item?.independence)
+    return Number.isFinite(value) ? value : 1
+  })
+
+  const contributions = list.map((item, index) => round2(independences[index] * methodCounts[index]))
+  const quantity = round1(contributions.reduce((sum, value) => sum + value, 0))
   const totalMethods = methodCounts.reduce((sum, count) => sum + count, 0)
-  // AMethod_N is "how many ways a conclusion gets argued", so it is the average across
-  // conclusions; the per-conclusion detail is kept because an average hides an outlier
-  // conclusion argued five ways next to four argued once.
   const averageMethods = conclusionCount === 0 ? 0 : round1(totalMethods / conclusionCount)
-  const quantity = round1(conclusionCount * averageMethods)
+  const averageIndependence = conclusionCount === 0
+    ? 0
+    : round2(independences.reduce((sum, value) => sum + value, 0) / conclusionCount)
+  // What the old, independence-blind formula would have said. Kept so the discount
+  // that independence removed is visible rather than implied.
+  const naiveQuantity = round1(conclusionCount * averageMethods)
+
   const trimmedCoefficient = Number(coefficient)
   const trimmedTolerance = Number(tolerance)
   const target = Number.isFinite(trimmedCoefficient) ? trimmedCoefficient * quantity : 0
@@ -84,9 +120,14 @@ export function computeBudget({ conclusions, coefficient, tolerance }) {
   return {
     conclusionCount,
     methodCounts,
+    independences,
+    contributions,
     totalMethods,
     averageMethods,
+    averageIndependence,
     quantity,
+    naiveQuantity,
+    independenceDiscount: round1(naiveQuantity - quantity),
     coefficient: trimmedCoefficient,
     tolerance: trimmedTolerance,
     target: round1(target),
@@ -96,6 +137,51 @@ export function computeBudget({ conclusions, coefficient, tolerance }) {
     planned: Math.max(FLOOR_TOTAL, planned),
     floorBound,
   }
+}
+
+/**
+ * Walk the derivation graph and report cycles and dangling references.
+ *
+ * A conclusion that claims independence below 1 says part of its argument was made
+ * elsewhere, so it has to say where. Without the edge, the discount is an assertion
+ * rather than a fact and nobody can check it.
+ */
+export function inspectDependencies(conclusions) {
+  const problems = []
+  const byId = new Map()
+  for (const item of asArray(conclusions)) {
+    const id = String(item?.id ?? '')
+    if (id === '') continue
+    if (byId.has(id)) problems.push(`duplicate conclusion id: ${id}`)
+    byId.set(id, item)
+  }
+  const edges = new Map()
+  for (const [id, item] of byId.entries()) {
+    const independence = Number(item?.independence)
+    const dependsOn = asArray(item?.dependsOn).map(value => String(value)).filter(Boolean)
+    if (dependsOn.includes(id)) problems.push(`conclusion ${id} derives from itself`)
+    const unknown = dependsOn.filter(target => !byId.has(target))
+    if (unknown.length > 0) problems.push(`conclusion ${id} derives from unknown id(s): ${unknown.slice(0, 4).join(', ')}`)
+    if (Number.isFinite(independence) && independence < 1 && dependsOn.filter(target => byId.has(target)).length === 0) {
+      problems.push(`conclusion ${id} claims independence ${independence} but names nothing it derives from`)
+    }
+    if (Number.isFinite(independence) && independence === 1 && dependsOn.length > 0) {
+      problems.push(`conclusion ${id} claims full independence yet names dependencies: ${dependsOn.slice(0, 4).join(', ')}`)
+    }
+    edges.set(id, dependsOn.filter(target => byId.has(target)))
+  }
+  // Depth-first cycle detection over the derivation edges.
+  const state = new Map()
+  const visit = id => {
+    const status = state.get(id)
+    if (status === 'done') return
+    if (status === 'open') { problems.push(`derivation cycle through conclusion ${id}`); return }
+    state.set(id, 'open')
+    for (const target of edges.get(id) ?? []) visit(target)
+    state.set(id, 'done')
+  }
+  for (const id of edges.keys()) visit(id)
+  return { problems: [...new Set(problems)], ids: [...byId.keys()] }
 }
 
 /**
@@ -123,10 +209,29 @@ export function verifyChartBudget(budgetPath, { argumentMapPath = null } = {}) {
 
   // --- the declared inputs must be usable --------------------------------
   if (conclusions.length === 0) problems.push('no conclusions recorded; a chart budget needs the argument it illustrates')
-  const emptyMethods = conclusions.filter(item => asArray(item?.methods).length === 0)
-  if (emptyMethods.length > 0) {
-    problems.push(`${emptyMethods.length} conclusion(s) record no argumentation method: ${emptyMethods.slice(0, 4).map(item => String(item?.id ?? '?')).join(', ')}`)
+
+  const noMethods = conclusions.filter(item => methodsOf(item).length === 0)
+  if (noMethods.length > 0) {
+    problems.push(`${noMethods.length} conclusion(s) record no argumentation method: ${noMethods.slice(0, 4).map(item => String(item?.id ?? '?')).join(', ')}`)
   }
+
+  // Independence is what makes the sum meaningful, so an omission is a failure and not
+  // a default: assuming 1 would let a page of corollaries claim a full report's worth of
+  // argument volume.
+  const missingIndependence = conclusions.filter(item => !Number.isFinite(Number(item?.independence)))
+  if (missingIndependence.length > 0) {
+    problems.push(`${missingIndependence.length} conclusion(s) declare no independence: ${missingIndependence.slice(0, 4).map(item => String(item?.id ?? '?')).join(', ')}`)
+  }
+  const outOfRange = conclusions.filter(item => {
+    const value = Number(item?.independence)
+    return Number.isFinite(value) && (value < INDEPENDENCE_RANGE[0] || value > INDEPENDENCE_RANGE[1])
+  })
+  if (outOfRange.length > 0) {
+    problems.push(`independence outside ${INDEPENDENCE_RANGE[0]}–${INDEPENDENCE_RANGE[1]}: ${outOfRange.slice(0, 4).map(item => `${item?.id ?? '?'}=${item?.independence}`).join(', ')}`)
+  }
+
+  const dependency = inspectDependencies(conclusions)
+  problems.push(...dependency.problems)
 
   const coefficient = Number(budget.coefficient)
   const tolerance = Number(budget.tolerance)
@@ -143,6 +248,7 @@ export function verifyChartBudget(budgetPath, { argumentMapPath = null } = {}) {
   for (const [field, actual] of [
     ['conclusionCount', computed.conclusionCount],
     ['averageMethods', computed.averageMethods],
+    ['averageIndependence', computed.averageIndependence],
     ['quantity', computed.quantity],
     ['charts', computed.planned],
   ]) {
@@ -173,6 +279,9 @@ export function verifyChartBudget(budgetPath, { argumentMapPath = null } = {}) {
   if (computed.floorBound) {
     notes.push(`floor in charge: k×Aquantity = ${computed.target} is below the floor ${FLOOR_TOTAL}`)
   }
+  if (computed.independenceDiscount > 0) {
+    notes.push(`independence discount: ${computed.naiveQuantity} → ${computed.quantity} (${computed.independenceDiscount} units removed by low-independence conclusions)`)
+  }
 
   // --- no invented data: every chart points at real evidence ------------
   for (const chart of [...figures, ...tables]) {
@@ -199,10 +308,11 @@ export function verifyChartBudget(budgetPath, { argumentMapPath = null } = {}) {
     }
     try {
       const map = JSON.parse(readFileSync(argumentMapPath, 'utf8'))
-      const mapConclusions = asArray(map?.conclusions).map(item => String(item?.id ?? ''))
-      const budgetConclusions = conclusions.map(item => String(item?.id ?? ''))
+      const signature = item => `${String(item?.id ?? '')}:${Number(item?.independence ?? NaN)}`
+      const mapConclusions = asArray(map?.conclusions).map(signature)
+      const budgetConclusions = conclusions.map(signature)
       if (mapConclusions.join('|') !== budgetConclusions.join('|')) {
-        problems.push('the chart budget concludes differently from the stage that wrote the argument')
+        problems.push('the chart budget concludes differently from the stage that wrote the argument (ids or independences differ)')
       }
     } catch (error) {
       problems.push(`argument map unreadable: ${String(error?.message ?? error)}`)
