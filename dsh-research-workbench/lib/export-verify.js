@@ -139,6 +139,17 @@ export function verifyExportBundle(manifestPath) {
   const files = Array.isArray(manifest.files) ? manifest.files : []
   if (files.length === 0) problems.push('manifest lists no files')
 
+  // --- deliverables belong in the project folder, not in `.research/` ----
+  //
+  // `.research/` is the working record: ledgers, logs, verdicts, intermediate
+  // drafts. The finished report is what the user opens, so it goes beside it in the
+  // folder the user chose. A report buried one directory down is a report the user
+  // will not find.
+  const insideWorkdir = files.filter(entry => /[\\/]\.research[\\/]/.test(String(entry?.path ?? '')))
+  if (insideWorkdir.length > 0) {
+    problems.push(`${insideWorkdir.length} deliverable(s) were written inside .research/ instead of the project folder: ${insideWorkdir.slice(0, 3).map(entry => basename(String(entry.path))).join(', ')}`)
+  }
+
   // --- every listed file must exist and match the manifest ---------------
   const variants = new Map()
   for (const entry of files) {

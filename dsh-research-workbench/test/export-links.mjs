@@ -18,7 +18,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { auditStage } from '../lib/audit.js'
 import { countTexHref, verifyExportBundle } from '../lib/export-verify.js'
 import { probeCapabilities } from '../lib/validator.js'
@@ -248,6 +248,33 @@ try {
     check('退化包在审计里是 fail', badCheck?.status === 'fail', JSON.stringify(badCheck))
     check('fail 会让整个审计不通过', badAudit.ok === false)
     check('失败信息点名 docx', /docx has 0 links/.test(String(badCheck?.detail ?? '')), String(badCheck?.detail))
+  }
+
+  // --- 5b. deliverables belong beside .research, not inside it ---------
+  //
+  // `.research/` is the working record; the finished report is what the user opens, so
+  // it goes in the folder the user chose. A report buried one directory down is a
+  // report the user will not find.
+  {
+    const strayed = JSON.parse(JSON.stringify(good.manifest))
+    for (const entry of strayed.files) {
+      entry.path = join(good.root, '.research', basename(entry.path))
+    }
+    // The files still exist at their real places; only the recorded paths moved, which
+    // is exactly what happens when an export stage writes into `.research/`.
+    const dirPath = join(good.root, '.research')
+    mkdirSync(dirPath, { recursive: true })
+    for (const entry of strayed.files) {
+      writeFileSync(entry.path, readFileSync(join(good.root, basename(entry.path))))
+    }
+    const path = join(dir, 'inside-research.json')
+    strayed.files = strayed.files.map(entry => ({ ...entry, sha256: sha256(entry.path), bytes: statSync(entry.path).size }))
+    writeFileSync(path, JSON.stringify(strayed), 'utf8')
+    const report = verifyExportBundle(path)
+    check('成品写在 .research 里时失败', report.ok === false, JSON.stringify(report.problems))
+    check('失败原因点名交付位置',
+      report.problems.some(text => /inside \.research/.test(text)),
+      JSON.stringify(report.problems))
   }
 
   // --- 6. stages without a manifest are untouched ----------------------

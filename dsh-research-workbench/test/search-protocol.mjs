@@ -43,7 +43,11 @@ const CHANNELS = ['openalex', 'arxiv', 'crossref', 'cnki', 'web']
 /** A plan that satisfies every coverage rule. */
 function goodPlan(overrides = {}) {
   return {
-    version: 1,
+    version: 2,
+    // A run begins either fresh or as a supplement to an earlier corpus, and the user
+    // picks which before the first query.
+    mode: 'fresh',
+    userChoice: true,
     topic: '人工智能 + 稀土',
     timeWindow: { from: '2021-01-01', to: '2026-12-08' },
     channels: CHANNELS,
@@ -63,14 +67,16 @@ function goodPlan(overrides = {}) {
 
 /** A log that plateaus in its last three queries. */
 function goodLog() {
+  // reviewed / offTopic are what make "saturated" mean "exhausted AND on topic"; the
+  // rates here stay around 5% so the corpus passes the purity gate.
   return [
-    { queryId: 'Q01', batch: 1, strategy: 'concept-intersection', channel: 'openalex', hits: 1397, uniqueNew: 1397, at: '2026-12-08T13:41:00+08:00' },
-    { queryId: 'Q02', batch: 2, strategy: 'synonym-expansion', channel: 'openalex', hits: 310, uniqueNew: 190, at: '2026-12-08T13:42:00+08:00' },
-    { queryId: 'Q03', batch: 3, strategy: 'enumeration', channel: 'crossref', hits: 120, uniqueNew: 64, at: '2026-12-08T13:43:00+08:00' },
-    { queryId: 'Q04', batch: 4, strategy: 'citation-chaining', channel: 'openalex', hits: 90, uniqueNew: 24, at: '2026-12-08T13:44:00+08:00' },
-    { queryId: 'Q05', batch: 5, strategy: 'author-institution', channel: 'openalex', hits: 60, uniqueNew: 11, at: '2026-12-08T13:45:00+08:00' },
-    { queryId: 'Q06', batch: 6, strategy: 'language-split', channel: 'cnki', hits: 40, uniqueNew: 8, at: '2026-12-08T13:46:00+08:00' },
-    { queryId: 'Q07', batch: 7, strategy: 'review-trawl', channel: 'openalex', hits: 30, uniqueNew: 3, at: '2026-12-08T13:47:00+08:00' },
+    { queryId: 'Q01', batch: 1, strategy: 'concept-intersection', channel: 'openalex', hits: 1397, uniqueNew: 1397, reviewed: 200, offTopic: 12, at: '2026-12-08T13:41:00+08:00' },
+    { queryId: 'Q02', batch: 2, strategy: 'synonym-expansion', channel: 'openalex', hits: 310, uniqueNew: 190, reviewed: 120, offTopic: 6, at: '2026-12-08T13:42:00+08:00' },
+    { queryId: 'Q03', batch: 3, strategy: 'enumeration', channel: 'crossref', hits: 120, uniqueNew: 64, reviewed: 80, offTopic: 4, at: '2026-12-08T13:43:00+08:00' },
+    { queryId: 'Q04', batch: 4, strategy: 'citation-chaining', channel: 'openalex', hits: 90, uniqueNew: 24, reviewed: 60, offTopic: 2, at: '2026-12-08T13:44:00+08:00' },
+    { queryId: 'Q05', batch: 5, strategy: 'author-institution', channel: 'openalex', hits: 60, uniqueNew: 11, reviewed: 40, offTopic: 2, at: '2026-12-08T13:45:00+08:00' },
+    { queryId: 'Q06', batch: 6, strategy: 'language-split', channel: 'cnki', hits: 40, uniqueNew: 8, reviewed: 30, offTopic: 1, at: '2026-12-08T13:46:00+08:00' },
+    { queryId: 'Q07', batch: 7, strategy: 'review-trawl', channel: 'openalex', hits: 30, uniqueNew: 3, reviewed: 20, offTopic: 1, at: '2026-12-08T13:47:00+08:00' },
   ]
 }
 
@@ -213,14 +219,14 @@ try {
 
   // --- 8. an unplanned query must be marked exploratory -------------
   {
-    const log = [...goodLog(), { queryId: 'QX', batch: 8, strategy: 'synonym-expansion', channel: 'openalex', hits: 5, uniqueNew: 1, at: '2026-12-08T13:50:00+08:00' }]
+    const log = [...goodLog(), { queryId: 'QX', batch: 8, strategy: 'synonym-expansion', channel: 'openalex', hits: 5, uniqueNew: 1, reviewed: 5, offTopic: 0, at: '2026-12-08T13:50:00+08:00' }]
     const built = writeCase('unmarked', { log })
     check('未经申报的临时检索失败',
       verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
         .problems.some(text => /not in the frozen plan/.test(text)))
   }
   {
-    const log = [...goodLog(), { queryId: 'QX', batch: 8, strategy: 'synonym-expansion', channel: 'openalex', hits: 5, uniqueNew: 1, at: '2026-12-08T13:50:00+08:00', exploratory: true }]
+    const log = [...goodLog(), { queryId: 'QX', batch: 8, strategy: 'synonym-expansion', channel: 'openalex', hits: 5, uniqueNew: 1, reviewed: 5, offTopic: 0, at: '2026-12-08T13:50:00+08:00', exploratory: true }]
     const built = writeCase('marked', { log })
     const report = verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
     check('标注 exploratory 的临时检索被接受', report.ok === true, JSON.stringify(report.problems))
@@ -339,11 +345,164 @@ try {
     const changed = writeCase('supersede-no-reason', { plan })
     check('替换旧方案却不说理由时失败',
       verifyRetrievalProtocol({ protocolPath: changed.protocolPath, logPath: changed.logPath })
-        .problems.some(text => /supersedes an earlier one but gives no reason/.test(text)))
+        .problems.some(text => /must say why it starts over/.test(text)))
 
     const withReason = writePlanWithReason()
     check('写明理由的替换被接受',
       verifyRetrievalProtocol({ protocolPath: withReason.protocolPath, logPath: withReason.logPath }).ok === true)
+  }
+
+  // --- 13b. the run mode is the user's decision, recorded not assumed ---
+  {
+    const noMode = goodPlan({ mode: undefined, userChoice: undefined })
+    const built = writeCase('no-mode', { plan: noMode })
+    const report = verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+    check('没记录运行模式时失败', report.ok === false)
+    check('失败原因点明模式由用户决定',
+      report.problems.some(text => /not one of fresh, reuse/.test(text)),
+      JSON.stringify(report.problems))
+
+    const notChosen = goodPlan({ userChoice: undefined })
+    const noChoice = writeCase('no-choice', { plan: notChosen })
+    check('没记录用户做过选择时失败',
+      verifyRetrievalProtocol({ protocolPath: noChoice.protocolPath, logPath: noChoice.logPath })
+        .problems.some(text => /does not record that the user chose/.test(text)))
+  }
+
+  // --- 13c. a reuse run must grow the corpus it continues --------------
+  {
+    const plan = goodPlan({
+      mode: 'reuse',
+      reusedFrom: join(dir, 'earlier-project', '.research', 'RETRIEVAL_PROTOCOL.json'),
+      base: { uniqueCount: 1500, protocolSha256: 'a'.repeat(64) },
+    })
+    // 1697 unique after dedupe is a net gain over 1500, so this passes.
+    const grown = writeCase('reuse-grown', { plan })
+    const grownReport = verifyRetrievalProtocol({
+      protocolPath: grown.protocolPath,
+      logPath: grown.logPath,
+      dedupePath: grown.dedupePath,
+    })
+    check('沿用后语料变大时通过', grownReport.ok === true, JSON.stringify(grownReport.problems))
+    check('报告了净增条数',
+      grownReport.notes.some(text => /net gain: 197/.test(text)),
+      JSON.stringify(grownReport.notes))
+
+    // A "reuse" whose corpus shrank lost the earlier data — refuse it.
+    const shrunk = writeCase('reuse-shrunk', {
+      plan: goodPlan({
+        mode: 'reuse',
+        reusedFrom: '/earlier/.research/RETRIEVAL_PROTOCOL.json',
+        base: { uniqueCount: 5000, protocolSha256: 'b'.repeat(64) },
+      }),
+    })
+    const shrunkReport = verifyRetrievalProtocol({
+      protocolPath: shrunk.protocolPath,
+      logPath: shrunk.logPath,
+      dedupePath: shrunk.dedupePath,
+    })
+    check('沿用后语料反而变小时失败',
+      shrunkReport.problems.some(text => /reuse run shrank the corpus/.test(text)),
+      JSON.stringify(shrunkReport.problems))
+
+    const noBase = writeCase('reuse-no-base', {
+      plan: goodPlan({ mode: 'reuse', reusedFrom: '/earlier/.research/RETRIEVAL_PROTOCOL.json' }),
+    })
+    check('沿用却没记基础语料时失败',
+      verifyRetrievalProtocol({ protocolPath: noBase.protocolPath, logPath: noBase.logPath })
+        .problems.some(text => /must record the earlier corpus/.test(text)))
+  }
+
+  // --- 13d. off-topic control: one drifting query must be rewritten ----
+  {
+    // A query that was two-thirds off-topic and named no replacement is a broken
+    // query left in the corpus.
+    const log = goodLog().map(row => row.queryId === 'Q03' ? { ...row, reviewed: 60, offTopic: 40 } : row)
+    const built = writeCase('drift-unrewritten', { log })
+    const report = verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+    check('单条跑题率过高却没改写时失败', report.ok === false)
+    check('失败原因要求改写检索式',
+      report.problems.some(text => /must name the revised query/.test(text)),
+      JSON.stringify(report.problems))
+  }
+  {
+    // Rewritten, and the replacement exists: accepted, and the original is excluded
+    // from the purity rate.
+    const log = goodLog().map(row => row.queryId === 'Q03'
+      ? { ...row, reviewed: 60, offTopic: 40, revisedBy: 'Q03b' }
+      : row)
+    log.push({ queryId: 'Q03b', batch: 8, strategy: 'enumeration', channel: 'crossref', hits: 70, uniqueNew: 22, reviewed: 50, offTopic: 3, at: '2026-12-08T13:48:00+08:00' })
+    const built = writeCase('drift-rewritten', { log, plan: goodPlan({ queries: [...goodPlan().queries, { id: 'Q03b', strategy: 'enumeration', channel: 'crossref', expr: 'narrowed' }] }) })
+    const report = verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+    check('改写后通过的检索被接受', report.ok === true, JSON.stringify(report.problems))
+    check('被改写的查询不参与纯度计算',
+      report.saturation.revisedQueries === 1 && report.saturation.purityReached === true,
+      JSON.stringify({ revised: report.saturation.revisedQueries, rate: report.saturation.overallOffTopicRate }))
+  }
+  {
+    const log = goodLog().map(row => row.queryId === 'Q03'
+      ? { ...row, reviewed: 60, offTopic: 40, revisedBy: 'Q-nope' }
+      : row)
+    const built = writeCase('drift-ghost', { log })
+    check('改写指向不存在的检索式时失败',
+      verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+        .problems.some(text => /but that query never ran/.test(text)))
+  }
+  {
+    const log = goodLog().map(row => {
+      if (row.queryId === 'Q03') return { ...row, reviewed: 60, offTopic: 40, revisedBy: 'Q04' }
+      if (row.queryId === 'Q04') return { ...row, reviewed: 60, offTopic: 40, revisedBy: 'Q05' }
+      return row
+    })
+    const built = writeCase('drift-chain', { log })
+    check('改写链套娃时失败',
+      verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+        .problems.some(text => /itself replaced/.test(text)))
+  }
+
+  // --- 13e. the second stopping condition: purity ---------------------
+  {
+    // Novelty plateaus perfectly, but the corpus is a quarter off-topic: "nothing new
+    // on topic" is not "nothing new because we drifted away".
+    const log = goodLog().map((row, index) => index < 4
+      ? { ...row, reviewed: 100, offTopic: 30 }
+      : row)
+    const s = computeSaturation({ queries: log })
+    check('新颖性达标但跑题率超标时不算饱和',
+      s.noveltyReached === true && s.purityReached === false && s.saturated === false,
+      JSON.stringify({ novelty: s.noveltyReached, purity: s.purityReached, rate: s.overallOffTopicRate }))
+
+    const built = writeCase('impure', { log })
+    const report = verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+    check('纯度过低时整体不通过', report.ok === false)
+    check('失败原因给出跑题率与上限',
+      report.problems.some(text => /not saturated on purity/.test(text)),
+      JSON.stringify(report.problems))
+  }
+
+  // --- 13f. a log without the off-topic judgement is unusable ---------
+  {
+    const log = goodLog().map(({ reviewed, offTopic, ...rest }) => rest)
+    const built = writeCase('no-judgement', { log })
+    const report = verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+    check('日志没有跑题判定时失败', report.ok === false)
+    check('失败原因说明跑题率算不出来',
+      report.problems.some(text => /records no reviewed count/.test(text)),
+      JSON.stringify(report.problems))
+  }
+  {
+    const log = goodLog().map(row => row.queryId === 'Q02' ? { ...row, reviewed: 0, offTopic: 0 } : row)
+    const built = writeCase('zero-reviewed', { log })
+    check('reviewed 为 0 时失败',
+      verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+        .problems.some(text => /reviewed no items/.test(text)))
+  }
+  {
+    const log = goodLog().map(row => row.queryId === 'Q02' ? { ...row, reviewed: 10, offTopic: 20 } : row)
+    const built = writeCase('offtopic-over-reviewed', { log })
+    check('跑题数超过判定数时失败',
+      verifyRetrievalProtocol({ protocolPath: built.protocolPath, logPath: built.logPath })
+        .problems.some(text => /off-topic of/.test(text)))
   }
 
   // --- 14. progress is reportable -----------------------------------
@@ -406,7 +565,7 @@ try {
 }
 
 function writePlanWithReason() {
-  const plan = goodPlan({ supersedes: 'abc123', supersedesReason: '首轮漏了中文库，补上 language-split 一路' })
+  const plan = goodPlan({ mode: 'fresh', supersedes: 'abc123', supersedesReason: '首轮漏了中文库，补上 language-split 一路' })
   return writeCase('supersede-with-reason', { plan })
 }
 

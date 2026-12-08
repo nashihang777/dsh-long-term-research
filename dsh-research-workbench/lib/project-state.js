@@ -162,12 +162,42 @@ export function writeBrief(task, dir) {
     }
     lines.push('')
   }
+  // The retrieval mode is a user decision, so the first stage reads it here rather
+  // than deciding for itself whether to continue an earlier corpus.
+  const retrieval = task?.retrieval
+  if (retrieval !== null && typeof retrieval === 'object') {
+    const mode = String(retrieval.mode ?? 'fresh')
+    lines.push('## 检索运行模式（用户选定，不得更改）', '')
+    if (mode === 'reuse') {
+      lines.push(
+        `- 模式：**沿用并补充**（reuse）`,
+        `- 沿用的方案：\`${String(retrieval.reusedFrom ?? '')}\``,
+        `- 已有语料：${Number(retrieval.base?.uniqueCount ?? 0)} 条；旧方案 sha256：\`${String(retrieval.base?.protocolSha256 ?? '')}\``,
+        '',
+        '本轮**原样保留**已有检索式与 `.research/EVIDENCE.json`，只把时间窗 `to` 推到今天并追加新的补充检索式；',
+        '去重后的总量不得小于上一轮的条数（只能涨不能跌），并在方案里记 `mode: "reuse"`、`userChoice: true`、`reusedFrom` 与 `base`。',
+        '',
+      )
+    } else {
+      lines.push(
+        '- 模式：**新建调研**（fresh）',
+        '',
+        '本轮从头开始，不并入项目里已有的旧语料；',
+      )
+      if (String(retrieval.supersedes ?? '') !== '') {
+        lines.push(
+          `旧方案 sha256：\`${String(retrieval.supersedes)}\`，用 \`supersedes\` 记下并以 \`supersedesReason\` 写明「${String(retrieval.supersedesReason ?? '')}」。`,
+        )
+      }
+      lines.push('', '方案里记 `mode: "fresh"`、`userChoice: true`。', '')
+    }
+  }
   lines.push(
     '## 给第一个环节的要求',
     '',
     '1. 先读这份简报，把它当作本环节的输入契约；',
     '2. 简报里缺失的必填信息，先向用户确认，不要凭空假设或自行补全；',
-    '3. 本环节产出的文件写到本目录（`.research/`）或简报指定的路径下，并在摘要里写明写到了哪里；',
+    '3. 中间产物写到 `.research/`；**最终交付物（报告正文与导出成品）写到项目根目录，即 `.research/` 外面**，并在摘要里写明写到了哪里；',
     '4. 不要因为缺少某个可选信息就降低验收标准。',
     '',
   )

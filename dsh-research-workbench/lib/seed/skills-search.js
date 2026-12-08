@@ -14,17 +14,17 @@ export const SKILLS = [
 一次性摸清方向现状，让每条证据可追溯、可复现，并且能回答「你怎么知道没漏」。先读 rh-search-protocol：本环节按它执行多式检索、饱和判定与去重合并。
 
 ## 输入契约
-研究问题、关键词与同义词、时间窗、数量下限（默认 15）、目标会场。
-作为工作流第一个环节时，输入来自 .research/BRIEF.md；缺的必填项先向用户确认，不要凭空假设或自行补全。
+研究问题、关键词与同义词、时间窗、数量下限（默认 15）、目标会场，以及**用户在任务创建时选定的运行模式**（reuse 沿用并补充 / fresh 新建）。作为工作流第一个环节时，输入来自 .research/BRIEF.md；缺的必填项先向用户确认，不要凭空假设或自行补全。运行模式是用户的选择，不许在运行中改动。
 
 ## 步骤
-1. 先查项目文件夹里是否已有 .research/RETRIEVAL_PROTOCOL.json。有就原样沿用（只把时间窗 to 推到今天，记 reusedFrom），没有就新写一份并冻结；
+1. 按 BRIEF 里记的运行模式开工：reuse 就读取已有 RETRIEVAL_PROTOCOL.json 与 EVIDENCE.json，原样保留已有检索式与语料，只把时间窗 to 推到今天并追加补充检索式，记 reusedFrom 与 base；fresh 就新写一份方案，项目里若有旧方案则用 supersedes 记旧版哈希并写明「用户选择新建」；
 2. 按 rh-search-protocol 的七类策略组织检索式：概念交叉定核心，同义词扩命中，枚举覆盖对象，引文追溯从三篇种子文献向前向后走，作者与机构维度反查其全部产出，中文库单列一路，综述回溯顺着参考文献回原始文献；
-3. 执行检索，逐条写进 SEARCH_LOG.jsonl：queryId、批次、策略、通道、hits、uniqueNew、取回时间、URL；
-4. 加到饱和为止：最后三条检索式各自的 uniqueNew 低于最终去重总量的 5%；不饱和就加新策略，不许把同义词再凑三遍；
-5. 去重与合并，写 DEDUPE.json：先按 DOI／arXiv id 精确去重，再按 preprint-published 合并预印本与正式版（保留正式版为主条目）、按 normalized-title-year 合并换过标题的同一篇；每组给成员、主条目、规则与理由；
-6. 冲突字段（年份、题名、作者、venue）并列记差异，不静默取其一；
-7. 收尾登记知识库：若存在 research-wiki/，把纳入的论文按 papers 条目登记，同源条目只追加版本；知识库不存在时 warn-and-skip，不影响证据表产出。
+3. 执行检索，逐条写进 SEARCH_LOG.jsonl：queryId、批次、策略、通道、hits、uniqueNew、reviewed、offTopic、取回时间、URL；
+4. 每条检索式都做跑题校验：抽样判一遍命中文献是否真跟主题相关，记 reviewed 与 offTopic；单条跑题率超过 50% 说明该检索式有大问题，必须改写并用 revisedBy 指向新式；
+5. 加到饱和为止，且**两个条件同时成立**：最后三条检索式各自的 uniqueNew 低于最终去重总量的 5%，同时经改写后留下的检索式合并跑题率不高于 15%；不饱和就加新策略，不许把同义词再凑三遍；
+6. 去重与合并，写 DEDUPE.json：先按 DOI／arXiv id 精确去重，再按 preprint-published 合并预印本与正式版（保留正式版为主条目）、按 normalized-title-year 合并换过标题的同一篇；每组给成员、主条目、规则与理由；
+7. 冲突字段（年份、题名、作者、venue）并列记差异，不静默取其一；
+8. 收尾登记知识库：若存在 research-wiki/，把纳入的论文按 papers 条目登记，同源条目只追加版本；知识库不存在时 warn-and-skip，不影响证据表产出。
 
 ## 产物
 RETRIEVAL_PROTOCOL.json、SEARCH_LOG.jsonl、DEDUPE.json、EVIDENCE.json（去重后的证据表）、冲突差异表、证据缺口说明。
@@ -32,10 +32,10 @@ RETRIEVAL_PROTOCOL.json、SEARCH_LOG.jsonl、DEDUPE.json、EVIDENCE.json（去�
 ## 验收断言
 - 检索方案不少于 6 条检索式、不少于 4 类策略、不少于 2 个通道，方案有时间窗与 sha256；沿用旧方案时记了 reusedFrom；
 - 计划里每条查询都在日志里跑过，缺一条即不通过；计划外临时检索标了 exploratory 且不超过总数 20%；
-- 已证明饱和：最后三条检索式各自的 uniqueNew 都低于最终去重总量的 5%；
-- 去重算式自洽：rawCount − uniqueCount = Σ(每组成员数 − 1)，每组有规则与理由，同一成员不跨组；
-- 去重后条目不少于 15 条，缺额有书面说明；每条含来源 URL 或 DOI 与检索时间；
-- 同一 DOI 或 arXiv id 在证据表中只出现一次；冲突字段在差异表中有两值并列记录。
+- 运行模式与 BRIEF 里用户所选一致且记了 userChoice:true；reuse 时保留已有语料并记 reusedFrom 与 base，去重后总量不小于 base.uniqueCount；fresh 时旧方案被 supersedes 记录并写明理由；
+- 已证明饱和，两个条件同时成立：最后三条检索式各自的 uniqueNew 都低于最终去重总量的 5%，且经改写后留下的检索式合并跑题率不高于 15%；每条日志都有 reviewed>0 与 offTopic，单条跑题率超过 50% 的都改写了并用 revisedBy 指向新式；
+- 去重算式自洽：rawCount − uniqueCount = Σ(每组成员数 − 1)，每组有规则与理由、同一成员不跨组；
+- 去重后条目不少于 15 条，缺额有书面说明；每条含来源 URL 或 DOI 与检索时间；同一 DOI 或 arXiv id 在证据表中只出现一次，冲突字段在差异表中有两值并列记录。
 
 ## 可选配套
 - 要按主题、作者或分类批量拉预印本并出可比摘要表：调 rh-arxiv。
@@ -487,7 +487,7 @@ arXiv id 或论文 URL、关注点（方法或结论）。
 4. 按标题与核心做法去重，合并近似重复项；
 5. 交交叉评审取分歧最大的两条补细节；
 6. 对排序靠前的候选跑最小试跑：预估耗时超过 2 小时的不跑、只标「需人工评估」；单个试跑硬超时 3 小时即杀掉并收部分结果；并行不超过 3 个；累计超过 8 GPU 小时即停掉剩余试跑并说明；试跑结果无论正负都写进试跑记录；
-7. 收尾登记知识库：若存在 research-wiki/，把候选与入选想法登记为 idea 条目并连到出处论文；知识库不存在时 warn-and-skip，不影响候选产出。
+8. 收尾登记知识库：若存在 research-wiki/，把候选与入选想法登记为 idea 条目并连到出处论文；知识库不存在时 warn-and-skip，不影响候选产出。
 
 ## 产物
 候选清单、排序表、PILOT_LOG.md（试跑记录：候选、预算估计、实际耗时、是否超限放弃、结果信号）、评审意见。

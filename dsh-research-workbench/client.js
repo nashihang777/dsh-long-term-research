@@ -1413,6 +1413,11 @@ window.__ModuleLoader__.load({
       const [wlName, setWlName] = useState('')
       const [saveAs, setSaveAs] = useState(true)
       const [contracts, setContracts] = useState({ review: '', acceptance: '', exit: '' })
+      // What an earlier run in this folder left behind, and what the user wants to do
+      // about it. Resuming and restarting are different research acts, so this is a
+      // button the user presses, never something the run decides for them.
+      const [protocol, setProtocol] = useState(null)
+      const [retrieval, setRetrieval] = useState(start.retrieval?.mode ?? '')
       const [busy, setBusy] = useState(false)
 
       const chosen = data.workflows.find(workflow => workflow.id === workflowId)
@@ -1424,8 +1429,12 @@ window.__ModuleLoader__.load({
         .filter(definition => definition.required === true)
         .filter(definition => String(entry[definition.key] ?? '').trim() === '')
         .map(definition => definition.label), [entryDefs, entry])
+      // An existing corpus makes the choice mandatory: the run cannot silently continue
+      // someone else's data, and cannot silently throw it away either.
+      const retrievalChosen = protocol === null || protocol.exists !== true
+        || retrieval === 'reuse' || retrieval === 'fresh'
       const canGoNext = step === 0
-        ? ready
+        ? ready && retrievalChosen
         : (step === 1
           ? (mode === 'builtin'
             ? (chosen !== undefined && entryMissing.length === 0)
@@ -1450,11 +1459,44 @@ window.__ModuleLoader__.load({
         return () => { cancelled = true }
       }, [folder])
 
+      // Ask the folder whether it already has a retrieval protocol. The answer decides
+      // whether the wizard shows the two buttons at all.
+      useEffect(() => {
+        const target = folder.trim()
+        if (target === '') { setProtocol(null); setRetrieval(''); return }
+        let cancelled = false
+        ;(async () => {
+          try {
+            const result = await apiPost('project.protocol', { folder: target })
+            if (cancelled) return
+            if (result.exists === true) {
+              setProtocol(result)
+              // A new folder means a new decision; an existing choice for the *same*
+              // folder is kept through re-renders but not carried to another folder.
+              setRetrieval(current => (current === 'reuse' || current === 'fresh') && protocol !== null ? current : '')
+            } else {
+              setProtocol(null)
+              setRetrieval('')
+            }
+          } catch {
+            if (!cancelled) { setProtocol(null); setRetrieval('') }
+          }
+        })()
+        return () => { cancelled = true }
+        // `protocol` is intentionally not a dependency: it is written by this effect.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [folder])
+
       const submit = useCallback(async () => {
         setBusy(true)
         try {
+          // Sent for every mode so the server can refuse an ambiguous start over an
+          // existing corpus instead of guessing.
+          const retrievalChoice = protocol !== null && protocol.exists === true
+            ? { mode: retrieval }
+            : { mode: 'fresh' }
           const payload = mode === 'builtin'
-            ? { name: name.trim(), folder: folder.trim(), workflowId, entry }
+            ? { name: name.trim(), folder: folder.trim(), workflowId, entry, retrieval: retrievalChoice }
             : (mode === 'file'
               // A project workflow also accepts the user's contract edits: its DSL
               // supplies the chain, the user may tighten the three contracts.
@@ -1464,6 +1506,7 @@ window.__ModuleLoader__.load({
                 workflowFile: projectFile.path,
                 entry,
                 contracts,
+                retrieval: retrievalChoice,
               }
               : {
                 name: name.trim(),
@@ -1473,6 +1516,7 @@ window.__ModuleLoader__.load({
                 entry,
                 contracts,
                 saveWorkflow: saveAs,
+                retrieval: retrievalChoice,
               })
           const result = await apiPost('task.create', payload)
           toast(T('toast.taskCreated'))
@@ -1482,7 +1526,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [name, folder, mode, workflowId, projectFile, entry, skillKeys, wlName, contracts, saveAs, toast, onCreated])
+      }, [name, folder, mode, workflowId, projectFile, entry, skillKeys, wlName, contracts, saveAs, toast, onCreated, protocol, retrieval])
 
       return h(Modal, {
         title: T('wizard.title'),
@@ -1503,7 +1547,34 @@ window.__ModuleLoader__.load({
           h(Field, { label: T('wizard.name') }, h('input', { className: 'rw-input', value: name, onChange: event => setName(event.target.value), placeholder: T('wizard.namePlaceholder') }))),
         h('div', { 'data-tour': 'wizard-folder' },
           h(Field, { label: T('wizard.folder'), hint: T('wizard.folderHint') },
-            h(FolderField, { value: folder, onChange: setFolder })))) : null,
+            h(FolderField, { value: folder, onChange: setFolder }))),
+        // This folder already holds a finished retrieval. Continuing it and starting
+        // over are different research acts with different costs, so the user decides
+        // with the earlier run's numbers in front of them.
+        protocol !== null && protocol.exists === true
+          ? h('div', { style: { marginTop: 12 } },
+            h('div', { className: 'rw-label' }, T('wizard.retrievalTitle')),
+            h('div', { className: 'rw-hint', style: { marginBottom: 8 } },
+              T('wizard.retrievalFound', {
+                count: Number(protocol.uniqueCount ?? 0),
+                queries: Number(protocol.queryCount ?? 0),
+              })),
+            protocol.topic === '' ? null : h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, protocol.topic),
+            h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap' } },
+              h(Btn, {
+                kind: retrieval === 'reuse' ? 'primary' : 'default',
+                onClick: () => setRetrieval('reuse'),
+              }, T('wizard.retrievalReuse')),
+              h(Btn, {
+                kind: retrieval === 'fresh' ? 'primary' : 'default',
+                onClick: () => setRetrieval('fresh'),
+              }, T('wizard.retrievalFresh'))),
+            h('div', { className: 'rw-hint', style: { marginTop: 8 } },
+              retrieval === 'reuse'
+                ? T('wizard.retrievalReuseHint', { count: Number(protocol.uniqueCount ?? 0) })
+                : (retrieval === 'fresh'
+                  ? T('wizard.retrievalFreshHint')
+                  : T('wizard.retrievalRequired')))) : null) : null,
       step === 1 ? h('div', null,
         h('div', { 'data-tour': 'wizard-mode', className: 'rw-row', style: { gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
           h(Btn, { size: 'sm', kind: mode === 'builtin' ? 'primary' : 'default', onClick: () => setMode('builtin') }, T('wizard.useWorkflow')),

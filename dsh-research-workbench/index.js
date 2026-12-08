@@ -104,6 +104,7 @@ function actionHandler(service, ctx) {
         return { ...inspected, project: inspected }
       }
       case 'project.workflows': return { ok: true, workflows: service.projectWorkflows(payload.folder) }
+      case 'project.protocol': return service.projectProtocol(payload.folder)
       case 'project.import': return service.importProjectTask(payload.folder, { replace: payload.replace === true })
       case 'workflow.validate': return service.validateWorkflowDraft(payload)
       case 'skill.create': return service.createSkill(payload)
@@ -198,7 +199,7 @@ function toolDefinition(service) {
             'overview', 'list_tasks', 'get_task', 'create_task', 'start_task',
             'complete_stage', 'audit_stage', 'review_stage', 'reopen_stage', 'escalate_stage', 'resolve_escalation', 'accept_stage', 'resume_task', 'rebase_task', 'drive_task', 'run_task', 'stop_run', 'run_status', 'confirm_preflight', 'set_debug_options', 'probe_model',
             'validate_task', 'acknowledge_task_risks', 'fork_task',
-            'inspect_project', 'import_project', 'project_workflows', 'channel_probe',
+            'inspect_project', 'import_project', 'project_workflows', 'project_protocol', 'channel_probe',
             'list_skills', 'list_workflows', 'validate_workflow',
           ],
           description: 'Operation to perform.',
@@ -611,6 +612,9 @@ function toolDefinition(service) {
             ? service.t('h.tool.probeOk', { session: initiator.sessionId })
             : service.t('h.tool.probeNoAgent', { error: initiatorError ?? '' }),
         }
+      }
+      if (action === 'project_protocol') {
+        return service.projectProtocol(String(args?.folder ?? ''))
       }
       if (action === 'project_workflows') {
         const found = service.projectWorkflows(String(args?.folder ?? ''))

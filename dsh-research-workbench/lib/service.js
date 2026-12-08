@@ -27,6 +27,7 @@ import {
   toggleView,
 } from './toggles.js'
 import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
+import { findReusableProtocol } from './search-protocol.js'
 import { CHANNELS, VERDICTS, agentChannelAvailability, buildReviewPrompt, familyOf, parseVerdict, writeTrace } from './review.js'
 import {
   probeCapabilities,
@@ -789,6 +790,86 @@ export class ResearchService {
   }
 
   // ------------------------------------------------------------ project files
+
+  /**
+   * Is there an earlier retrieval protocol in this folder, and what is in it?
+   *
+   * The wizard calls this as soon as the user picks a folder, so the choice between
+   * "continue that corpus" and "start a new survey" is made by the user, with the
+   * earlier run's numbers in front of them, rather than discovered mid-run by an
+   * agent that then improvises.
+   */
+  projectProtocol(folder) {
+    const target = this.ensureFolder(folder)
+    const reusable = findReusableProtocol(target)
+    if (reusable === null) {
+      return { ok: true, exists: false }
+    }
+    return {
+      ok: true,
+      exists: true,
+      path: reusable.path,
+      sha256: reusable.sha256,
+      queryCount: reusable.queryCount,
+      uniqueCount: reusable.uniqueCount,
+      topic: reusable.topic,
+      timeWindow: reusable.timeWindow,
+      lastRun: reusable.lastRun,
+    }
+  }
+
+  /**
+   * Turn the wizard's answer into the plan frozen into the task.
+   *
+   * Rules, so neither side can cheat the other:
+   *   - an earlier corpus exists and the user said nothing → refuse. Silently
+   *     starting over throws the earlier data away; silently resuming mixes two
+   *     corpora without anyone agreeing to it.
+   *   - the user said `reuse` but there is nothing to reuse → refuse, because the run
+   *     would report "continued" while actually starting from zero.
+   *   - `fresh` over an existing corpus is allowed, and records what it walked away
+   *     from so the second report can explain the discontinuity.
+   */
+  resolveRetrievalPlan(folder, requested) {
+    const reusable = findReusableProtocol(folder)
+    const raw = requested !== null && typeof requested === 'object' ? requested : {}
+    const mode = String(raw.mode ?? '').trim()
+    if (reusable === null) {
+      if (mode === 'reuse') throw new Error(this.t('h.err.reuseWithoutProtocol'))
+      return {
+        mode: 'fresh',
+        userChoice: mode === 'fresh',
+        reusedFrom: null,
+        base: null,
+        decidedAt: nowIso(),
+      }
+    }
+    if (mode !== 'reuse' && mode !== 'fresh') {
+      throw new Error(this.t('h.err.retrievalChoiceRequired', { count: reusable.uniqueCount }))
+    }
+    if (mode === 'reuse') {
+      return {
+        mode: 'reuse',
+        userChoice: true,
+        reusedFrom: reusable.path,
+        base: {
+          uniqueCount: reusable.uniqueCount,
+          protocolSha256: reusable.sha256,
+          queryCount: reusable.queryCount,
+        },
+        decidedAt: nowIso(),
+      }
+    }
+    return {
+      mode: 'fresh',
+      userChoice: true,
+      reusedFrom: null,
+      supersedes: reusable.sha256,
+      supersedesReason: String(raw.reason ?? '').trim() || this.t('h.retrieval.freshReason'),
+      base: { uniqueCount: 0, protocolSha256: null },
+      decidedAt: nowIso(),
+    }
+  }
 
   /**
    * Workflows the project defines itself, read from `.research/workflows/`.
@@ -1720,6 +1801,10 @@ export class ResearchService {
     }
     const skillKeys = Array.isArray(effective.skillKeys) ? effective.skillKeys : []
     const skillsByKey = this.skillsByKey()
+    // The retrieval mode is a user decision made before the first query, so it is
+    // resolved here and frozen into the task. An earlier corpus in the same folder can
+    // only be continued if the user said so.
+    const retrievalPlan = this.resolveRetrievalPlan(folder, payload.retrieval)
     const stages = skillKeys.map((key, index) => {
       const skill = skillsByKey.get(key)
       return {
@@ -1771,6 +1856,9 @@ export class ResearchService {
       rootId: null,
       forkStage: null,
       inheritedFrom: null,
+      // How this run relates to an earlier corpus in the same folder. The user picks
+      // this in the wizard; the retrieval stage reads it and may not change it.
+      retrieval: retrievalPlan,
       createdAt: at,
       updatedAt: at,
       startedAt: null,

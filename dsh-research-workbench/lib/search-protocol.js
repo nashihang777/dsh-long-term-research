@@ -6,19 +6,24 @@
  * reader then cannot tell "nothing more exists" from "we stopped looking", and a
  * survey that quietly missed material is worthless.
  *
- * Three rules, each checkable by machine:
+ * Rules, each checkable by machine:
  *
  *   1. MANY queries, by DIFFERENT strategies. One concept-intersection string finds
  *      one shape of the literature; synonyms, enumerated material names, citation
  *      chaining, author/institution passes and a second language each find another.
- *      A plan needs enough distinct strategies across enough channels.
- *   2. SATURATION, not a stopping point. New queries keep being added until the
- *      trailing queries stop contributing new unique items. "We ran 6 queries" is not
- *      evidence; "the last 3 queries added under 5% each" is.
- *   3. DEDUPE AND MERGE, with the rule recorded. The same fact arrives as a preprint,
+ *   2. A run RESUMES or STARTS FRESH because the user pressed a button, never because
+ *      an agent decided. `mode: 'reuse'` continues an earlier corpus — same evidence
+ *      table, new queries appended to supplement it; `mode: 'fresh'` begins again from
+ *      nothing. The choice is recorded with the hash of what it continued from.
+ *   3. SATURATION needs BOTH conditions: the trailing queries stopped finding new
+ *      items, AND the corpus is not polluted by off-topic hits. A run that plateaus
+ *      because every remaining query drifts is not saturated, it is exhausted.
+ *   4. OFF-TOPIC CONTROL per query. A query whose off-topic rate is too high is a
+ *      broken query, not a corpus problem: it must name the revised query that
+ *      replaced it, and the overall rate is computed from the queries that survived.
+ *   5. DEDUPE AND MERGE, with the rule recorded. The same fact arrives as a preprint,
  *      a published paper, a patent and a news item; those are one item, and the merge
- *      has to say why. Counting them separately inflates the corpus and double-counts
- *      the evidence.
+ *      has to say why.
  *
  * Everything here reads files and does arithmetic. It never calls a model, so a claim
  * of saturation is a measurement rather than a sentence in the report.
@@ -38,6 +43,9 @@ export const STRATEGIES = [
   'review-trawl',           // 综述回溯：先捞综述再顺着参考文献走
 ]
 
+/** The two ways a run may begin, both decided by the user before the first query. */
+export const RUN_MODES = ['fresh', 'reuse']
+
 /** Defaults a plan may tighten but not loosen. */
 export const DEFAULTS = {
   minQueries: 6,
@@ -46,6 +54,10 @@ export const DEFAULTS = {
   tailWindow: 3,
   noveltyThreshold: 0.05,
   maxExploratoryRatio: 0.2,
+  // A corpus that is a fifth off-topic is not a corpus, it is a search that drifted.
+  maxOffTopicRate: 0.15,
+  // Any single query above this share of off-topic hits has to be rewritten.
+  maxQueryOffTopicRate: 0.5,
 }
 
 /** Merge rules that may be cited, with the meaning each one asserts. */
@@ -61,6 +73,7 @@ export const MERGE_RULES = [
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const asArray = value => (Array.isArray(value) ? value : [])
+const round4 = value => Math.round(value * 10000) / 10000
 
 function sha256OfFile(path) {
   try {
@@ -96,9 +109,8 @@ function readJsonLines(path) {
 /**
  * Look for a protocol a previous run left in the project.
  *
- * Reusing the frozen plan is the whole point: the second run of a topic must answer
- * with the same queries, so a difference between two reports is a difference in the
- * world (or the date), never in the search strings.
+ * This is what the UI asks about before a task starts, so the user — not an agent —
+ * decides whether to continue the earlier corpus or begin a new survey.
  */
 export function findReusableProtocol(folder) {
   if (typeof folder !== 'string' || folder === '') return null
@@ -106,7 +118,19 @@ export function findReusableProtocol(folder) {
   if (!existsSync(path)) return null
   const doc = readJson(path)
   if (doc === null) return null
-  return { path, sha256: sha256OfFile(path), protocol: doc }
+  const evidencePath = join(folder, '.research', 'EVIDENCE.json')
+  const evidence = existsSync(evidencePath) ? readJson(evidencePath) : null
+  const items = evidence === null ? [] : asArray(evidence.items ?? evidence.records ?? evidence)
+  return {
+    path,
+    sha256: sha256OfFile(path),
+    protocol: doc,
+    queryCount: asArray(doc.queries).length,
+    topic: String(doc.topic ?? ''),
+    timeWindow: isPlainObject(doc.timeWindow) ? doc.timeWindow : null,
+    uniqueCount: Number(doc.uniqueCount ?? items.length ?? 0),
+    lastRun: String(doc.lastRunAt ?? ''),
+  }
 }
 
 /**
@@ -114,10 +138,22 @@ export function findReusableProtocol(folder) {
  *
  * A query's contribution is measured against the unique total it lands in: the same
  * three new items are noise in a 2000-item corpus and a signal in a 40-item one.
- * Saturation means the trailing queries each added less than the threshold share, so
- * further query invention is unlikely to surface anything the plan has not covered.
+ *
+ * Two gates, both required:
+ *   - novelty: the trailing queries each added less than the threshold share, so
+ *     further query invention is unlikely to surface anything new;
+ *   - purity: the surviving queries' combined off-topic rate is under the ceiling, so
+ *     "nothing new" means nothing new *on topic*, not that the search drifted away.
+ *
+ * Queries that were rewritten (`revisedBy`) are excluded from purity but their
+ * replacement is what remains, so a fixed query is not punished for its first try.
  */
-export function computeSaturation({ queries, tailWindow = DEFAULTS.tailWindow, noveltyThreshold = DEFAULTS.noveltyThreshold }) {
+export function computeSaturation({
+  queries,
+  tailWindow = DEFAULTS.tailWindow,
+  noveltyThreshold = DEFAULTS.noveltyThreshold,
+  maxOffTopicRate = DEFAULTS.maxOffTopicRate,
+}) {
   const ordered = [...queries].sort((a, b) => Number(a.batch ?? 0) - Number(b.batch ?? 0))
   let cumulative = 0
   const rows = ordered.map(item => {
@@ -125,6 +161,8 @@ export function computeSaturation({ queries, tailWindow = DEFAULTS.tailWindow, n
     const added = Math.max(0, Number(item.uniqueNew ?? 0))
     cumulative += added
     const ratioBefore = before === 0 ? 1 : added / before
+    const reviewed = Number(item.reviewed ?? 0)
+    const offTopic = Number(item.offTopic ?? 0)
     return {
       queryId: String(item.queryId ?? '?'),
       batch: Number(item.batch ?? 0),
@@ -132,27 +170,47 @@ export function computeSaturation({ queries, tailWindow = DEFAULTS.tailWindow, n
       channel: String(item.channel ?? ''),
       hits: Number(item.hits ?? 0),
       uniqueNew: added,
+      reviewed: Number.isFinite(reviewed) ? reviewed : 0,
+      offTopic: Number.isFinite(offTopic) ? offTopic : 0,
+      offTopicRate: reviewed > 0 ? round4(offTopic / reviewed) : null,
+      revisedBy: item.revisedBy === undefined || item.revisedBy === null ? null : String(item.revisedBy),
       cumulativeAfter: cumulative,
-      ratioBefore: Math.round(ratioBefore * 10000) / 10000,
+      ratioBefore: round4(ratioBefore),
     }
   })
+
   const window = Math.min(tailWindow, rows.length)
   const tail = rows.slice(rows.length - window)
   const finalTotal = cumulative
-  // Measured against the final corpus, so the number means "this query mattered less
-  // than N% of everything we ended up with".
   const tailRatios = tail.map(row => (finalTotal === 0 ? 0 : row.uniqueNew / finalTotal))
-  const saturated = rows.length > 0
+  const noveltyReached = rows.length > 0
     && window === tailWindow
     && tailRatios.every(ratio => ratio < noveltyThreshold)
+
+  // Purity is measured only over queries that were not superseded.
+  const kept = rows.filter(row => row.revisedBy === null)
+  const keptReviewed = kept.reduce((sum, row) => sum + row.reviewed, 0)
+  const keptOffTopic = kept.reduce((sum, row) => sum + row.offTopic, 0)
+  const overallOffTopicRate = keptReviewed > 0 ? round4(keptOffTopic / keptReviewed) : null
+  const purityReached = overallOffTopicRate !== null && overallOffTopicRate <= maxOffTopicRate
+
   return {
     rows,
     totalQueries: rows.length,
     finalTotal,
     window,
-    tailRatios: tailRatios.map(ratio => Math.round(ratio * 10000) / 10000),
+    tailRatios: tailRatios.map(round4),
     noveltyThreshold,
-    saturated,
+    noveltyReached,
+    keptQueries: kept.length,
+    revisedQueries: rows.length - kept.length,
+    reviewedTotal: keptReviewed,
+    offTopicTotal: keptOffTopic,
+    overallOffTopicRate,
+    maxOffTopicRate,
+    purityReached,
+    // The stopping rule the workflow quotes: both gates, never one.
+    saturated: noveltyReached && purityReached,
   }
 }
 
@@ -173,6 +231,38 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
   const limits = { ...DEFAULTS, ...(isPlainObject(protocol.limits) ? protocol.limits : {}) }
   const queries = asArray(protocol.queries)
   const channels = asArray(protocol.channels).map(value => String(value))
+
+  // --- the user chose the mode, before the first query -------------------
+  //
+  // Resuming and restarting are different research acts, so neither may be an agent's
+  // improvisation: the record has to name which one the user picked, and a restart
+  // over an existing corpus has to say why the earlier one was abandoned.
+  const mode = String(protocol.mode ?? '')
+  if (!RUN_MODES.includes(mode)) {
+    problems.push(`run mode "${mode || '(none)'}" is not one of ${RUN_MODES.join(', ')}; the user decides this, not the run`)
+  }
+  if (protocol.userChoice !== true) {
+    problems.push('the protocol does not record that the user chose the run mode')
+  }
+  if (mode === 'reuse') {
+    const base = isPlainObject(protocol.base) ? protocol.base : null
+    if (base === null) {
+      problems.push('a reuse run must record the earlier corpus it continues (base.uniqueCount and base.protocolSha256)')
+    } else {
+      if (!Number.isFinite(Number(base.uniqueCount))) problems.push('base.uniqueCount is missing')
+      if (String(base.protocolSha256 ?? '').trim() === '') problems.push('base.protocolSha256 is missing')
+      if (String(protocol.reusedFrom ?? '').trim() === '') problems.push('a reuse run must record reusedFrom')
+      notes.push(`reuse run: continuing a corpus of ${base.uniqueCount} item(s) with ${queries.length} supplementing quer${queries.length === 1 ? 'y' : 'ies'}`)
+    }
+  }
+  if (mode === 'fresh' && protocol.supersedes !== undefined && protocol.supersedes !== null) {
+    if (String(protocol.supersedesReason ?? '').trim() === '') {
+      problems.push('a fresh run over an earlier protocol must say why it starts over')
+    } else {
+      notes.push(`fresh run over an earlier protocol: ${protocol.supersedesReason}`)
+    }
+  }
+
   const ids = new Set()
 
   // --- the plan covers enough ground ------------------------------------
@@ -223,6 +313,18 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
     if (!Number.isFinite(Number(entry?.hits))) problems.push(`log entry ${id} records no hit count`)
     if (!Number.isFinite(Number(entry?.uniqueNew))) problems.push(`log entry ${id} records no uniqueNew count`)
     if (String(entry?.at ?? '').trim() === '') problems.push(`log entry ${id} records no timestamp`)
+    // Off-topic judgement is what makes the stopping rule mean "on topic and exhausted"
+    // rather than "exhausted".
+    if (!Number.isFinite(Number(entry?.reviewed))) {
+      problems.push(`log entry ${id} records no reviewed count; an off-topic rate cannot be computed without it`)
+    } else if (Number(entry.reviewed) <= 0) {
+      problems.push(`log entry ${id} reviewed no items, so its off-topic rate is unmeasurable`)
+    }
+    if (!Number.isFinite(Number(entry?.offTopic))) {
+      problems.push(`log entry ${id} records no offTopic count`)
+    } else if (Number(entry.offTopic) < 0 || Number(entry.offTopic) > Number(entry.reviewed)) {
+      problems.push(`log entry ${id} reports ${entry.offTopic} off-topic of ${entry.reviewed} reviewed`)
+    }
     if (entry?.exploratory === true && !ids.has(id)) {
       notes.push(`query ${id} was exploratory (not in the plan)`)
     }
@@ -242,15 +344,51 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
     problems.push(`${exploratoryCount}/${log.length} queries were invented outside the plan (limit ${Math.round(limits.maxExploratoryRatio * 100)}%)`)
   }
 
+  // --- a drifting query must be rewritten, not kept ----------------------
+  //
+  // The user's rule: one search that wanders too far means the query itself is broken
+  // and the next one has to change. So a high-drift query cannot simply sit in the log
+  // contributing to the corpus; it has to name the query that replaced it, and that
+  // replacement has to exist.
+  for (const entry of log) {
+    const id = String(entry?.queryId ?? '')
+    const reviewed = Number(entry?.reviewed ?? 0)
+    const offTopic = Number(entry?.offTopic ?? 0)
+    if (!Number.isFinite(reviewed) || reviewed <= 0) continue
+    const rate = offTopic / reviewed
+    if (rate <= limits.maxQueryOffTopicRate) continue
+    const revisedBy = entry?.revisedBy === undefined || entry?.revisedBy === null ? '' : String(entry.revisedBy)
+    if (revisedBy === '') {
+      problems.push(`query ${id} was ${Math.round(rate * 100)}% off-topic (limit ${Math.round(limits.maxQueryOffTopicRate * 100)}%) and must name the revised query that replaced it`)
+    } else if (!ran.has(revisedBy)) {
+      problems.push(`query ${id} says it was replaced by ${revisedBy}, but that query never ran`)
+    } else if (ran.get(revisedBy)?.revisedBy) {
+      problems.push(`query ${id} was replaced by ${revisedBy}, which was itself replaced; resolve the chain to one final query`)
+    }
+  }
+
   // --- saturation is measured, not asserted -----------------------------
-  const saturation = computeSaturation({ queries: log, tailWindow: limits.tailWindow, noveltyThreshold: limits.noveltyThreshold })
-  if (!saturation.saturated) {
+  const saturation = computeSaturation({
+    queries: log,
+    tailWindow: limits.tailWindow,
+    noveltyThreshold: limits.noveltyThreshold,
+    maxOffTopicRate: limits.maxOffTopicRate,
+  })
+  if (!saturation.noveltyReached) {
     const why = saturation.totalQueries < limits.tailWindow
       ? `only ${saturation.totalQueries} queries logged; at least ${limits.tailWindow} trailing queries are needed to show a plateau`
       : `the last ${saturation.window} queries still added ${saturation.tailRatios.map(r => `${(r * 100).toFixed(1)}%`).join(', ')} new items each; under ${(limits.noveltyThreshold * 100).toFixed(0)}% is the saturation point`
-    problems.push(`not saturated: ${why}`)
+    problems.push(`not saturated on novelty: ${why}`)
   }
-  notes.push(`saturation: ${saturation.totalQueries} queries, ${saturation.finalTotal} unique items, tail ${saturation.tailRatios.map(r => `${(r * 100).toFixed(1)}%`).join('/')}`)
+  if (!saturation.purityReached) {
+    problems.push(saturation.overallOffTopicRate === null
+      ? 'not saturated on purity: no query recorded an off-topic judgement'
+      : `not saturated on purity: ${(saturation.overallOffTopicRate * 100).toFixed(1)}% of reviewed items were off-topic (ceiling ${(limits.maxOffTopicRate * 100).toFixed(0)}%)`)
+  }
+  notes.push(`saturation: ${saturation.totalQueries} queries, ${saturation.finalTotal} unique items, novelty tail ${saturation.tailRatios.map(r => `${(r * 100).toFixed(1)}%`).join('/')}, off-topic ${saturation.overallOffTopicRate === null ? 'n/a' : `${(saturation.overallOffTopicRate * 100).toFixed(1)}%`}`)
+  if (saturation.revisedQueries > 0) {
+    notes.push(`${saturation.revisedQueries} query/queries were rewritten for drift and excluded from the purity rate`)
+  }
 
   // --- dedupe and merge arithmetic -------------------------------------
   let dedupe = null
@@ -272,7 +410,6 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
         if (merges.length > 0 && extra !== removed) {
           problems.push(`merge groups account for ${extra} removed item(s) but ${removed} were removed`)
         }
-        // Every merge has to say why the items are one fact, not just that they are.
         const seen = new Set()
         merges.forEach((group, index) => {
           const members = groups[index]
@@ -292,6 +429,16 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
         })
         if (merges.length === 0 && removed > 0) {
           problems.push(`${removed} item(s) were removed but no merge group explains them`)
+        }
+        // A reuse run may only grow the corpus it continued.
+        const base = isPlainObject(protocol.base) ? protocol.base : null
+        if (mode === 'reuse' && base !== null && Number.isFinite(Number(base.uniqueCount))) {
+          const baseCount = Number(base.uniqueCount)
+          if (unique < baseCount) {
+            problems.push(`reuse run shrank the corpus: the earlier run had ${baseCount} item(s), this one has ${unique}`)
+          } else {
+            notes.push(`reuse net gain: ${unique - baseCount} item(s) added to ${baseCount}`)
+          }
         }
       }
     }
@@ -323,23 +470,12 @@ export function verifyRetrievalProtocol({ protocolPath, logPath, dedupePath = nu
     }
   }
 
-  // --- the plan records what it was built from -------------------------
-  if (String(protocol.reusedFrom ?? '').trim() !== '') {
-    notes.push(`plan reused from ${protocol.reusedFrom}`)
-  }
-  if (protocol.supersedes !== undefined && protocol.supersedes !== null) {
-    if (String(protocol.supersedesReason ?? '').trim() === '') {
-      problems.push('the plan supersedes an earlier one but gives no reason')
-    } else {
-      notes.push(`plan supersedes an earlier version: ${protocol.supersedesReason}`)
-    }
-  }
-
   return {
     ok: problems.length === 0,
     problems,
     notes: [...new Set(notes)],
     protocolSha256: sha256OfFile(protocolPath),
+    mode,
     strategies: [...strategies],
     channels,
     saturation,
@@ -353,6 +489,7 @@ export function planProgress({ protocolPath, logPath }) {
   const planned = asArray(protocol?.queries).map(query => String(query?.id ?? '')).filter(Boolean)
   const done = new Set(log.map(entry => String(entry?.queryId ?? '')))
   return {
+    mode: String(protocol?.mode ?? ''),
     planned: planned.length,
     executed: planned.filter(id => done.has(id)).length,
     exploratory: log.filter(entry => !planned.includes(String(entry?.queryId ?? ''))).length,
