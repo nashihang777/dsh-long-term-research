@@ -527,6 +527,59 @@ try {
   createdId = created.taskId
   const withTask = await (await fetch(`${API}/state`)).json()
 
+  // --- the flow canvas must actually contain its cards --------------------
+  //
+  // This shipped broken once: the closing parenthesis of `<svg>` was missing, so
+  // `nodes.map(...)` became the svg's third argument and every card was rendered
+  // INSIDE the svg. A browser drops `<div>` inside `<svg>`, so the canvas showed an
+  // empty dashed box and nothing else — and no test noticed, because the smoke test
+  // only ever rendered the list view. Assert the cards exist AND that they are
+  // siblings of the svg rather than its children.
+  {
+    const { TaskFlow } = moduleApi.__test ?? {}
+    const tasksForFlow = withTask.tasks
+    if (typeof TaskFlow !== 'function') {
+      failures += 1
+      console.log('flow: TaskFlow is not exported through __test')
+    } else {
+      currentHooks = []
+      hookIndex = 0
+      const noop = () => {}
+      const flow = TaskFlow({
+        tasks: tasksForFlow,
+        activeId: null,
+        onOpen: noop,
+        selectable: true,
+        selected: new Set(),
+        onToggleSelect: noop,
+      })
+      const inner = flow.children?.[0]
+      const kids = (inner?.children ?? []).flat(4)
+      const cards = kids.filter(child => child && child.props && String(child.props.className).includes('rw-flow-card'))
+      const svgNode = kids.find(child => child && child.type === 'svg')
+      expect('flow: 每个任务都渲染出一张卡片', cards.length === tasksForFlow.length,
+        `${cards.length} cards vs ${tasksForFlow.length} tasks`)
+
+      // Walk the svg: an HTML card inside it would never be displayed.
+      const insideSvg = []
+      if (svgNode !== undefined) {
+        const walkSvg = node => {
+          if (!node || typeof node !== 'object') return
+          if (Array.isArray(node)) { node.forEach(walkSvg); return }
+          if (node.props && String(node.props.className ?? '').includes('rw-flow-card')) insideSvg.push(node)
+          for (const child of node.children ?? []) walkSvg(child)
+        }
+        walkSvg(svgNode)
+      }
+      expect('flow: 卡片不在 <svg> 里面（否则浏览器不渲染）', insideSvg.length === 0, `${insideSvg.length} inside svg`)
+
+      // The canvas needs a real size, or the cards sit in a zero-height box.
+      const canvasHeight = Number(String(flow.props?.style?.minHeight ?? '').replace('px', ''))
+      expect('flow: 画布有高度', Number.isFinite(canvasHeight) && canvasHeight > 80, String(canvasHeight))
+      expect('flow: 卡片有定位', cards.every(card => card.props.style?.left !== undefined && card.props.style?.top !== undefined))
+    }
+  }
+
   for (const [label, hooks] of [
     ['tasks-with-row', [withTask, null, false, 'tasks', null, null]],
     ['task-detail', [withTask, null, false, 'tasks', createdId, null]],

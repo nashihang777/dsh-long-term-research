@@ -465,7 +465,10 @@ window.__ModuleLoader__.load({
             h('defs', null, h('marker', {
               id: 'rw-arrow', viewBox: '0 0 8 8', refX: 6, refY: 4,
               markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse',
-            }, h('path', { d: 'M 0 0 L 8 4 L 0 8 z', fill: 'var(--dsw-alias-border-l2)' }))),
+            }, h('path', { d: 'M 0 0 L 8 4 L 0 8 z', fill: 'var(--dsw-alias-border-l2)' })))),
+          // The cards must be SIBLINGS of the <svg>, not children of it: a browser
+          // parses `<div>` inside `<svg>` as an unknown SVG element and drops it, so
+          // the canvas showed an empty dashed box with no cards at all.
           nodes.map(([id, pos]) => {
             const task = tree.byId.get(id)
             if (task === undefined) return null
@@ -494,7 +497,7 @@ window.__ModuleLoader__.load({
               h(Progress, { done: task.progress.done, total: task.progress.total }),
               h('span', { className: 'rw-hint' }, `${task.progress.done}/${task.progress.total}`),
               h(Tag, { tone: STATUS_TONE[task.status] }, taskStatus(task.status))))
-          }))))
+          })))
     }
 
     function TaskTable({ tasks, activeId, onOpen, selected, onToggleSelect, onToggleAll, onPreview }) {
@@ -4363,7 +4366,10 @@ window.__ModuleLoader__.load({
       // Test seam: the dialogs are driven by component-local state, which the
       // offline render harness cannot advance, so they are exposed for direct
       // rendering. The Host ignores unknown keys.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, tutorialSteps, tourLayout },
+      // The tasks table and the flow canvas are here because neither had any render
+      // coverage: a broken flow view shipped without a test noticing, since the smoke
+      // test only ever exercised the list.
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, tutorialSteps, tourLayout, buildTree, layoutTree },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service
