@@ -9,8 +9,13 @@
  * the panel loads, with the real /state payload.
  */
 import { readFileSync } from 'node:fs'
+
+// The DSH Web port changes between installations; override with RW_API.
+const API_BASE = process.env.RW_API ?? 'http://127.0.0.1:5412/dsh-research-workbench/api'
 import { dirname, join } from 'node:path'
+
 import { fileURLToPath } from 'node:url'
+
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const source = readFileSync(join(root, 'client.js'), 'utf8')
@@ -53,7 +58,7 @@ check('多余空格不影响', splitTerms('  写作   评审  ').join(',') === '
 check('按 key 也能搜到', matchTerms('rh-paper-writing 从素材到可提交论文', splitTerms('rh-paper')) === true)
 
 // --- the live data the panel filters -------------------------------------
-const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
+const API = API_BASE
 let state = null
 try {
   state = await (await fetch(`${API}/state`)).json()

@@ -8,8 +8,13 @@
  * whose cell count does not match its header.
  */
 import { readFileSync } from 'node:fs'
+
+// The DSH Web port changes between installations; override with RW_API.
+const API_BASE = process.env.RW_API ?? 'http://127.0.0.1:5412/dsh-research-workbench/api'
 import { dirname, join } from 'node:path'
+
 import { fileURLToPath } from 'node:url'
+
 
 const here = dirname(fileURLToPath(import.meta.url))
 const source = readFileSync(join(here, '..', 'client.js'), 'utf8')
@@ -177,7 +182,7 @@ function tableReport(tree, label) {
   return { problems, tables }
 }
 
-const stateResponse = await fetch('http://127.0.0.1:2468/dsh-research-workbench/api/state')
+const stateResponse = await fetch(`${API_BASE}/state`)
 const data = await stateResponse.json()
 
 let failures = 0
@@ -238,7 +243,7 @@ for (const [name] of views) {
 //     and with the real detail (must show the version history).
 try {
   const row = data.workflows[0]
-  const detailRes = await (await fetch(`http://127.0.0.1:2468/dsh-research-workbench/api/workflow?id=${encodeURIComponent(row.id)}`)).json()
+  const detailRes = await (await fetch(`${API_BASE}/workflow?id=${encodeURIComponent(row.id)}`)).json()
   const detail = detailRes.workflow
 
   const noop = () => {}
@@ -507,7 +512,7 @@ function entryFor(workflow) {
   }
   return entry
 }
-const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
+const API = API_BASE
 const { mkdtempSync, rmSync } = await import('node:fs')
 const { tmpdir } = await import('node:os')
 const folder = mkdtempSync(join(tmpdir(), 'rw-smoke-'))

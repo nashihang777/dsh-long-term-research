@@ -79,7 +79,7 @@
 | training-check | filesystem python | R4 | 训练期读本地日志判 NaN/发散（W&B 为可选增强） |
 | ablation-planner | llm | R2 | 以审稿人视角设计消融实验 |
 
-## writing（21）
+## writing（23）
 
 | key | ★ | requires | rLevel | 一句话职责 |
 |---|---|:--:|:--:|---|
@@ -103,7 +103,9 @@
 | review-write | | filesystem | R2 | 综述成文：引言五条规范、引用全部可核实、不自我评价 |
 | survey-cite | | filesystem | R2 | 调研数字对账：从台账生成数据源清单，逐数字判定 ok/不符/无出处 |
 | doc-revise | | filesystem | R2 | 修订与复评收敛：blocking 逐条闭环、轮次由插件计数（调研与综述共用） |
-| report-export | | tex docx filesystem | R2 | 报告成品导出：由 Markdown 生成 tex / pdf / docx 三份并写清单 |
+| report-export | | tex docx filesystem | R2 | 报告成品导出：润色稿与僵硬稿各出 tex / pdf / docx，参考文献带可点击链接 |
+| report-humanize | | filesystem | R2 | 润色与人格化：去 AI 腔，数字与引文一字不动，原稿留作备份 |
+| review-figures | | matplotlib filesystem | R2 | 综述正文图表：证据表出统计图，方法对比表与维度覆盖矩阵 |
 
 ## patents（10）
 

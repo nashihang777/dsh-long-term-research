@@ -733,10 +733,15 @@ export function apply(ctx, config = {}) {
     return () => disposeSkills()
   }, 'research workbench: skill registry')
 
-  const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined
-  if (webServer !== undefined && typeof webServer.register === 'function') {
-    const handleAction = actionHandler(service, ctx)
-    ctx.effect(() => webServer.register({
+  // `webServer` is activated after third-party plugins in DSH 0.2.x, so a bare
+  // `ctx.get('webServer')` guard found nothing at apply time and registered no
+  // routes at all — the panel then could not reach the local API. `ctx.inject`
+  // defers the registration until the service exists.
+  const handleAction = actionHandler(service, ctx)
+  ctx.inject(['webServer'], inner => {
+    const webServer = inner.get('webServer')
+    if (webServer === undefined || typeof webServer.register !== "function") return
+    inner.effect(() => webServer.register({
       kind: 'prefix',
       path: '/dsh-research-workbench',
       // The workbench holds private local research data: loopback peers only,
@@ -817,9 +822,7 @@ export function apply(ctx, config = {}) {
         }
       },
     }), 'research workbench: local API')
-  } else {
-    ctx.logger?.warn?.('research-workbench: webServer service unavailable; the Client page cannot reach the local API')
-  }
+  })
 
   ctx.effect(() => ctx.tools.register(toolDefinition(service)), 'research workbench: research_workbench tool')
   ctx.logger?.info?.(`research-workbench ${VERSION} ready at ${dataDir}`)

@@ -11,10 +11,14 @@
  *   - summary-present   the summary is long enough to say what happened
  *   - numbers-traceable every number in the summary appears in a text artifact
  *   - skill-assertions  the stage's skill declares 3–6 acceptance assertions
+ *   - export-links      when the stage ships EXPORT_MANIFEST.json: both variants exist
+ *                       in all three formats and every reference link survived in
+ *                       LaTeX, PDF and docx (see lib/export-verify.js)
  */
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
+import { findManifest, verifyExportBundle } from './export-verify.js'
 
 const TEXT_EXTENSIONS = new Set(['.md', '.txt', '.json', '.csv', '.tsv', '.tex', '.bib', '.yml', '.yaml', '.log', '.html'])
 const MAX_READ_BYTES = 2 * 1024 * 1024
@@ -165,6 +169,34 @@ export function auditStage({ stage, skill, t, previous }) {
       : t('h.audit.skillAssertionsFew', { count: declared }),
   ))
   if (declared < 3) warnings.push(t('h.audit.skillAssertionsFew', { count: declared }))
+
+  // --- export bundles get their links verified, not just promised ----------
+  //
+  // A reference that is clickable in the PDF but plain text in the docx is exactly the
+  // failure a reader hits, so this runs on the real files: `\href` in the source,
+  // link annotations in the PDF, external relationships in the docx. Only stages that
+  // ship a manifest are checked, so every other stage keeps its five checks.
+  const manifestPath = findManifest(artifacts.map(artifact => String(artifact?.path ?? '')))
+  if (manifestPath !== null) {
+    let report = null
+    try {
+      report = verifyExportBundle(manifestPath)
+    } catch (error) {
+      report = { ok: false, problems: [String(error?.message ?? error)] }
+    }
+    checks.push(check(
+      'export-links',
+      t('h.audit.exportLinks'),
+      report.ok === true ? 'pass' : 'fail',
+      report.ok === true
+        ? t('h.audit.exportLinksOk', {
+          total: report.citations.total,
+          withUrl: report.citations.withUrl,
+        })
+        : t('h.audit.exportLinksFail', { list: report.problems.slice(0, 6).join('; ') }),
+    ))
+    if (report.ok !== true) warnings.push(t('h.audit.exportLinksFail', { list: report.problems.slice(0, 6).join('; ') }))
+  }
 
   const fail = checks.filter(item => item.status === 'fail')
   return {

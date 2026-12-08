@@ -13,7 +13,8 @@ function entryFor(workflow) {
   }
   return entry
 }
-const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
+// The DSH Web port changes between installations; override with RW_API.
+const API = process.env.RW_API ?? 'http://127.0.0.1:5412/dsh-research-workbench/api'
 // Scratch work goes to the OS temp directory, not to wherever this checkout happens to
 // sit: a hard-coded personal path in a shared repo leaks the author's disk layout and
 // breaks for anyone else.

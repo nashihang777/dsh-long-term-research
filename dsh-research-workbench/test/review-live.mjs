@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const API = 'http://127.0.0.1:2468/dsh-research-workbench/api'
+// The DSH Web port changes between installations; override with RW_API.
+const API = process.env.RW_API ?? 'http://127.0.0.1:5412/dsh-research-workbench/api'
 const folder = join(mkdtempSync(join(tmpdir(), 'rw-review-live-')), 'proj')
 const ATTEMPTS = 4
 const WAIT_MS = 25_000

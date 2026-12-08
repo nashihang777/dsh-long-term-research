@@ -47,6 +47,10 @@ node test/stage-gates.mjs
 #     tex / pdf / docx 三份，并验证数字在转换中未被改写
 node test/report-export.mjs
 
+# 5e. 导出包的链接校验：真造一套 tex/pdf/docx，断言 verifier 放过合格件、
+#     抓住 docx 里退化成纯文本的链接，并确认审计把它判成 fail 而不是 warn
+node test/export-links.mjs
+
 # 6a. 工作流入口入参：每个工作流声明 entryInputs、缺必填不能建任务、
 #     BRIEF.md 落盘内容正确、旧任务能被识别出缺必填
 node test/entry-inputs.mjs

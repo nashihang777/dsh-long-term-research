@@ -153,7 +153,7 @@ const BASE_WORKFLOWS = [
   {
     key: 'survey',
     name: 'W9 自动调研（调研报告）',
-    description: '从调研任务到一份可直接上报的调研报告：调研方案→材料采集→报告成文→深度评审→修订收敛→数字对账→成品导出（docx/pdf/LaTeX）。适合政策、行业、专项工作类的调查研究，不是学术论文。',
+    description: '从调研任务到一份可直接上报的调研报告：调研方案→材料采集→成文→评审→修订收敛→数字对账→润色人格化→双版本成品导出。适合政策、行业、专项工作类的调查研究，不是学术论文。',
     // 调研报告是「情况—分析—观点—建议」的体裁。关键结构决定：
     //   评审（第 4 环）之后必须有修订环节（第 5 环）把 blocking 意见变成改稿，
     //   否则评审只能产出意见、没人负责改，流程会在成文与评审之间反复而轮次失控；
@@ -166,6 +166,7 @@ const BASE_WORKFLOWS = [
       'rh-research-review',
       'rh-doc-revise',
       'rh-survey-cite',
+      'rh-report-humanize',
       'rh-report-export',
     ],
     requires: ['llm', 'web', 'filesystem'],
@@ -175,10 +176,11 @@ const BASE_WORKFLOWS = [
       maxAttempts: 3,
       // 每环由谁签收：audit=确定性审计（机械产物，不花评审额度），
       // review=异族评审（内容产物，需要一次真实评审）。自动驾驶按这个决定验收方式。
-      signers: ['audit', 'audit', 'review', 'review', 'review', 'audit', 'audit'],
+      signers: ['audit', 'audit', 'review', 'review', 'review', 'audit', 'review', 'audit'],
       backEdges: [
         { from: 6, to: 2, when: '正文数字在材料台账里找不到出处，需要补采集' },
-        { from: 7, to: 3, when: '导出时发现正文有内容残缺或图表缺失，需要重新成文' },
+        { from: 7, to: 3, when: '润色时发现原稿本身有内容残缺或图表缺失，需要重新成文（润色不许补内容）' },
+        { from: 8, to: 7, when: '两版数字或引文对不上，需要回到润色环节重写该段' },
         { from: 5, to: 3, when: '材料够但分析不到位、观点立不住或建议不可执行，需要重写成文' },
       ],
     },
@@ -192,15 +194,16 @@ const BASE_WORKFLOWS = [
         '第 4 环「深度批判评审」判据：评审记录含 reviewer 与 verdict，意见分三档且每条 blocking 都指明位置与缺失依据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 5 环的判据。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>）；记录落 verdicts/04-rh-research-review.json。',
         '第 5 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确的 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评记录含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。全过才 accepted。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），修订稿是内容产物；记录落 verdicts/05-rh-doc-revise.json。',
         '第 6 环「数字对账」判据：台账每条都进入 DATA_SOURCES.md 且带编号，漏项数为零；正文每个数字在对账表中恰好一行；判定只取 ok / mismatch / missing 并写明依据条目编号；SURVEY_CITE_AUDIT.json 的三值计数与对账表相加一致，且记录的报告哈希可用于判断此后是否被改动。全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-6），对账表是机械产物不消耗评审轮次；记录落 verdicts/06-rh-survey-cite.json。',
-        '第 7 环「成品导出」判据：REPORT.tex、REPORT.pdf、REPORT.docx 三份都存在且字节数大于零，缺任一份即不通过；EXPORT_MANIFEST.json 记录三份的 sha256 与工具版本，且其中的中间稿 sha256 与当前中间稿一致（证明三份同源）；xelatex 编译退出码为 0 且日志里未定义引用为零；PDF 至少一页并有 Output written 记录；docx 能被 python-docx 重新打开，标题数与表格数与中间稿一致。全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-7），导出是机械产物不消耗评审轮次；记录落 verdicts/07-rh-report-export.json。',
+        '第 7 环「润色与人格化」判据：REPORT_STIFF.md 的 sha256 与动手前一致（证明原稿未被改动）；两版 Markdown 的数字多重集合与引文编号集合完全相同；章节标题与顺序一致、表格与图注数量一致；HUMANIZE_PARITY.json 的 verdict 为 ok 并记录两版 sha256；每千字模板连接词不超过八处、平均句长 18 到 36 字、十五字以内短句占比不低于一成五；查不到具体所指的评价词残留数为零。全过才 accepted。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），润色稿是内容产物；记录落 verdicts/07-rh-report-humanize.json。',
+        '第 8 环「双版本成品导出」判据：润色稿与僵硬原稿各出 tex / pdf / docx，共六份都存在且字节数大于零，缺任一份即不通过；参考文献条目总数等于带链接数加显式标注无链接数，没有静默缺链接的条目，带链接比例不低于六成；LaTeX 的接班命令个数、docx 的外部超链接关系数、PDF 的 URI 动作数三者都等于带链接条目数；两版的数字与引文集合一致；每版 docx 能被 python-docx 重新打开且标题数与表格数一致。全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-8），导出是机械产物不消耗评审轮次；记录落 verdicts/08-rh-report-export.json。',
       ].join(''),
-      exit: '七个环节全部 accepted 才结束；最后一环不产出新的研究内容，只把定稿导出为 docx / pdf / LaTeX 三份成品，导出失败同样算未完成。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处（第 6 环判 missing）、建议缺实施主体或成本、调研目标编号与结论对不上、第 5 环仍有未闭环 blocking、或四类原则有一条未被落到提纲上。两类回退分别对应两类问题，不要混用：材料不够（数字无出处、案例缺主体）用 reopen 退回第 2 环补采集；材料够但分析不到位、观点立不住、建议不可执行，用 reopen 退回第 3 环重写成文（两者都计入 attempts）。第 4、5 环的两轮闭环按此执行：第 4 环评审完成即 first review（reviewRounds=1）；若有 blocking，用 reopen 把第 5 环退回重做并写明改哪条（attempts+1），改完再评审（reviewRounds=2）；此时轮次已达上限，仍有 blocking 就必须 escalate，不许自行开第三轮。第 5 环本身也要按内容产物签收（异族评审），它记录的是「blocking 是否已闭环」，不是再评一次报告全文。带出处争议属于对账问题，不要用回退绕过，走第 6 环的 fail-closed。',
+      exit: '八个环节全部 accepted 才结束；第 7 环只改表达不改事实，第 8 环把润色稿与原稿各导出为 tex / pdf / docx 共六份成品，任一份缺失、两版对不上、或任一参考文献链接在某种格式里退化成纯文本，都算未完成。出现以下任一项立即停轮并列出缺口：报告里有数字找不到出处（第 6 环判 missing）、建议缺实施主体或成本、调研目标编号与结论对不上、第 5 环仍有未闭环 blocking、或四类原则有一条未被落到提纲上。两类回退分别对应两类问题，不要混用：材料不够（数字无出处、案例缺主体）用 reopen 退回第 2 环补采集；材料够但分析不到位、观点立不住、建议不可执行，用 reopen 退回第 3 环重写成文（两者都计入 attempts）。第 4、5 环的两轮闭环按此执行：第 4 环评审完成即 first review（reviewRounds=1）；若有 blocking，用 reopen 把第 5 环退回重做并写明改哪条（attempts+1），改完再评审（reviewRounds=2）；此时轮次已达上限，仍有 blocking 就必须 escalate，不许自行开第三轮。第 5 环本身也要按内容产物签收（异族评审），它记录的是「blocking 是否已闭环」，不是再评一次报告全文。带出处争议属于对账问题，不要用回退绕过，走第 6 环的 fail-closed。',
     },
   },
   {
     key: 'litreview',
     name: 'W10 自动文献综述',
-    description: '从综述主题到一篇可投的文献综述：范围与检索式→多源检索去重→归纳脉络→成文与引言规范→引用双盲核对→批判评审→修订收敛→成品导出（docx/pdf/LaTeX）。产出是文献综述，不是原创论文。',
+    description: '从综述主题到一篇可投的文献综述：范围与检索式→多源检索去重→归纳脉络→成文→正文图表→引用双盲核对→批判评审→修订收敛→润色人格化→双版本成品导出。产出是文献综述，不是原创论文。',
     // 综述的成败在范围与归纳：先定可复现的检索式与可判定的纳排标准，再用去重后的
     // 证据表做归纳，最后成文——引言按五条规范写，引用必须全部可核实。
     // 评审之后必须有修订环节，否则 blocking 意见没人负责变成改稿。
@@ -209,9 +212,11 @@ const BASE_WORKFLOWS = [
       'rh-research-lit',
       'rh-review-synthesize',
       'rh-review-write',
+      'rh-review-figures',
       'rh-citation-crosscheck',
       'rh-research-review',
       'rh-doc-revise',
+      'rh-report-humanize',
       'rh-report-export',
     ],
     requires: ['llm', 'web', 'filesystem'],
@@ -220,11 +225,13 @@ const BASE_WORKFLOWS = [
     stagePolicy: {
       maxRounds: 2,
       maxAttempts: 3,
-      signers: ['audit', 'audit', 'review', 'review', 'audit', 'review', 'review', 'audit'],
+      signers: ['audit', 'audit', 'review', 'review', 'audit', 'audit', 'review', 'review', 'review', 'audit'],
       backEdges: [
         { from: 3, to: 2, when: '归纳时发现某维度文献不足，需要补检索' },
         { from: 4, to: 3, when: '成文时发现某判断缺归纳依据' },
-        { from: 7, to: 4, when: 'blocking 涉及章节结构或论证顺序，无法靠定点修订解决' },
+        { from: 8, to: 4, when: 'blocking 涉及章节结构或论证顺序，无法靠定点修订解决' },
+        { from: 9, to: 4, when: '润色时发现原稿本身论证残缺，需要重新成文（润色不许补内容）' },
+        { from: 10, to: 9, when: '两版数字或引文对不上，需要回到润色环节重写该段' },
       ],
     },
     contracts: {
@@ -235,12 +242,14 @@ const BASE_WORKFLOWS = [
         '第 2 环「多源文献检索」判据：去重后不少于 15 条、每条带 DOI 或 arXiv id 与检索时间；同一标识只出现一次；冲突字段并列记录。签收人：确定性审计（reviewer=audit，verdictId=audit-2），证据表是机械产物不消耗评审轮次；记录落 verdicts/02-rh-research-lit.json。',
         '第 3 环「归纳与脉络」判据：每条文献至少落在一个分类维度；共识条目至少挂三篇独立文献（不足者已降级表述）；每个分歧给出双方代表文献与可能来源差异；每个空白区分「没人做」与「没做成」；每个维度有一句可被反驳的判断句。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），归纳结论是内容产物；记录落 verdicts/03-rh-review-synthesize.json。',
         '第 4 环「综述成文」判据：引言遵守五条规范（不得出现首创/首次/填补空白/领先水平等自我评语，不得出现才疏学浅/恳请指正等客套话，不与摘要雷同）；每个结论句都挂引文编号；小节标题沿用第 1 环的分类维度名。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），综述正文是内容产物；记录落 verdicts/04-rh-review-write.json。',
-        '第 5 环「引文双盲核对」判据：给出三值裁决且无未裁决 MISMATCH；每条引用信息完整或已标待补。任一未裁决项即不得 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-5），三值裁决是机械产物不消耗评审轮次；记录落 verdicts/05-rh-citation-crosscheck.json。',
-        '第 6 环「批判评审」判据：评审记录含 reviewer 与 verdict、意见分三档、每条 blocking 指明位置与缺失证据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 7 环的判据。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>）；记录落 verdicts/06-rh-research-review.json。',
-        '第 7 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），修订稿是内容产物；记录落 verdicts/07-rh-doc-revise.json。',
-        '第 8 环「成品导出」判据：REPORT.tex、REPORT.pdf、REPORT.docx 三份都存在且字节数大于零，缺任一份即不通过；EXPORT_MANIFEST.json 记录三份的 sha256 与工具版本，且其中的中间稿 sha256 与当前中间稿一致（证明三份同源）；xelatex 编译退出码为 0 且日志里未定义引用为零；PDF 至少一页并有 Output written 记录；docx 能被 python-docx 重新打开，标题数与表格数与中间稿一致。全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-8），导出是机械产物不消耗评审轮次；记录落 verdicts/08-rh-report-export.json。',
+        '第 5 环「正文图表」判据：正文里至少有 2 张图与 2 张表，且都不在附录（附录的引文编号对照表不计入）；每张图有编号、一句话结论、N、数据来源与检索时间，每张表有编号、一句话结论与文献数；每张图表在正文里至少被引用一次且引用处给结论而不是泛指；任一数值都能在证据表里数出来；图中中文无方框，轴标签在 50% 缩放下可读；FIGURES.md 记录每张图的生成参数。全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-5），图表是机械产物不消耗评审轮次；记录落 verdicts/05-rh-review-figures.json。',
+        '第 6 环「引文双盲核对」判据：给出三值裁决且无未裁决 MISMATCH；每条引用信息完整或已标待补。任一未裁决项即不得 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-6），三值裁决是机械产物不消耗评审轮次；记录落 verdicts/06-rh-citation-crosscheck.json。',
+        '第 7 环「批判评审」判据：评审记录含 reviewer 与 verdict、意见分三档、每条 blocking 指明位置与缺失证据；本环节 accepted 的条件是「评审已完成并产出分档意见」，不要求 blocking 已闭环——闭环是第 8 环的判据。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>）；记录落 verdicts/07-rh-research-review.json。',
+        '第 8 环「修订与复评收敛」判据：每条 blocking 都有对应修订位置或明确 escalate 理由，未处理数为零；修订只落在意见点名的位置（未被点名段落哈希不变）；复评含 reviewer 与逐条 closed / still-open 结论；REVISION_LOG.md 记录的轮次与插件计数一致；仍有 blocking 时不得标记完成。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），修订稿是内容产物；记录落 verdicts/08-rh-doc-revise.json。',
+        '第 9 环「润色与人格化」判据：REPORT_STIFF.md 的 sha256 与动手前一致；两版 Markdown 的数字多重集合与引文编号集合完全相同；章节标题与顺序一致、表格与图注数量一致；HUMANIZE_PARITY.json 的 verdict 为 ok 并记录两版 sha256；每千字模板连接词不超过八处、平均句长 18 到 36 字、短句占比不低于一成五；评价词残留数为零。全过才 accepted。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），润色稿是内容产物；记录落 verdicts/09-rh-report-humanize.json。',
+        '第 10 环「双版本成品导出」判据：两版各出 tex / pdf / docx 共六份都存在且字节数大于零，缺任一份即不通过；参考文献条目总数等于带链接数加显式标注无链接数，带链接比例不低于六成；LaTeX 的接班命令个数、docx 的外部超链接关系数、PDF 的 URI 动作数三者都等于带链接条目数；两版数字与引文集合一致；每版 docx 能被重新打开且标题数与表格数一致。全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-10），导出是机械产物不消耗评审轮次；记录落 verdicts/10-rh-report-export.json。',
       ].join(''),
-      exit: '八个环节全部 accepted 才结束；最后一环不产出新的研究内容，只把定稿导出为 docx / pdf / LaTeX 三份成品，导出失败同样算未完成。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、第 7 环仍有未闭环 blocking、或存在编造文献与数据的迹象。三类回退分别对应三类问题：文献不够用 reopen 退回第 2 环补检索；缺归纳依据退回第 3 环；blocking 涉及章节结构或论证顺序时退回第 4 环重写（都计入 attempts）。第 6、7 环的两轮闭环按此执行：第 6 环评审完成即 first review（reviewRounds=1）；若有 blocking，用 reopen 把第 7 环退回重做并写明改哪条（attempts+1），改完再评审（reviewRounds=2）；轮次达上限仍有 blocking 必须 escalate，不许自行开第三轮。引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
+      exit: '十个环节全部 accepted 才结束；第 5 环补图表、第 9 环只改表达不改事实、第 10 环把润色稿与原稿各导出为 tex / pdf / docx 共六份，任一份缺失、两版对不上、或任一参考文献链接退化成纯文本，都算未完成。出现任一项即停止：检索式不可复现、纳排标准不可判定、去重后文献少于下限、正文没有任何图或表、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、第 8 环仍有未闭环 blocking、或存在编造文献与数据的迹象。三类回退分别对应三类问题：文献不够用 reopen 退回第 2 环补检索；缺归纳依据退回第 3 环；blocking 涉及章节结构或论证顺序时退回第 4 环重写（都计入 attempts）。第 7、8 环的两轮闭环按此执行：第 7 环评审完成即 first review（reviewRounds=1）；若有 blocking，用 reopen 把第 8 环退回重做并写明改哪条（attempts+1），改完再评审（reviewRounds=2）；轮次达上限仍有 blocking 必须 escalate，不许自行开第三轮。引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
     },
   },
   {

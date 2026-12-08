@@ -46,9 +46,13 @@ for (const key of ['survey', 'litreview']) {
   const paths = new Set(workflow.contracts.acceptance.match(/verdicts\/\d\d-/g) ?? [])
   check(`${key} 每一环都有判据与落盘路径`, paths.size === workflow.skillKeys.length,
     `${paths.size} vs ${workflow.skillKeys.length}`)
+  // The wording must follow the real stage count, so a stage added later cannot
+  // leave the contract saying "seven stages" over an eight-stage chain.
+  const CN = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二']
+  const expectedExit = `${CN[workflow.skillKeys.length]}个环节全部 accepted`
   check(`${key} 的结束条件按实际环数措辞`,
-    workflow.contracts.exit.startsWith(['七', '八'][key === 'survey' ? 0 : 1] + '个环节全部 accepted'),
-    workflow.contracts.exit.slice(0, 24))
+    workflow.contracts.exit.startsWith(expectedExit),
+    `want "${expectedExit}", got "${workflow.contracts.exit.slice(0, 24)}"`)
   check(`${key} 的契约提到导出成品`,
     /docx/.test(workflow.contracts.acceptance) && /pdf/i.test(workflow.contracts.acceptance))
   check(`${key} 的导出环节禁止降级`,

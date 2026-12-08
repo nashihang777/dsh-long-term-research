@@ -80,40 +80,45 @@ REVISION_LOG.md（逐条意见编号、修订位置、修订前后差异、复�
   },
   {
     key: 'rh-report-export',
-    name: '报告成品导出（docx / pdf / LaTeX）',
-    description: '报告定稿后要交付成可打开的文件时使用：由 Markdown 正文生成 LaTeX 源码、编译出的 PDF 与 Word 文档，三份都出并写清单。只想改正文内容、或还没有定稿报告时不要用。',
-    whenToUse: '输入=定稿的 Markdown 报告与配图；触发=导出 docx / pdf / tex 三份成品；不触发=正文还要改，或只要一份纯文本',
+    name: '报告成品导出（双版本 · docx / pdf / LaTeX）',
+    description: '报告定稿后要交付成可打开的文件时使用：润色稿与僵硬稿各出一套 tex / pdf / docx，参考文献在三种格式里都能点开原文链接。只想改正文内容、或还没有定稿报告时不要用。',
+    whenToUse: '输入=润色稿与僵硬原稿两版 Markdown 及配图；触发=两版各出 tex/pdf/docx 并使参考文献可点击；不触发=正文还要改',
     category: 'writing',
     requires: ['tex', 'docx', 'filesystem'],
     recommended: false,
     rLevel: 'R2',
     content: `## 目标
-把定稿的 Markdown 报告变成可直接交给读者的三份成品：LaTeX 源码（可改）、PDF（可打印）、Word（可批注）。三份必须同源、同内容，不允许只交其中一两份。
+把定稿变成可直接交付的文件，而且一次交付两份：润色稿（给人读的）与僵硬原稿（备选备份，用于核对润色有没有走样）。三种格式各两份，参考文献在三种格式里都能点开原文链接。
+
+为什么要两份：润色稿更耐读，但一旦有人怀疑「润色时是不是改了数字」，唯一能自证的办法就是拿原稿逐条对。原稿必须原样一起交付。
 
 ## 输入契约
-定稿报告正文（Markdown，含标题层级、表格、图注与来源清单）、配图文件路径、报告标题与署名信息、交付语言。作为工作流最后一环时，输入来自上游成文与修订环节的最终产物。
+两版 Markdown（REPORT_HUMAN.md 与 REPORT_STIFF.md）、各自的配图、参考文献清单、报告标题与署名、交付语言。作为工作流最后一环时，输入来自上游润色环节的两份产物与其对账记录。
 
 ## 步骤
-1. 探测工具链：xelatex（或 latexmk）、python 与 python-docx。任一缺失立即报错并给出安装指引，不降级为只交 Markdown；
-2. 先固化一份「导出中间稿」：把 Markdown 的标题层级、表格、图注、脚注、引用编号解析成统一结构，三份成品都从这一份生成，避免三者内容漂移；
-3. 生成 LaTeX 源码：中文用 ctexart + xelatex（不用 pdflatex，中文会缺字），设置封面（标题、副标题、日期、任务标识）、目录、页边距与图表浮动；表格转 tabular 并在超宽时用 longtable；图用 graphicx 引用相对路径；数学保持 $...$；源码里不留 TODO 与占位符；
-4. 编译 PDF：xelatex 连编两轮（目录与交叉引用需要第二轮才稳定），日志里的错误按行号定位逐个修，不允许带着 Error 交稿；
-5. 生成 Word：用 python-docx，标题用 Word 内置标题样式（便于生成导航与目录），正文设置中文字体（中文用等线或宋体、西文用 Times New Roman，均通过 rFonts 的 eastAsia 设置），表格用真实 Word 表格而非制表符对齐，图片按正文宽度插入；
-6. 三份对账：从中间稿统计标题数、表格数、图数，逐项与 PDF 页数、docx 段落与表格数比对，数量不符就说明有内容在转换中丢失，必须修到一致；
-7. 写 EXPORT_MANIFEST.json：每份成品的格式、绝对路径、字节数、sha256、生成工具与版本、以及中间稿的 sha256。
+1. 探测工具链：xelatex、python 与 python-docx。任一缺失立即报错并给安装指引，不降级为只交 Markdown；
+2. 两版都要验：先确认 REPORT_STIFF.md 的 sha256 与润色环节记录的一致（原稿未被改动），否则停止导出——原稿被改过，reports 之间的差异就说不清了；
+3. 从两版各抽一遍数字多重集合与引文编号集合，逐项比对；有差异就停止导出并指出差异位置，不许「先导出来再说」；
+4. 生成 LaTeX 源码（每版一份）：中文用 ctexart 并以 xelatex 编译；导言区必须加载 \\usepackage[unicode]{hyperref} 与 \\urlstyle{same}；参考文献用 \\href{原文链接}{条目} 形式，使 PDF 里的条目可点击；
+5. 编译 PDF（每版两份各连编两轮，目录与交叉引用要第二轮才稳定），日志错误按行号逐个修，不允许带 Error 交稿；
+6. 生成 Word（每版一份）：python-docx 写标题样式与 eastAsia 中文字体；参考文献的链接不能是纯文本——用 python-docx 的 part.relate_to(url, RT.HYPERLINK, is_external=True) 加 <w:hyperlink> 元素，生成真正的 Word 超链接（Ctrl+点击可打开）；
+7. 参考文献条目规则：每一条要么带原文链接（DOI / arXiv / 出版方页面，取最稳定的一条），要么在条目末尾显式写「（无原文链接：<原因>）」。带链接的比例不低于六成；低于八成要在清单里记一条 warning 说明原因，但不阻断导出——少数文献确实找不到可公开访问的原文；
+8. 复核链接：在 LaTeX 源码里数 \\href 的个数，在 docx 的 word/_rels/document.xml.rels 里数 TargetMode="External" 的关系数，在 PDF 字节里数 /URI 动作数，三者都必须等于「带链接的参考文献条数」，缺一条就说明有一个链接在某种格式里退化成了纯文本；
+9. 对账：两版的标题数、表格数、图数必须相同（润色只改表达）；同一版的 docx 标题数与表格数要与它的中间稿一致；
+10. 写 EXPORT_MANIFEST.json：两版各三份共六条的格式、路径、字节数、sha256、工具与版本；两版的中间稿 sha256；参考文献统计（总数、带链接数、无链接数及原因）；链接三格式复核结果；两版数字/引文比对结论。
 
 ## 产物
-REPORT.tex（LaTeX 源码）、REPORT.pdf（编译成品）、REPORT.docx（Word 成品）、EXPORT_MANIFEST.json（三份的路径/大小/sha256/工具版本）。
+REPORT_HUMAN.tex / .pdf / .docx、REPORT_STIFF.tex / .pdf / .docx（共六份）、EXPORT_MANIFEST.json（六份的路径/大小/sha256、引文链接统计、两版比对结论）。
 
 ## 验收断言
-- tex、pdf、docx 三份都存在且字节数大于零，缺任一份即不通过；
-- 三份的 sha256 都记入清单，且清单里的中间稿 sha256 与当前中间稿一致（说明三份同源）；
-- xelatex 编译退出码为 0，日志中未定义引用与未定义命令计数为零；
-- PDF 页数不少于一页，且能在日志里找到 Output written 记录；
-- docx 能被 python-docx 重新打开，其标题数与表格数与中间稿一致；
-- 三份成品的标题数量一致，正文首段文字一致（抽查一处即可，用于发现「导出了但只导出了一部分」）。
+- 六份成品都存在且字节数大于零；缺任一份即不通过；
+- 参考文献条目总数 = 带链接数 + 显式标注无链接数，没有静默缺链接的条目；带链接比例不低于六成；
+- LaTeX 里 \\href 个数、docx 里 TargetMode="External" 关系数、PDF 里 /URI 动作数，三者都等于带链接的条目数；
+- 两版的数字多重集合与引文编号集合完全一致，且 REPORT_STIFF.md 的 sha256 与润色环节记录一致；
+- 两版的标题数、表格数、图数相同；每版 docx 能被 python-docx 重新打开且标题数与表格数与中间稿一致；
+- 每版 xelatex 编译退出码为 0，日志里未定义引用与未定义命令计数为零，PDF 至少一页并有 Output written 记录。
 
 ## 失败处理
-工具链缺失时显式报错并给安装指引（缺 pdflatex/xelatex 装 TeX Live，缺 python-docx 装 python-docx），不许把「只生成了 Markdown」当成成功；编译错误修不动就定位最小可复现片段单独报，不许用跳过章节的方式换一份能编过的稿子；docx 与 PDF 内容不一致时以中间稿为准重导，不许手工修补其中一份。`,
+工具链缺失时显式报错并给安装指引，不许把「只生成了 Markdown」当成成功；两版数字对不上时停止导出并指出位置，不许挑一版交；链接在某种格式里退化成纯文本时必须修到一致，不许在清单里写一句「已知问题」放过——参考文献能不能点开，是人工核对引文可靠性的最后一道保险。`,
   },
 ]
