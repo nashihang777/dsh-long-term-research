@@ -11,6 +11,9 @@
  *   - summary-present   the summary is long enough to say what happened
  *   - numbers-traceable every number in the summary appears in a text artifact
  *   - skill-assertions  the stage's skill declares 3–6 acceptance assertions
+ *   - chart-budget      when the stage ships CHART_BUDGET.json: the figure and table
+ *                       count matches the declared proportion of the argument volume,
+ *                       with the 2+2 floor, and every chart points at real evidence
  *   - export-links      when the stage ships EXPORT_MANIFEST.json: both variants exist
  *                       in all three formats and every reference link survived in
  *                       LaTeX, PDF and docx (see lib/export-verify.js)
@@ -19,6 +22,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { findManifest, verifyExportBundle } from './export-verify.js'
+import { verifyChartBudget } from './chart-budget.js'
 
 const TEXT_EXTENSIONS = new Set(['.md', '.txt', '.json', '.csv', '.tsv', '.tex', '.bib', '.yml', '.yaml', '.log', '.html'])
 const MAX_READ_BYTES = 2 * 1024 * 1024
@@ -169,6 +173,41 @@ export function auditStage({ stage, skill, t, previous }) {
       : t('h.audit.skillAssertionsFew', { count: declared }),
   ))
   if (declared < 3) warnings.push(t('h.audit.skillAssertionsFew', { count: declared }))
+
+  // --- the chart budget is arithmetic, so check the arithmetic ------------
+  //
+  // The rule is a proportion of the argument volume with a floor, and the two ways to
+  // cheat it are to invent chart data or to pad the argument with extra conclusions.
+  // The first is caught by requiring evidence ids that exist in the declared universe;
+  // the second by hash-comparing the conclusion list against the stage that wrote it.
+  const budgetPath = artifacts
+    .map(artifact => String(artifact?.path ?? ''))
+    .find(path => path !== '' && path.endsWith('CHART_BUDGET.json') && existsSync(path)) ?? null
+  if (budgetPath !== null) {
+    const argumentMapPath = artifacts
+      .map(artifact => String(artifact?.path ?? ''))
+      .find(path => path !== '' && path.endsWith('ARGUMENT_MAP.json') && existsSync(path)) ?? null
+    let report = null
+    try {
+      report = verifyChartBudget(budgetPath, { argumentMapPath })
+    } catch (error) {
+      report = { ok: false, problems: [String(error?.message ?? error)] }
+    }
+    checks.push(check(
+      'chart-budget',
+      t('h.audit.chartBudget'),
+      report.ok === true ? 'pass' : 'fail',
+      report.ok === true
+        ? t('h.audit.chartBudgetOk', {
+          charts: report.charts,
+          figures: report.figures,
+          tables: report.tables,
+          quantity: report.computed.quantity,
+        })
+        : t('h.audit.chartBudgetFail', { list: report.problems.slice(0, 6).join('; ') }),
+    ))
+    if (report.ok !== true) warnings.push(t('h.audit.chartBudgetFail', { list: report.problems.slice(0, 6).join('; ') }))
+  }
 
   // --- export bundles get their links verified, not just promised ----------
   //
