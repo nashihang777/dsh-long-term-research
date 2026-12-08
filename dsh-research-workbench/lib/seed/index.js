@@ -15,6 +15,7 @@ import { SKILLS as TALKS } from './skills-talks.js'
 import { SKILLS as META } from './skills-meta.js'
 import { SKILLS as OPTIONAL } from './skills-optional.js'
 import { SKILLS as CONTRACTS } from './skills-contracts.js'
+import { SKILLS as SEARCH_PROTOCOL } from './skills-search-protocol.js'
 import { SKILLS as SEARCH_EXTRA } from './skills-search-extra.js'
 import { SKILLS as WRITING_EXTRA } from './skills-writing-extra.js'
 import { SKILLS as WRITING_EXTRA2 } from './skills-writing-extra2.js'
@@ -86,7 +87,7 @@ export const BUILTIN_SKILLS = assemble()
  * `rh-contracts` only carries the three cross-cutting rules, so it is published
  * like any other skill but never counted in the reconciliation table.
  */
-export const AUXILIARY_SKILLS = CONTRACTS
+export const AUXILIARY_SKILLS = [...CONTRACTS, ...SEARCH_PROTOCOL]
 
 export const BUILTIN_WORKFLOWS = WORKFLOWS
 

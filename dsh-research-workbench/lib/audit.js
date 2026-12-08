@@ -11,6 +11,10 @@
  *   - summary-present   the summary is long enough to say what happened
  *   - numbers-traceable every number in the summary appears in a text artifact
  *   - skill-assertions  the stage's skill declares 3–6 acceptance assertions
+ *   - retrieval-protocol when the stage ships RETRIEVAL_PROTOCOL.json: the plan uses
+ *                       enough distinct query strategies across enough channels, ran
+ *                       to measured saturation, and merged duplicates with recorded
+ *                       reasons (see lib/search-protocol.js)
  *   - chart-budget      when the stage ships CHART_BUDGET.json: the figure and table
  *                       count matches the declared proportion of the argument volume,
  *                       with the 2+2 floor, and every chart points at real evidence
@@ -23,6 +27,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { findManifest, verifyExportBundle } from './export-verify.js'
 import { verifyChartBudget } from './chart-budget.js'
+import { verifyRetrievalProtocol } from './search-protocol.js'
 
 const TEXT_EXTENSIONS = new Set(['.md', '.txt', '.json', '.csv', '.tsv', '.tex', '.bib', '.yml', '.yaml', '.log', '.html'])
 const MAX_READ_BYTES = 2 * 1024 * 1024
@@ -173,6 +178,49 @@ export function auditStage({ stage, skill, t, previous }) {
       : t('h.audit.skillAssertionsFew', { count: declared }),
   ))
   if (declared < 3) warnings.push(t('h.audit.skillAssertionsFew', { count: declared }))
+
+  // --- retrieval coverage: many queries, saturation, real dedupe --------
+  //
+  // The complaint this answers: two runs of the same topic produced different corpora
+  // because each invented its own search strings, so a reader cannot tell "nothing
+  // more exists" from "we stopped looking". The plan is frozen and reused; the log
+  // proves saturation; the dedupe record proves the same fact was not counted three
+  // times because it arrived as a preprint, a paper and a news item.
+  const artifactPaths = artifacts.map(artifact => String(artifact?.path ?? ''))
+  const protocolPath = artifactPaths.find(path => path !== '' && path.endsWith('RETRIEVAL_PROTOCOL.json') && existsSync(path)) ?? null
+  if (protocolPath !== null) {
+    const dir = protocolPath.slice(0, Math.max(protocolPath.lastIndexOf('/'), protocolPath.lastIndexOf('\\')) + 1)
+    const findNear = name => {
+      const direct = artifactPaths.find(path => path.endsWith(name) && existsSync(path))
+      if (direct !== undefined) return direct
+      const beside = `${dir}${name}`
+      return existsSync(beside) ? beside : null
+    }
+    let report = null
+    try {
+      report = verifyRetrievalProtocol({
+        protocolPath,
+        logPath: findNear('SEARCH_LOG.jsonl'),
+        dedupePath: findNear('DEDUPE.json'),
+        evidencePath: findNear('EVIDENCE.json'),
+      })
+    } catch (error) {
+      report = { ok: false, problems: [String(error?.message ?? error)] }
+    }
+    checks.push(check(
+      'retrieval-protocol',
+      t('h.audit.retrievalProtocol'),
+      report.ok === true ? 'pass' : 'fail',
+      report.ok === true
+        ? t('h.audit.retrievalProtocolOk', {
+          queries: report.saturation?.totalQueries ?? 0,
+          items: report.saturation?.finalTotal ?? 0,
+          strategies: (report.strategies ?? []).length,
+        })
+        : t('h.audit.retrievalProtocolFail', { list: report.problems.slice(0, 6).join('; ') }),
+    ))
+    if (report.ok !== true) warnings.push(t('h.audit.retrievalProtocolFail', { list: report.problems.slice(0, 6).join('; ') }))
+  }
 
   // --- the chart budget is arithmetic, so check the arithmetic ------------
   //

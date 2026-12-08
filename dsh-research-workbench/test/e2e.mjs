@@ -15,6 +15,15 @@ function entryFor(workflow) {
 }
 // The DSH Web port changes between installations; override with RW_API.
 const API = process.env.RW_API ?? 'http://127.0.0.1:5412/dsh-research-workbench/api'
+
+/**
+ * The auxiliary skills the package ships. Read from the seed so the assertion tracks
+ * the package instead of a literal that goes stale.
+ */
+function seedAuxiliaryKeys() {
+  return AUXILIARY_SKILLS.map(skill => skill.key)
+}
+
 // Scratch work goes to the OS temp directory, not to wherever this checkout happens to
 // sit: a hard-coded personal path in a shared repo leaks the author's disk layout and
 // breaks for anyone else.
@@ -23,6 +32,7 @@ const FOLDER_ROOT = mkdtempSync(join(tmpdir(), 'rw-e2e-'))
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { AUXILIARY_SKILLS } from '../lib/seed/index.js'
 
 const folder = join(FOLDER_ROOT, 'rw-e2e-scratch')
 mkdirSync(folder, { recursive: true })
@@ -283,9 +293,13 @@ try {
   // Derive the ledger total from the group counts the server reports, instead of
   // hard-coding 81: adding skills must not fail this for the wrong reason.
   const groupTotal = groupState.groups.reduce((sum, group) => sum + group.count, 0)
+  // The auxiliary count comes from the seed, not from a literal: the split between
+  // ledger and auxiliary skills is a package fact, and hard-coding it made this test
+  // fail the day a second auxiliary skill was added.
+  const expectedAuxiliary = seedAuxiliaryKeys().length
   check('主账技能总数等于各分组计数之和',
-    groupState.stats.skills === groupTotal && groupState.stats.auxiliary === 1,
-    `skills=${groupState.stats.skills} groupTotal=${groupTotal} auxiliary=${groupState.stats.auxiliary}`)
+    groupState.stats.skills === groupTotal && groupState.stats.auxiliary === expectedAuxiliary,
+    `skills=${groupState.stats.skills} groupTotal=${groupTotal} auxiliary=${groupState.stats.auxiliary} (seed ${expectedAuxiliary})`)
   // Count from the seed instead of hard-coding, so adding a workflow does not
   // break the suite for the wrong reason.
   const builtinCount = groupState.workflows.filter(workflow => workflow.builtin).length

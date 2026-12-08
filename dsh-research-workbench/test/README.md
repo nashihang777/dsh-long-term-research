@@ -51,6 +51,10 @@ node test/report-export.mjs
 #     抓住 docx 里退化成纯文本的链接，并确认审计把它判成 fail 而不是 warn
 node test/export-links.mjs
 
+# 5e-2. 检索协议：多式检索（≥6 查询/≥4 策略/≥2 通道）、饱和判定（尾部 3 条 <5%）、
+#       去重合并算式自洽；方案沿用的哈希与改版理由都必须成立
+node test/search-protocol.mjs
+
 # 5f. 图表配比：Aquantity = Conclusion_N × AMethod_N，Charts = k×Aquantity×(1±t)，
 #     下限两图两表；造假数据、事后加结论、改论证地图都必须失败
 node test/chart-budget.mjs

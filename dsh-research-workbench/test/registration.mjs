@@ -37,10 +37,26 @@ try {
   const coreOnly = service.skillsForRegistration()
   const skillRows = coreOnly.filter(row => row.metadata.kind === 'skill')
   const entryRows = coreOnly.filter(row => row.metadata.kind === 'workflow-entry')
-  const auxiliaryCount = service.db.skills.filter(skill => skill.auxiliary === true).length
-  check('默认只发布 core 分组的 13 条主账技能（+1 条辅助）',
-    skillRows.length === 13 + auxiliaryCount,
-    `${skillRows.length} (auxiliary ${auxiliaryCount})`)
+  // Derive the expectation rather than counting auxiliaries by hand: a skill is
+  // published when its own group is enabled AND its toolchain is available, and that
+  // rule applies to auxiliary skills exactly as it does to the main ledger. Writing
+  // "13 + auxiliaryCount" here broke the moment a second auxiliary skill landed in a
+  // different group, which is the test's fault, not the product's.
+  const enabledGroupsAtDefault = new Set(service.enabledGroups())
+  const togglesAtDefault = service.toggles()
+  const publishable = service.db.skills.filter(skill => enabledGroupsAtDefault.has(skill.category)
+    && skillAvailability(skill.key, skill.requires, togglesAtDefault).available === true)
+  const publishableKeys = new Set(publishable.map(skill => skill.key))
+  const publishedKeys = new Set(skillRows.map(row => row.name))
+  const coreLedger = publishable.filter(skill => skill.auxiliary !== true).length
+  const coreAuxiliary = publishable.filter(skill => skill.auxiliary === true).length
+  check('默认发布的正好是「启用分组内且工具链可用」的技能',
+    publishableKeys.size === publishedKeys.size
+    && [...publishableKeys].every(key => publishedKeys.has(key)),
+    `want ${publishableKeys.size}, got ${publishedKeys.size}`)
+  check('默认只发布 core 分组的技能，没有越界发布',
+    publishedKeys.size === coreLedger + coreAuxiliary,
+    `${coreLedger} 主账 + ${coreAuxiliary} 辅助 = ${publishedKeys.size}`)
   // Compute the expectation instead of hard-coding it: an entry skill appears
   // when every step's skill is in an enabled group and currently available.
   const expectedCoreEntries = service.db.workflows.filter(workflow => workflow.skillKeys.every(key => {
@@ -82,13 +98,12 @@ try {
   // Skills are filtered twice: by group and by capability toggle. Compute the
   // expectation from the live probe instead of hard-coding 81; auxiliary skills
   // are always publishable and sit outside the ledger.
-  const countedForPublish = service.db.skills.filter(skill => skill.auxiliary !== true)
-  const blocked = countedForPublish.filter(skill => {
+  const blocked = service.db.skills.filter(skill => {
     const availability = skillAvailability(skill.key, skill.requires, toggles)
     return availability.available !== true
   })
-  const expectedSkills = countedForPublish.length - blocked.length + auxiliaryCount
-  check('全部开启分组后，发布数 = 主账 − 被开关挡住 + 辅助',
+  const expectedSkills = service.db.skills.length - blocked.length
+  check('全部开启分组后，发布数 = 全部技能 − 被开关挡住的',
     all.filter(row => row.metadata.kind === 'skill').length === expectedSkills,
     `${all.filter(row => row.metadata.kind === 'skill').length} vs ${expectedSkills} (blocked: ${blocked.map(skill => skill.key).join(',')})`)
   check('被挡住的技能都能说清是哪条开关',
@@ -139,8 +154,9 @@ try {
   // --- a group turned off again removes its skills ------------------------
   service.updateSettings({ enabledGroups: ['core'] })
   const back = service.skillsForRegistration()
-  check('关掉分组后对应技能不再发布', back.filter(row => row.metadata.kind === 'skill').length === 13 + auxiliaryCount,
-    String(back.filter(row => row.metadata.kind === 'skill').length))
+  check('关掉分组后对应技能不再发布',
+    back.filter(row => row.metadata.kind === 'skill').length === publishedKeys.size,
+    "${back.filter(row => row.metadata.kind === 'skill').length} vs ${publishedKeys.size}")
 } finally {
   service.save?.()
   rmSync(dir, { recursive: true, force: true })
