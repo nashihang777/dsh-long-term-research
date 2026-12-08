@@ -64,6 +64,10 @@ node test/chart-budget.mjs
 #     进度不复制、目录必须独立（同目录会互相覆盖 .research）、占用目录被拒
 node test/duplicate.mjs
 
+# 5h. 分组开关就地可开：校验报告带 groupNeeds（本工作流需要哪些分组、各覆盖几步、是否已启用），
+#     任务页把它渲染成勾选框；插件仍不会自己开组，只是不再把用户赶去设置页
+node test/group-switcher.mjs
+
 # 6a. 工作流入口入参：每个工作流声明 entryInputs、缺必填不能建任务、
 #     BRIEF.md 落盘内容正确、旧任务能被识别出缺必填
 node test/entry-inputs.mjs

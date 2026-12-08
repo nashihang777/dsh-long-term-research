@@ -2046,6 +2046,10 @@ export class ResearchService {
       signature: workflow.signature,
       contracts: workflow.contracts,
       skills: workflow.skills.map(skill => ({ key: skill.key, name: skill.name, requires: skill.requires ?? ['none'] })),
+      // Which groups this task's workflow needs, and whether each is on. The task page
+      // renders them as checkboxes under the failed check so the user can fix it in
+      // place instead of being sent to Settings.
+      groupNeeds: checklist.groupNeeds ?? null,
       folder: task.folder,
       outputLanguage: this.outputLanguage(),
       outputLanguageLabel: outputLanguage,
@@ -2115,6 +2119,9 @@ export class ResearchService {
           const skill = skillsByKey.get(key)
           return { key, name: skill?.name ?? key, requires: skill?.requires ?? ['none'] }
         }),
+        // Carried as data so the task page can offer the checkboxes next to the failed
+        // check rather than sending the user to Settings mid-task.
+        groupNeeds: checklist.groupNeeds ?? null,
         folder: folder ?? null,
         outputLanguage: this.outputLanguage(),
         outputLanguageLabel: outputLanguage,

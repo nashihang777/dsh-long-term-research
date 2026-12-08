@@ -905,6 +905,7 @@ window.__ModuleLoader__.load({
       extra,
       onAcknowledge,
       acknowledged,
+      groupSwitcher,
     }) {
       const [ack, setAck] = useState(acknowledged === true)
       if (report === null || report === undefined) return null
@@ -946,7 +947,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'rw-row', style: { gap: 6 } },
               h('span', { className: 'rw-name', style: { fontWeight: 500 } }, check.label),
               h(Tag, { tone: check.status === 'pass' ? 'ok' : (check.status === 'fail' ? 'error' : 'warn') }, T(`check.status.${check.status}`))),
-            h('div', { className: 'rw-hint', style: { marginTop: 2, whiteSpace: 'pre-wrap' } }, check.detail))))),
+            h('div', { className: 'rw-hint', style: { marginTop: 2, whiteSpace: 'pre-wrap' } }, check.detail),
+            // The group checkboxes sit under the check that failed, so fixing it does
+            // not mean leaving this page.
+            check.id === 'groups-enabled' ? (groupSwitcher ?? null) : null)))),
         h('div', { className: 'rw-section' }, T('report.judgeTitle')),
         report.judge?.used === true
           ? h('div', { className: 'rw-card', style: { padding: '8px 10px' } },
@@ -1880,6 +1884,100 @@ window.__ModuleLoader__.load({
           : null))
     }
 
+    // ------------------------------------------------------------- group switcher
+
+    /**
+     * Enable a workflow's required groups from where the failure is reported.
+     *
+     * The gate is deliberate: the plugin never turns a group on by itself, because a
+     * group decides which skills exist and enabling one broadens what every task in
+     * this profile can reach. What was wrong was the *route* — being told "go to
+     * Settings" mid-task and losing your place. So the same checkboxes live here, the
+     * workflow's own groups are marked, and pressing save re-runs validation.
+     */
+    function GroupSwitcher({ report, data, busy, onSave, toast }) {
+      const needs = Array.isArray(report?.groupNeeds) ? report.groupNeeds : []
+      const all = Array.isArray(data.groups) ? data.groups : []
+      const required = new Set(needs.map(need => need.key))
+      const missing = needs.filter(need => need.enabled !== true)
+      const [groups, setGroups] = useState(() => data.settings?.enabledGroups ?? ['core'])
+      const [saving, setSaving] = useState(false)
+
+      // Keep local selection in step with the profile: another page may have changed it.
+      useEffect(() => {
+        setGroups(data.settings?.enabledGroups ?? ['core'])
+      }, [data.settings?.enabledGroups])
+
+      const dirty = groups.slice().sort().join(',') !== (data.settings?.enabledGroups ?? []).slice().sort().join(',')
+      const canSave = dirty && groups.length > 0 && saving !== true && busy !== true
+
+      const save = async () => {
+        setSaving(true)
+        try {
+          await apiPost('settings.update', { enabledGroups: groups })
+          toast(T('groups.saved'))
+          await onSave()
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      if (all.length === 0) return null
+      return h('div', { className: 'rw-card', style: { marginTop: 8 } },
+        h('div', { className: 'rw-row', style: { gap: 6, marginBottom: 6, flexWrap: 'wrap' } },
+          h('span', { className: 'rw-name', style: { fontWeight: 500 } }, T('groups.title')),
+          missing.length === 0
+            ? h(Tag, { tone: 'ok' }, T('groups.allOn'))
+            : h(Tag, { tone: 'error' }, T('groups.missing', { count: missing.length }))),
+        h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('groups.hint')),
+        missing.length === 0 ? null : h('div', { className: 'rw-hint', style: { marginBottom: 8 } },
+          T('groups.missingList', { list: missing.map(need => need.label).join('、') })),
+        h('div', { className: 'rw-col', style: { gap: 2 } },
+          all.map(group => {
+            const needed = required.has(group.key)
+            const need = needs.find(item => item.key === group.key)
+            return h('label', {
+              key: group.key,
+              className: 'rw-check',
+              style: { cursor: 'pointer' },
+            },
+            h('input', {
+              type: 'checkbox',
+              checked: groups.includes(group.key),
+              onChange: event => {
+                setGroups(prev => (event.target.checked
+                  ? [...new Set([...prev, group.key])]
+                  : prev.filter(key => key !== group.key)))
+              },
+            }),
+            h('div', { style: { flex: 1 } },
+              h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+                h('span', { className: 'rw-name', style: { fontWeight: needed ? 600 : 400 } }, group.label),
+                // The label the user asked for: which groups THIS workflow needs, and
+                // how many of its steps each one covers.
+                needed
+                  ? h(Tag, { tone: need?.enabled === true ? 'brand' : 'error' },
+                    need?.enabled === true
+                      ? T('groups.neededBy', { count: need.skillCount })
+                      : T('groups.neededOff', { count: need.skillCount }))
+                  : null,
+                h('span', { className: 'rw-hint' }, T('settings.groupsCount', { count: group.count }))),
+              needed && Array.isArray(need?.skills) && need.skills.length > 0
+                ? h('div', { className: 'rw-hint', style: { marginTop: 2 } }, need.skills.join('、'))
+                : null))
+          })),
+        h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', gap: 8, marginTop: 8, flexWrap: 'wrap' } },
+          h(Btn, {
+            size: 'sm',
+            onClick: () => setGroups(prev => [...new Set([...prev, ...needs.map(need => need.key)])]),
+            disabled: missing.length === 0 || saving === true,
+          }, T('groups.enableRequired', { count: missing.length })),
+          h(Btn, { size: 'sm', kind: 'primary', onClick: save, disabled: !canSave },
+            saving ? T('common.saving') : T('groups.save'))) )
+    }
+
     // -------------------------------------------------------------------- detail
 
     function StageCard({ stage, active, onSelect, onFork, onAccept }) {
@@ -2459,6 +2557,19 @@ window.__ModuleLoader__.load({
                 report,
                 busy,
                 acknowledged,
+                // Enabling a required group belongs next to the check that failed, not
+                // behind a trip to Settings; saving re-runs validation in place.
+                groupSwitcher: h(GroupSwitcher, {
+                  report,
+                  data,
+                  busy,
+                  toast,
+                  onSave: async () => {
+                    await load()
+                    await runValidation()
+                    onRefresh()
+                  },
+                }),
                 confirmText: detail.status === 'failed' ? T('taskDetail.resume') : T('report.confirmDefault'),
                 confirmDisabled: !canStart,
                 onAcknowledge: async () => {
@@ -4559,7 +4670,7 @@ window.__ModuleLoader__.load({
       // The tasks table and the flow canvas are here because neither had any render
       // coverage: a broken flow view shipped without a test noticing, since the smoke
       // test only ever exercised the list.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, DuplicateDialog, TaskDetail, tutorialSteps, tourLayout, buildTree, layoutTree, suggestCopyFolder },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, DuplicateDialog, TaskDetail, GroupSwitcher, ReportView, tutorialSteps, tourLayout, buildTree, layoutTree, suggestCopyFolder },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service

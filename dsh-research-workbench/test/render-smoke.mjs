@@ -756,7 +756,102 @@ try {
     }
   }
 
+  // --- the group switcher sits under the failed check ----------------------
+  //
+  // The user should not have to leave the task page, find Settings, switch a group
+  // on and come back. The switches are the same switches; only the route changed.
+  {
+    const { GroupSwitcher, ReportView } = moduleApi.__test ?? {}
+    if (typeof GroupSwitcher !== 'function' || typeof ReportView !== 'function') {
+      failures += 1
+      console.log('groups: GroupSwitcher / ReportView is not exported through __test')
+    } else {
+      const report = {
+        ok: false,
+        kind: 'workflow',
+        hardFail: true,
+        judgeFail: false,
+        at: '2026-12-08T00:00:00Z',
+        warnings: [],
+        judge: { used: false, ok: true, risks: [], error: 'skip', model: null },
+        contracts: { review: 'r', acceptance: 'a', exit: 'e' },
+        checks: [
+          {
+            id: 'groups-enabled',
+            label: '需要的分组已启用',
+            status: 'fail',
+            detail: '这些分组还没启用：写作与图, 检索与选题',
+          },
+          { id: 'skill-loop', label: '技能齐全', status: 'pass', detail: 'ok' },
+        ],
+        groupNeeds: [
+          { key: 'writing', label: '写作与图', skillCount: 4, enabled: false, skills: ['方案', '成文', '修订', '对账'] },
+          { key: 'search', label: '检索与选题', skillCount: 1, enabled: false, skills: ['材料采集'] },
+          { key: 'core', label: '核心编排', skillCount: 3, enabled: true, skills: ['范围', '归纳', '成文'] },
+        ],
+      }
+      const data = {
+        groups: [
+          { key: 'core', label: '核心编排', count: 13, enabled: true },
+          { key: 'search', label: '检索与选题', count: 17, enabled: false },
+          { key: 'writing', label: '写作与图', count: 23, enabled: false },
+        ],
+        settings: { enabledGroups: ['core'] },
+      }
+
+      currentHooks = []
+      hookIndex = 0
+      const switcher = GroupSwitcher({ report, data, busy: false, onSave: async () => {}, toast: () => {} })
+      expect('groups: 渲染出分组开关', switcher !== null && switcher !== undefined)
+      const boxes = []
+      const labels = []
+      const collectAll = node => {
+        if (typeof node === 'string') { labels.push(node); return }
+        if (node === null || node === undefined || typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(collectAll); return }
+        if (node.type === 'input' && node.props?.type === 'checkbox') boxes.push(node)
+        for (const child of node.children ?? []) collectAll(child)
+      }
+      collectAll(switcher)
+      expect('groups: 每个分组一个勾选框', boxes.length === data.groups.length, `${boxes.length} vs ${data.groups.length}`)
+      expect('groups: 只有已启用的分组被勾上',
+        boxes.filter(box => box.props.checked === true).length === 1,
+        String(boxes.filter(box => box.props.checked === true).length))
+      expect('groups: 标出了本工作流需要的分组',
+        labels.includes('groups.neededBy') || labels.includes('groups.neededOff'),
+        labels.slice(0, 12).join(' | '))
+      expect('groups: 显示了缺几个',
+        labels.includes('groups.missing'), labels.slice(0, 12).join(' | '))
+      expect('groups: 有「启用缺少的」与「保存并重新校验」两个动作',
+        labels.includes('groups.enableRequired') && labels.includes('groups.save'),
+        labels.filter(text => text.startsWith('groups.')).join(' | '))
+
+      // And it must be reachable: rendered by ReportView directly under that check.
+      currentHooks = []
+      hookIndex = 0
+      const view = ReportView({
+        report,
+        busy: false,
+        confirmed: false,
+        acknowledged: false,
+        groupSwitcher: 'SWITCHER_PLACEHOLDER',
+        onConfirm: async () => {},
+      })
+      const seen = []
+      const findMarker = node => {
+        if (node === null || node === undefined) return
+        if (node === 'SWITCHER_PLACEHOLDER') { seen.push(node); return }
+        if (typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(findMarker); return }
+        for (const child of node.children ?? []) findMarker(child)
+      }
+      findMarker(view)
+      expect('groups: 校验报告里嵌入了分组开关', seen.length === 1, String(seen.length))
+    }
+  }
+
   for (const [label, hooks] of [
+
 
     ['tasks-with-row', [withTask, null, false, 'tasks', null, null]],
     ['task-detail', [withTask, null, false, 'tasks', createdId, null]],

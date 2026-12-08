@@ -185,10 +185,31 @@ export function workflowChecklist({ workflow, skillsByKey, caps, folder, t, enab
 
   // Group gate: a workflow that leans on a switched-off group cannot run, and
   // silently enabling groups for the user is exactly what the design forbids.
+  //
+  // The report carries the whole decision as data (`groupNeeds`), not only as a failed
+  // check line: the task page renders those groups as checkboxes so the user can switch
+  // them on right where the failure is reported, instead of being sent to Settings and
+  // losing their place. Enabling still happens through an explicit click — the plugin
+  // never turns a group on for the user.
+  let groupNeeds = null
   if (Array.isArray(enabledGroups)) {
     const enabled = new Set(enabledGroups)
-    const needed = [...new Set(steps.map(skill => skill.category))]
+    const counts = new Map()
+    for (const skill of steps) {
+      const category = String(skill.category ?? '')
+      if (category === '') continue
+      counts.set(category, (counts.get(category) ?? 0) + 1)
+    }
+    const needed = [...counts.keys()]
     const off = needed.filter(category => !enabled.has(category))
+    groupNeeds = needed.map(category => ({
+      key: category,
+      label: t(`h.category.${category}`),
+      skillCount: counts.get(category) ?? 0,
+      enabled: enabled.has(category),
+      // Which steps this group covers, so the checkbox can say what turning it on buys.
+      skills: steps.filter(skill => skill.category === category).map(skill => skill.name ?? skill.key),
+    }))
     checks.push(statusOfCheck(
       'groups-enabled',
       t('h.check.groupsEnabled'),
@@ -301,7 +322,7 @@ export function workflowChecklist({ workflow, skillsByKey, caps, folder, t, enab
   }
 
   const ok = checks.every(check => check.status !== 'fail')
-  return { ok, checks, warnings: [...new Set(warnings)], missing }
+  return { ok, checks, warnings: [...new Set(warnings)], missing, groupNeeds }
 }
 
 const JUDGE_SYSTEM_BASE = [
