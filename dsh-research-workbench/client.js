@@ -2146,7 +2146,7 @@ window.__ModuleLoader__.load({
      * one block, and a selection spanning blocks is refused rather than guessed at, because
      * a mark that cannot point at one block cannot be re-found later.
      */
-    function DebugDocPane({ state, marks, selectedMarkId, onSelectMark, onAddMark, busy, toast }) {
+    function DebugDocPane({ state, marks, selectedMarkId, onSelectMark, onAddMark, onExtendMark, busy, toast }) {
       const [pending, setPending] = useState(null)
       const [kind, setKind] = useState('info-error')
       const [note, setNote] = useState('')
@@ -2154,31 +2154,72 @@ window.__ModuleLoader__.load({
       const blocks = Array.isArray(state?.blocks) ? state.blocks : []
       const marksFor = blockId => marks.filter(mark => String(mark.blockId) === String(blockId))
 
-      const capture = block => {
-        const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
-        if (selection === null || selection === undefined) {
+      /**
+       * Split the current selection into one anchor per block it touches.
+       *
+       * A paragraph is a single text node in most cases, but a marked-up paragraph is split
+       * into spans, so each text node is intersected separately and the pieces are joined.
+       * A block contributes nothing when the selection merely grazes its boundary.
+       */
+      const collectAnchors = () => {
+        if (typeof window.getSelection !== 'function') return []
+        const selection = window.getSelection()
+        if (selection === null || selection === undefined || selection.rangeCount === 0) return []
+        const range = selection.getRangeAt(0)
+        if (String(range.toString() ?? '').trim() === '') return []
+        const anchors = []
+        for (const element of window.document.querySelectorAll('[data-block-id]')) {
+          let touches = false
+          try { touches = range.intersectsNode(element) } catch { touches = false }
+          if (touches !== true) continue
+          const blockId = element.getAttribute('data-block-id')
+          if (blockId === null || blockId === '') continue
+          const parts = []
+          const walker = window.document.createTreeWalker(element, NodeFilter.SHOW_TEXT, null)
+          let node = walker.nextNode()
+          while (node !== null) {
+            let inside = false
+            try { inside = range.intersectsNode(node) } catch { inside = false }
+            if (inside === true) {
+              const value = String(node.nodeValue ?? '')
+              let start = 0
+              let end = value.length
+              if (node === range.startContainer) start = Math.max(0, range.startOffset)
+              if (node === range.endContainer) end = Math.min(value.length, range.endOffset)
+              const piece = value.slice(start, end)
+              if (piece.trim() !== '') parts.push(piece)
+            }
+            node = walker.nextNode()
+          }
+          const quote = parts.join('').trim()
+          if (quote !== '') anchors.push({ blockId, quote })
+        }
+        return anchors
+      }
+
+      const capture = () => {
+        const anchors = collectAnchors()
+        if (anchors.length === 0) {
           toast(T('mark.noSelection'), 'error')
           return
         }
-        const quote = String(selection.toString() ?? '').trim()
-        if (quote === '') {
-          toast(T('mark.noSelection'), 'error')
-          return
-        }
-        if (!String(block.text ?? '').includes(quote) && block.type !== 'table') {
-          // Selecting across paragraphs produces text that belongs to neither block.
-          toast(T('mark.multiBlock'), 'error')
-          return
-        }
-        setPending({ blockId: block.id, quote })
+        setPending({ anchors })
         setKind('info-error')
         setNote('')
-        try { selection.removeAllRanges() } catch { /* selection APIs differ by host */ }
+        try { window.getSelection()?.removeAllRanges() } catch { /* selection APIs differ by host */ }
       }
 
       const submit = async () => {
         if (pending === null) return
-        const ok = await onAddMark({ blockId: pending.blockId, kind, quote: pending.quote, note: note.trim() })
+        const ok = await onAddMark({ anchors: pending.anchors, kind, note: note.trim() })
+        if (ok === true) { setPending(null); setNote('') }
+      }
+
+      // Adding to the mark already selected is what makes "the same error in five
+      // paragraphs" one lesson instead of five: mark the first, then keep feeding it.
+      const extend = async () => {
+        if (pending === null || typeof onExtendMark !== 'function') return
+        const ok = await onExtendMark(pending.anchors)
         if (ok === true) { setPending(null); setNote('') }
       }
 
@@ -2187,7 +2228,7 @@ window.__ModuleLoader__.load({
           className: 'rw-doc-block',
           'data-block-id': cell.id,
           'data-marked': marksFor(cell.id).length > 0 ? '1' : '0',
-          onMouseUp: () => capture({ id: cell.id, text: cell.text, type: 'table' }),
+          onMouseUp: capture,
         }, renderMarkedText(cell.text, marksFor(cell.id), selectedMarkId, onSelectMark)))
 
       const renderBlock = block => {
@@ -2207,7 +2248,7 @@ window.__ModuleLoader__.load({
             className: 'rw-doc-img rw-doc-block',
             'data-block-id': block.id,
             'data-marked': marksFor(block.id).length > 0 ? '1' : '0',
-            onMouseUp: () => capture(block),
+            onMouseUp: capture,
           }, `[图片] ${block.text === '' ? T('mark.imageNoCaption') : block.text}`)
         }
         return h('div', {
@@ -2215,7 +2256,7 @@ window.__ModuleLoader__.load({
           className: `${className} rw-doc-block`,
           'data-block-id': block.id,
           'data-marked': marksFor(block.id).length > 0 ? '1' : '0',
-          onMouseUp: () => capture(block),
+          onMouseUp: capture,
         }, renderMarkedText(block.text, marksFor(block.id), selectedMarkId, onSelectMark))
       }
 
@@ -2229,7 +2270,7 @@ window.__ModuleLoader__.load({
                 className: 'rw-doc-block',
                 'data-block-id': cell.id,
                 'data-marked': marksFor(cell.id).length > 0 ? '1' : '0',
-                onMouseUp: () => capture({ id: cell.id, text: cell.text, type: 'cell' }),
+                onMouseUp: capture,
               }, renderMarkedText(cell.text, marksFor(cell.id), selectedMarkId, onSelectMark)))))))))
 
       const files = Array.isArray(state?.files) ? state.files : []
@@ -2248,7 +2289,14 @@ window.__ModuleLoader__.load({
         pending === null
           ? null
           : h('div', { className: 'rw-mark-toolbar' },
-            h('span', { className: 'rw-hint' }, T('mark.selected', { text: pending.quote.length > 40 ? `${pending.quote.slice(0, 40)}…` : pending.quote })),
+            h('span', { className: 'rw-hint' },
+              pending.anchors.length > 1
+                ? T('mark.selectedMany', { count: pending.anchors.length })
+                : T('mark.selected', {
+                  text: pending.anchors[0].quote.length > 40
+                    ? `${pending.anchors[0].quote.slice(0, 40)}…`
+                    : pending.anchors[0].quote,
+                })),
             h('select', {
               className: 'rw-select',
               style: { width: 'auto' },
@@ -2262,6 +2310,11 @@ window.__ModuleLoader__.load({
               value: note,
               onChange: event => setNote(event.target.value),
             }),
+            // Feeding an existing mark is the point: the same mistake in several places is
+            // one lesson, not several complaints.
+            selectedMarkId === null || selectedMarkId === undefined
+              ? null
+              : h(Btn, { size: 'sm', disabled: busy, onClick: extend }, T('mark.extend')),
             h(Btn, { size: 'sm', kind: 'primary', disabled: busy, onClick: submit }, T('mark.save')),
             h(Btn, { size: 'sm', onClick: () => { setPending(null); setNote('') } }, T('common.cancel'))),
         state?.warning === null || state?.warning === undefined
@@ -2341,11 +2394,29 @@ window.__ModuleLoader__.load({
               className: 'rw-mark-row',
               'data-active': mark.id === selectedMarkId ? '1' : '0',
               'data-status': mark.status,
-              onClick: () => { onSelectMark(mark.id); revealBlock(mark.blockId) },
+              onClick: () => {
+                const wasSelected = mark.id === selectedMarkId
+                onSelectMark(mark.id)
+                const positions = Array.isArray(mark.anchors) && mark.anchors.length > 0
+                  ? mark.anchors.map(item => item.blockId)
+                  : [mark.blockId]
+                // Pressing the same mark again shows its next position, which is how a user
+                // checks all nine occurrences without hunting for each one.
+                const previous = wasSelected && typeof window !== 'undefined' ? window.__rwAnchorCursor : undefined
+                const index = positions.indexOf(previous)
+                const next = wasSelected && index !== -1 ? (index + 1) % positions.length : 0
+                if (typeof window !== 'undefined') window.__rwAnchorCursor = positions[next]
+                revealBlock(positions[next])
+              },
             },
             h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
               h(Tag, { tone: mark.kind === 'format' || mark.kind === 'other' ? undefined : (mark.kind === 'needs-work' || mark.kind === 'missing' ? 'warn' : 'error') },
                 markLabel(mark.kind)),
+              // How many places this one mark covers: a number above 1 is the signal that
+              // the same mistake repeats, which is what the improvement should fix.
+              (mark.anchorCount ?? 1) > 1
+                ? h(Tag, { tone: 'brand' }, T('mark.positions', { count: mark.anchorCount }))
+                : null,
               h('span', { className: 'rw-hint' }, mark.blockId),
               mark.status === 'resolved' ? h(Tag, { tone: 'ok' }, T('mark.resolved')) : null,
               h('div', { className: 'rw-spacer' }),
@@ -2821,6 +2892,22 @@ window.__ModuleLoader__.load({
               onAddMark: async mark => {
                 try {
                   await apiPost('debug.mark.add', { taskId, mark, file: debugState?.file ?? null })
+                  await loadDebug(debugState?.file ?? null)
+                  return true
+                } catch (error) {
+                  toast(String(error.message ?? error), 'error')
+                  return false
+                }
+              },
+              onExtendMark: async anchors => {
+                if (selectedMarkId === null || selectedMarkId === undefined) return false
+                try {
+                  await apiPost('debug.mark.extend', {
+                    taskId,
+                    markId: selectedMarkId,
+                    anchors,
+                    file: debugState?.file ?? null,
+                  })
                   await loadDebug(debugState?.file ?? null)
                   return true
                 } catch (error) {

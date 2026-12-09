@@ -1014,6 +1014,55 @@ try {
       '顺序不对')
   }
 
+
+  // --- a mark spanning several blocks is one mark, not an error ------------
+  //
+  // The pane used to refuse a selection that crossed paragraphs, so the same mistake in five
+  // paragraphs had to be marked five times — one lesson, five complaints. It now splits the
+  // selection per block and keeps them as anchors of a single mark.
+  {
+    const { DebugReviewPane } = moduleApi.__test ?? {}
+    if (typeof DebugReviewPane !== 'function') {
+      failures += 1
+      console.log('anchors: DebugReviewPane is not exported through __test')
+    } else {
+      currentHooks = []
+      hookIndex = 0
+      const marks = [
+        { id: 'm1', kind: 'info-error', note: '数字没有出处', status: 'open', blockId: 'p1', quote: '120 亿元', anchorCount: 3, anchors: [{ blockId: 'p1', quote: '120 亿元' }, { blockId: 'p2', quote: '120 亿元' }, { blockId: 'p5', quote: '120 亿元' }] },
+        { id: 'm2', kind: 'format', note: '', status: 'open', blockId: 'p3', quote: '标题', anchorCount: 1, anchors: [{ blockId: 'p3', quote: '标题' }] },
+      ]
+      const review = DebugReviewPane({
+        taskId: 'task_x', marks,
+        lessons: { lessons: [{ area: 'evidence', count: 3, markCount: 1, rule: '核查环节放过了不成立的事实' }], improvement: null },
+        selectedMarkId: 'm1', onSelectMark: () => {}, onChange: async () => {}, onLaunch: async () => true, busy: false, toast: () => {},
+      })
+      const texts2 = []
+      const walk4 = node => {
+        if (typeof node === 'string') { texts2.push(node); return }
+        if (node === null || node === undefined || typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(walk4); return }
+        for (const child of node.children ?? []) walk4(child)
+      }
+      walk4(review)
+      expect('多锚点：列表里标出这条标记覆盖几处', texts2.includes('mark.positions'), texts2.slice(0, 12).join(' | '))
+      expect('多锚点：一条标记只占一行标记', texts2.filter(text => text === 'mark.infoError').length === 1,
+        String(texts2.filter(text => text === 'mark.infoError').length))
+
+      // The launch button is named after the agent it starts.
+      expect('按钮叫「工作流与工具自改进」', texts2.includes('debug.prepareImprove'),
+        texts2.filter(text => String(text).startsWith('debug.')).join(' | '))
+      expect('按钮旁说明了它启动哪个智能体', texts2.includes('debug.agentHint'))
+    }
+
+    // Source-level: the pane must split a selection instead of refusing it.
+    const { readFileSync: readSource } = await import('node:fs')
+    const text = readSource(new URL('../client.js', import.meta.url), 'utf8')
+    expect('跨段选区不再被拒绝', /mark\.multiBlock/.test(text) === false, '仍在拒绝跨段选区')
+    expect('选区按块拆成多个锚点', text.includes('collectAnchors'))
+    expect('可以给已有标记追加位置', text.includes("debug.mark.extend"))
+  }
+
   for (const [label, hooks] of [
 
 

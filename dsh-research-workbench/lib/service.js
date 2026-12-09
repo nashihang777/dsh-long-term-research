@@ -29,7 +29,16 @@ import {
 import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
 import { findReusableProtocol } from './search-protocol.js'
 import { blockIndex, renderDocument, sheetIndex } from './docx-render.js'
-import { MARK_KINDS, compileLessons, lessonsToEntry, markStats, normalizeMark } from './debug-marks.js'
+import {
+  MARK_KINDS,
+  MAX_ANCHORS,
+  anchorsOf,
+  compileLessons,
+  lessonsToEntry,
+  markStats,
+  normalizeAnchors,
+  normalizeMark,
+} from './debug-marks.js'
 import {
   SKILL_REVISION_FIELDS,
   WORKFLOW_REVISION_FIELDS,
@@ -147,6 +156,23 @@ function copyDebugMaterial(fromFolder, toFolder) {
 }
 
 /** Short label for a task status, for messages the Host builds itself. */
+/**
+ * Map a symbolic mark error onto its dictionary key.
+ *
+ * Written as an explicit table because building the key by concatenation hides it from
+ * the dictionary checker, which then cannot tell a real key from a typo.
+ */
+function anchorErrorKey(symbol) {
+  const table = {
+    'mark.blockRequired': 'h.err.markBlockRequired',
+    'mark.blockMissing': 'h.err.markBlockMissing',
+    'mark.kindInvalid': 'h.err.markKindInvalid',
+    'mark.quoteNotInBlock': 'h.err.markQuoteNotInBlock',
+    'mark.empty': 'h.err.markEmpty',
+    'mark.anchorsTooMany': 'h.err.markAnchorsTooMany',
+  }
+  return table[symbol] ?? symbol
+}
 function taskStatusLabel(status) {
   const map = { draft: 'draft', running: 'running', completed: 'completed', failed: 'failed' }
   return map[String(status ?? '')] ?? String(status ?? '')
@@ -4001,15 +4027,7 @@ export class ResearchService {
       // `normalizeMark` reports by symbolic name so it can stay free of translations.
       // Map each one explicitly: building a key by concatenation hides it from the
       // dictionary checker, which then cannot tell a real key from a typo.
-      const key = String(error?.message ?? '')
-      const translated = {
-        'mark.blockRequired': 'h.err.markBlockRequired',
-        'mark.blockMissing': 'h.err.markBlockMissing',
-        'mark.kindInvalid': 'h.err.markKindInvalid',
-        'mark.quoteNotInBlock': 'h.err.markQuoteNotInBlock',
-        'mark.empty': 'h.err.markEmpty',
-      }[key]
-      throw new Error(translated === undefined ? key : this.t(translated))
+      throw new Error(this.t(anchorErrorKey(String(error?.message ?? ''))))
     }
     const marks = [...record.marks, normalized]
     this.writeDebugMarks(task, { ...record, marks })
@@ -4033,6 +4051,57 @@ export class ResearchService {
     marks[index] = next
     this.writeDebugMarks(task, { ...record, marks })
     return { ok: true, mark: next, stats: markStats(marks) }
+  }
+
+  /**
+   * Add positions to an existing mark.
+   *
+   * This is what keeps "the same error in nine paragraphs" as one lesson: the user marks
+   * the first occurrence, then keeps feeding the same mark. Each incoming anchor is
+   * validated against the document, and a duplicate position is ignored rather than stored
+   * twice.
+   */
+  debugMarkExtend({ taskId, markId, anchors, file = null }) {
+    const task = this.requireDebugTask(taskId)
+    const record = this.readDebugMarks(task)
+    const index = record.marks.findIndex(item => String(item.id) === String(markId))
+    if (index === -1) throw new Error(this.t('h.err.markMissing', { id: String(markId) }))
+    const target = String(file ?? '').trim() || record.deliverable
+    const rendered = renderDocument(target)
+    if (rendered.ok !== true) throw new Error(this.t('h.err.debugRender', { reason: String(rendered.warning ?? '') }))
+    const positions = new Map([...blockIndex(rendered.blocks), ...sheetIndex(rendered.sheets)])
+
+    let incoming
+    try {
+      incoming = normalizeAnchors({ anchors }, positions)
+    } catch (error) {
+      throw new Error(this.t(anchorErrorKey(String(error?.message ?? ''))))
+    }
+    const current = record.marks[index]
+    const existing = anchorsOf(current)
+    const seen = new Set(existing.map(anchor => `${anchor.blockId}|${anchor.quote}`))
+    const added = incoming.filter(anchor => !seen.has(`${anchor.blockId}|${anchor.quote}`))
+    if (added.length === 0) {
+      // Nothing new: report it instead of silently rewriting the record.
+      throw new Error(this.t('h.err.markNoNewAnchor'))
+    }
+    const all = [...existing, ...added]
+    if (all.length > MAX_ANCHORS) throw new Error(this.t('h.err.markAnchorsTooMany'))
+    const first = all[0]
+    const next = {
+      ...current,
+      file: String(current.file ?? '') === '' ? target : current.file,
+      anchors: all,
+      anchorCount: all.length,
+      blockId: first.blockId,
+      blockType: first.blockType,
+      quote: first.quote,
+      updatedAt: nowIso(),
+    }
+    const marks = [...record.marks]
+    marks[index] = next
+    this.writeDebugMarks(task, { ...record, marks })
+    return { ok: true, mark: next, added: added.length, stats: markStats(marks) }
   }
 
   debugMarkDelete({ taskId, markId }) {

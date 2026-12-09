@@ -21,7 +21,7 @@
  * than against a fixture.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openStore } from '../lib/db.js'
@@ -334,6 +334,129 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
 
   const removed = service.debugMarkDelete({ taskId: debugTask.id, markId: companyId(service, debugTask.id, 'format') })
   check('批注可以删除', removed.ok === true)
+
+
+  // --- 4b. one mark, many places ------------------------------------------
+  //
+  // The same mistake repeats: a wrong figure in five paragraphs, a missing unit in every
+  // table. Refusing a selection that spans paragraphs forced the user to mark each one,
+  // which turned one lesson into many complaints. A mark now owns a list of anchors.
+  {
+    // A document with the same phrase in three paragraphs.
+    const multiPath = join(dir, 'multi.docx')
+    writeFileSync(join(dir, 'make_multi.py'), [
+      'import sys',
+      'from docx import Document',
+      'doc = Document()',
+      "doc.add_paragraph('第一段：规模达到 120 亿元。')",
+      "doc.add_paragraph('第二段：预计 2027 年达到 120 亿元。')",
+      "doc.add_paragraph('第三段：与 120 亿元无关的话题。')",
+      'doc.save(sys.argv[1])',
+    ].join('\n'), 'utf8')
+    execFileSync('python', [join(dir, 'make_multi.py'), multiPath], { encoding: 'utf8', timeout: 120000, windowsHide: true })
+
+    const multiFolder = mkdtempSync(join(dir, 'multi-proj-'))
+    const multiCreated = service.createTask({
+      name: '多锚点验证', folder: multiFolder, workflowId: workflow.id, entry, retrieval: { mode: 'fresh' },
+    })
+    // Finish it, then open a debug pass over it.
+    const multi = service.findTask(multiCreated.taskId)
+    for (const stage of multi.stages) { stage.status = 'accepted'; stage.summary = 'ok' }
+    multi.status = 'completed'
+    service.save()
+    copyFileSync(multiPath, join(multiFolder, 'REPORT_HUMAN.docx'))
+    const debugMulti = service.createDebugTask(multi.id, {})
+    const debugId = debugMulti.taskId
+    const opened = service.debugRender({ taskId: debugId, file: join(service.findTask(debugId).folder, 'REPORT_HUMAN.docx') })
+    check('多锚点用例能渲染', opened.ok === true && opened.blocks.length === 3,
+      String(opened.blocks?.length))
+    const first = opened.blocks[0]
+    const second = opened.blocks[1]
+    const third = opened.blocks[2]
+
+    const one = service.debugMarkAdd({
+      taskId: debugId,
+      file: opened.file,
+      mark: {
+        kind: 'info-error',
+        note: '这个数字没有出处',
+        anchors: [
+          { blockId: first.id, quote: '120 亿元' },
+          { blockId: second.id, quote: '120 亿元' },
+        ],
+      },
+    })
+    check('一次标记可以覆盖多处', one.ok === true && one.mark.anchorCount === 2, String(one.mark?.anchorCount))
+    check('标记记下每一处的位置与引文',
+      one.mark.anchors.length === 2 && one.mark.anchors.every(anchor => anchor.quote === '120 亿元'),
+      JSON.stringify(one.mark.anchors))
+    check('首处被提升到 blockId 以便列表显示',
+      one.mark.blockId === first.id)
+    check('统计同时给出条数与处数',
+      one.stats.total === 1 && one.stats.positions === 2, JSON.stringify(one.stats))
+
+    // Extending the same mark: the third paragraph joins it, still one mark.
+    const extended = service.debugMarkExtend({
+      taskId: debugId,
+      markId: one.mark.id,
+      file: opened.file,
+      anchors: [{ blockId: third.id, quote: '120 亿元' }],
+    })
+    check('可以给已有标记追加位置', extended.ok === true && extended.mark.anchorCount === 3,
+      String(extended.mark?.anchorCount))
+    check('追加后仍是一条标记', extended.stats.total === 1 && extended.stats.positions === 3,
+      JSON.stringify(extended.stats))
+
+    // The same position twice is a UI slip, not a new occurrence.
+    const duplicate = (() => {
+      try {
+        service.debugMarkExtend({
+          taskId: debugId,
+          markId: one.mark.id,
+          file: opened.file,
+          anchors: [{ blockId: third.id, quote: '120 亿元' }],
+        })
+        return null
+      } catch (error) { return String(error.message ?? error) }
+    })()
+    check('重复追加同一处会被拒绝', duplicate !== null, String(duplicate))
+
+    // An anchor that is not in its block is refused, and the whole call fails: a partly
+    // written mark would let the user believe the other position stuck.
+    const badAnchor = (() => {
+      try {
+        service.debugMarkAdd({
+          taskId: debugId,
+          file: opened.file,
+          mark: {
+            kind: 'format',
+            anchors: [
+              { blockId: first.id, quote: '120 亿元' },
+              { blockId: second.id, quote: '这段文字不在第二段里' },
+            ],
+          },
+        })
+        return null
+      } catch (error) { return String(error.message ?? error) }
+    })()
+    check('任一处引文不匹配时整条标记被拒', badAnchor !== null, String(badAnchor))
+
+    // Lessons count positions, and say how many marks asked for them.
+    const multiLessons = service.debugLessons({ taskId: debugId })
+    check('经验按处展开', multiLessons.experiences.length === 3, String(multiLessons.experiences.length))
+    check('教训写明几条标记、多少处',
+      multiLessons.lessons[0].markCount === 1 && multiLessons.lessons[0].count === 3,
+      JSON.stringify({ marks: multiLessons.lessons[0].markCount, places: multiLessons.lessons[0].count }))
+    check('入口信息里给出总计处数',
+      multiLessons.entry.includes('覆盖 3 处'))
+    check('入口信息要求改规则而不是逐处打补丁',
+      multiLessons.entry.includes('要改的是产生它们的规则'))
+
+    // Old marks keep working: the single-position shape is read as one anchor.
+    const { anchorsOf } = await import('../lib/debug-marks.js')
+    check('旧形状的标记仍解析成一处', anchorsOf({ blockId: 'p1', quote: 'x' }).length === 1)
+    check('新形状的标记解析出全部位置', anchorsOf(extended.mark).length === 3)
+  }
 
   // --- 5. lessons -------------------------------------------------------
   const lessons = service.debugLessons({ taskId: debugTask.id })

@@ -109,6 +109,7 @@ function actionHandler(service, ctx) {
       case 'debug.render': return service.debugRender(payload)
       case 'debug.mark.add': return service.debugMarkAdd(payload)
       case 'debug.mark.update': return service.debugMarkUpdate(payload)
+      case 'debug.mark.extend': return service.debugMarkExtend(payload)
       case 'debug.mark.delete': return service.debugMarkDelete(payload)
       case 'debug.lessons': return service.debugLessons(payload)
       case 'debug.improve': return await service.debugImprove(payload)
