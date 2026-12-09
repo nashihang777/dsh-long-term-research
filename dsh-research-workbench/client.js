@@ -360,6 +360,9 @@ window.__ModuleLoader__.load({
       .rw-feed-row { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; padding: 3px 2px; border-radius: 6px; font-size: 13px; line-height: 1.5; }
       /* Raw streaming can put thousands of rows here; skip layout for the off-screen ones. */
       .rw-feed-row { content-visibility: auto; contain-intrinsic-size: 0 22px; }
+      /* Reasoning folds: the colour and the caret say so without a legend. */
+      .rw-feed-row[data-folded="1"] { background: color-mix(in srgb, var(--dsw-alias-label-secondary) 8%, transparent); border-radius: 6px; }
+      .rw-feed-row[data-folded="1"]:hover { background: color-mix(in srgb, var(--dsw-alias-label-secondary) 14%, transparent); }
       .rw-feed-row:hover { background: var(--dsw-alias-bg-layer-2); }
       .rw-feed-row[data-level="error"] .rw-feed-title { color: var(--dsw-alias-state-error-primary); }
       .rw-feed-row[data-level="ok"] .rw-feed-title { color: var(--dsw-alias-state-success-primary); }
@@ -2090,6 +2093,9 @@ window.__ModuleLoader__.load({
     function RunFeed({ taskId, running, onDone, onShowChecklist }) {
       const [entries, setEntries] = useState([])
       const [pinned, setPinned] = useState(true)
+      // Which thought rows the reader has opened. Only reasoning folds: it is the one kind
+      // that is long and read afterwards rather than while watching.
+      const [openThought, setOpenThought] = useState(() => new Set())
       const [feed, setFeed] = useState({ running: running === true, status: null })
       const cursor = useRef(0)
       const boxRef = useRef(null)
@@ -2153,19 +2159,41 @@ window.__ModuleLoader__.load({
         if (nearBottom !== pinned) setPinned(nearBottom)
       }
 
+      const toggleThought = seq => {
+        setOpenThought(prev => {
+          const next = new Set(prev)
+          if (next.has(seq)) next.delete(seq)
+          else next.add(seq)
+          return next
+        })
+      }
+
       const rows = entries.map(entry => {
-        // Streaming text arrives one chunk at a time, so each row is short. Long rows (a tool's
-        // arguments, a full paragraph) are still wrapped rather than clipped.
+        const thought = entry.kind === 'thought'
+        const open = thought === true && openThought.has(entry.seq)
+        const detail = String(entry.detail ?? '')
+        const body = thought === true && open !== true
+          ? (detail.length > 60 ? detail.slice(0, 60) + '…' : detail)
+          : detail
         return h('div', {
           key: entry.seq,
           className: 'rw-feed-row',
           'data-kind': entry.kind,
           'data-level': entry.level,
+          'data-folded': thought === true && open !== true ? '1' : '0',
+          onClick: thought === true ? () => toggleThought(entry.seq) : undefined,
+          style: { cursor: thought === true ? 'pointer' : 'default' },
         },
         h('span', { className: 'rw-feed-time' }, formatFeedTime(entry.at)),
-        h('span', { className: 'rw-feed-title' }, String(entry.title ?? '')),
-        String(entry.detail ?? '') !== '' && String(entry.detail) !== String(entry.title ?? '')
-          ? h('div', { className: 'rw-feed-detail' }, String(entry.detail))
+        thought === true
+          ? h('span', { className: 'rw-feed-caret', 'aria-hidden': true }, open ? '▾' : '▸')
+          : null,
+        h('span', { className: 'rw-feed-title' }, thought === true && open !== true ? body : String(entry.title ?? '')),
+        thought === true && open !== true
+          ? h('span', { className: 'rw-hint' }, T('feed.thoughtFolded'))
+          : null,
+        thought === true && open === true && detail !== ''
+          ? h('div', { className: 'rw-feed-detail' }, detail)
           : null)
       })
 

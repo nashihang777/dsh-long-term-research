@@ -280,15 +280,16 @@ function safeJson(value) {
  * tokens, partial JSON and protocol markers. So everything is aggregated:
  *
  *   text-delta       -> one row per sentence (or per `maxBuffered` chars without punctuation)
- *   reasoning-delta  -> the same, labelled 思考
+ *   reasoning-delta  -> the same, labelled 思考 (the Client folds these rows by default)
  *   tool-call-delta  -> accumulated per call id, one row when the call is complete
  *   block-start/-end -> not rows: a boundary says nothing the row above it lacks
  *   usage, finish    -> not rows on their own: they are the words of ONE summary row
  *   start / end      -> not rows: every step would otherwise add two lines of noise
+ *   unknown shapes   -> ONE row for the whole run, counting them by type
  *
- * What remains is: sentences, one row per tool call, one summary per model step, and the
- * runner's own stage transitions. Unknown shapes are still recorded — silence and a stall
- * look identical, and that ambiguity cost two rounds of debugging once already.
+ * The last line matters: an unrecognised frame used to become its own row, so a protocol the
+ * plugin does not model could flood the feed with hundreds of identical lines. A single
+ * counted row says the same thing once.
  */
 export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
   const TERMINATORS = /[。！？!?；;\n]/
@@ -296,38 +297,58 @@ export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
   let pendingThought = ''
   // Arguments arrive as JSON fragments keyed by call id; each call becomes one row.
   const pendingCalls = new Map()
+  // Unrecognised frames, counted by type. Flushed as one row.
+  const pendingUnknown = new Map()
   let usage = null
   let finishReason = ''
   let emittedInStep = 0
 
-  const emit = entry => {
+  const emitRaw = entry => {
     if (typeof onEntry !== 'function') return
     emittedInStep += 1
     onEntry(entry)
+  }
+
+  /** One row for every unrecognised frame seen since the last real row. */
+  const flushUnknown = () => {
+    if (pendingUnknown.size === 0) return
+    const parts = [...pendingUnknown.entries()].map(([type, count]) => `${type} × ${count}`)
+    const total = [...pendingUnknown.values()].reduce((sum, count) => sum + count, 0)
+    pendingUnknown.clear()
+    emitRaw({
+      kind: 'other',
+      level: 'muted',
+      title: `未识别的帧 ${total} 条：${parts.join('，')}`,
+      detail: '',
+    })
+  }
+
+  const emit = entry => {
+    flushUnknown()
+    emitRaw(entry)
   }
 
   /**
    * Split a buffer at its last terminator, keeping the remainder for next time.
    *
    * `force` releases the remainder: at a block boundary or at the end of the turn nothing
-   * more will arrive, and a sentence that simply had no full stop must not vanish. (It did
-   * vanish once: 30 characters of reasoning were dropped because `drain` could only emit on
-   * a terminator.)
+   * more will arrive, and a sentence that simply had no full stop must not vanish.
    */
   const drain = (buffer, kind, label, force = false) => {
     let rest = buffer
+    const push = value => {
+      emit({
+        kind,
+        level: kind === 'thought' ? 'muted' : 'info',
+        title: label === null ? value : label + '：' + value,
+        detail: value,
+      })
+    }
     while (rest !== '') {
       if (rest.length >= maxBuffered) {
         const value = rest.trim()
         rest = ''
-        if (value !== '') {
-          emit({
-            kind,
-            level: kind === 'thought' ? 'muted' : 'info',
-            title: label === null ? value : label + '：' + value,
-            detail: value,
-          })
-        }
+        if (value !== '') push(value)
         continue
       }
       let cut = -1
@@ -338,26 +359,12 @@ export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
         if (force !== true) break
         const value = rest.trim()
         rest = ''
-        if (value !== '') {
-          emit({
-            kind,
-            level: kind === 'thought' ? 'muted' : 'info',
-            title: label === null ? value : label + '：' + value,
-            detail: value,
-          })
-        }
+        if (value !== '') push(value)
         break
       }
       const value = rest.slice(0, cut + 1).trim()
       rest = rest.slice(cut + 1)
-      if (value !== '') {
-        emit({
-          kind,
-          level: kind === 'thought' ? 'muted' : 'info',
-          title: label === null ? value : label + '：' + value,
-          detail: value,
-        })
-      }
+      if (value !== '') push(value)
     }
     return rest
   }
@@ -383,7 +390,7 @@ export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
 
   /** One line per model step, carrying what start/usage/finish would have said separately. */
   const flushStep = () => {
-    if (emittedInStep === 0 && finishReason === '' && usage === null) return
+    if (emittedInStep === 0 && finishReason === '' && usage === null && pendingUnknown.size === 0) return
     const parts = []
     if (finishReason !== '') parts.push('结束原因：' + finishReason)
     if (usage !== null) {
@@ -393,8 +400,9 @@ export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
         parts.push('输入 ' + (input ?? '?') + ' / 输出 ' + (output ?? '?') + ' tokens')
       }
     }
+    flushUnknown()
     if (parts.length > 0) {
-      emit({ kind: 'other', level: 'muted', title: '模型回合：' + parts.join('；'), detail: '' })
+      emitRaw({ kind: 'other', level: 'muted', title: '模型回合：' + parts.join('；'), detail: '' })
     }
     emittedInStep = 0
     finishReason = ''
@@ -414,8 +422,7 @@ export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
       if (type === 'start' || type === 'end') return
       if (type !== 'chunk') {
         flushAll(true)
-        const [first] = rawEntriesFromFrame(frame)
-        if (first !== undefined) emit(first)
+        pendingUnknown.set(type || '(无类型)', (pendingUnknown.get(type || '(无类型)') ?? 0) + 1)
         return
       }
 
@@ -476,14 +483,10 @@ export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
       }
 
       flushAll(true)
-      emit({
-        kind: 'other',
-        level: 'muted',
-        title: '未识别的增量：' + (chunkType || '(无类型)'),
-        detail: safeJson(chunk),
-      })
+      const key = chunkType || '(无类型)'
+      pendingUnknown.set(key, (pendingUnknown.get(key) ?? 0) + 1)
     },
-    /** Called when the turn ends, so buffered text and the step summary are not lost. */
+    /** Called when the turn ends, so buffered text, the count and the summary are not lost. */
     flush() {
       flushAll(true)
       flushStep()

@@ -166,12 +166,21 @@ try {
     }
     check('无标点的长文本按长度冲出', longRun.length >= 2, String(longRun.length))
 
-    // Unknown shapes are recorded, never dropped.
+    // Unknown shapes are recorded, never dropped — but they are COUNTED, not enumerated:
+    // a protocol the plugin does not model would otherwise add hundreds of identical rows.
     const unknown = []
     const unknownStream = createStreamFold({ onEntry: entry => unknown.push(entry) })
-    unknownStream.push({ type: 'chunk', chunk: { type: 'mystery' } })
-    check('未识别的增量记为一条', unknown.length === 1 && unknown[0].title.includes('未识别'),
-      JSON.stringify(unknown.map(entry => entry.title)))
+    for (let index = 0; index < 40; index += 1) unknownStream.push({ type: 'chunk', chunk: { type: 'mystery' } })
+    unknownStream.push({ type: 'chunk', chunk: { type: 'another-shape' } })
+    unknownStream.push({ type: 'chunk', chunk: { type: 'text-delta', text: '正文。' } })
+    unknownStream.flush()
+    const unknownRows = unknown.filter(entry => String(entry.title).includes('未识别的帧'))
+    check('未识别帧被合并成一行', unknownRows.length === 1, String(unknownRows.length))
+    check('合并行给出总数与分类',
+      unknownRows[0].title.includes('40') && unknownRows[0].title.includes('mystery'),
+      unknownRows[0].title)
+    check('未识别帧不会挤掉正常行',
+      unknown.some(entry => entry.kind === 'analysis' && entry.title === '正文。'))
     check('空帧不产出也不抛错',
       rawEntriesFromFrame(null).length === 0 && rawEntriesFromFrame(undefined).length === 0)
   }
@@ -338,6 +347,11 @@ try {
     check('自动跳转用的是同一个规则函数',
       text.includes('function pickRunStage(') && text.includes('pickRunStage(detail.stages)'))
     check('自动跳转只在有目标时生效', /if \(autoStageIndex === null\) return/.test(text))
+    check('思考行默认折叠，可展开',
+      text.includes('openThought') && text.includes("entry.kind === 'thought'") && text.includes('feed.thoughtFolded'))
+    check('折叠的思考行只显示预览', text.includes("data-folded': thought === true && open !== true"))
+    check('折叠样式有视觉区分', text.includes('.rw-feed-row[data-folded="1"]'))
+    check('非思考行仍然原样显示', text.includes("thought === true ? () => toggleThought(entry.seq) : undefined"))
     check('行内直接显示内容，不再折叠',
       text.includes("className: 'rw-feed-detail'") && text.includes('setExpanded') === false)
     check('时间按本地时区渲染，不切 ISO 字符串',
