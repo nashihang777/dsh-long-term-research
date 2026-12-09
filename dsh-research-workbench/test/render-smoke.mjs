@@ -863,8 +863,10 @@ try {
       console.log('debug: the panes are not exported through __test')
     } else {
       // Marked text: the marked span must wrap exactly its quote and nothing else.
+      // `renderMarkedText` now takes anchor views (one per place inside this block), so the
+      // fixture names `markId` rather than a whole mark.
       const spans = renderMarkedText('覆盖 12 个社区，使用率 17.8%。', [
-        { id: 'm1', kind: 'info-error', quote: '17.8%', note: '缺口径' },
+        { markId: 'm1', kind: 'info-error', quote: '17.8%', note: '缺口径' },
       ], 'm1', () => {})
       const flat = Array.isArray(spans) ? spans : [spans]
       const marked = flat.filter(item => item && item.props && String(item.props.className ?? '').includes('rw-mark'))
@@ -1115,27 +1117,142 @@ try {
   }
 
 
-  // --- nothing may say cross-block selection is refused --------------------
+  // --- a mark covering eight paragraphs must colour all eight --------------
   //
-  // The behaviour was fixed one round and the HINT text was not: the pane kept telling users
-  // "跨段的选区不允许，请一段一段标" while a cross-block selection already produced one mark
-  // with several anchors. A stale sentence is a real defect — the user cannot tell it apart
-  // from a refusal, so they never try.
+  // Selecting eight paragraphs produced ONE coloured paragraph: the pane looked a mark up by
+  // `mark.blockId`, which is only its first anchor. The other seven blocks never found the
+  // mark, so they painted nothing. A mark is now found through its anchors, per block.
   {
     const { readFileSync: readSource } = await import('node:fs')
     const text = readSource(new URL('../client.js', import.meta.url), 'utf8')
+    expect('渲染按锚点查表，不再按 mark.blockId',
+      text.includes('anchorsInBlock') && /String\(mark\.blockId\) === String\(blockId\)/.test(text) === false,
+      '仍在按第一个锚点查表')
+
+    const { DebugDocPane } = moduleApi.__test ?? {}
+    if (typeof DebugDocPane !== 'function') {
+      failures += 1
+      console.log('anchors: DebugDocPane is not exported through __test')
+    } else {
+      // Eight blocks, one mark anchored in every one of them, the same phrase each time.
+      const blocks = Array.from({ length: 8 }, (_, index) => ({
+        id: `p${index}`,
+        type: 'paragraph',
+        text: `第 ${index + 1} 段：规模达到 120 亿元。`,
+      }))
+      const anchors = blocks.map(block => ({ blockId: block.id, quote: '120 亿元' }))
+      const mark = {
+        id: 'm1', kind: 'info-error', note: '没有出处', status: 'open',
+        blockId: blocks[0].id, quote: '120 亿元', anchorCount: anchors.length, anchors,
+      }
+      currentHooks = []
+      hookIndex = 0
+      const pane = DebugDocPane({
+        state: { blocks, marks: [mark], files: [], file: null, warning: null, onPickFile: () => {} },
+        marks: [mark],
+        selectedMarkId: 'm1',
+        onSelectMark: () => {},
+        onAddMark: async () => true,
+        busy: false,
+        toast: () => {},
+      })
+
+      const painted = []
+      const markedBlocks = []
+      const walkPainted = (node, blockId) => {
+        if (node === null || node === undefined) return
+        if (typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(child => walkPainted(child, blockId)); return }
+        const id = node.props?.['data-block-id']
+        const current = typeof id === 'string' ? id : blockId
+        const cls = String(node.props?.className ?? '')
+        if (cls.includes('rw-mark')) painted.push({ blockId: current, kind: node.props?.['data-kind'] })
+        if (cls.includes('rw-doc-block') && node.props?.['data-marked'] === '1') markedBlocks.push(current)
+        for (const child of node.children ?? []) walkPainted(child, current)
+      }
+      walkPainted(pane, null)
+
+      expect('八段全部着色', painted.length === 8, `${painted.length} coloured of 8`)
+      expect('每一处都带着自己的块', new Set(painted.map(item => item.blockId)).size === 8,
+        JSON.stringify([...new Set(painted.map(item => item.blockId))]))
+      expect('着色用的是标记的类型', painted.every(item => item.kind === 'info-error'),
+        JSON.stringify([...new Set(painted.map(item => item.kind))]))
+      expect('八个块都被标为已标记', markedBlocks.length === 8, String(markedBlocks.length))
+
+      // The same phrase twice inside one block must be painted twice.
+      const twice = {
+        id: 'm2', kind: 'needs-work', note: '', status: 'open',
+        blockId: 'q0', quote: '重复', anchorCount: 1,
+        anchors: [{ blockId: 'q0', quote: '重复' }],
+      }
+      currentHooks = []
+      hookIndex = 0
+      const pane2 = DebugDocPane({
+        state: {
+          blocks: [{ id: 'q0', type: 'paragraph', text: '重复的表述，还是重复。' }],
+          marks: [twice], files: [], file: null, warning: null, onPickFile: () => {},
+        },
+        marks: [twice], selectedMarkId: null,
+        onSelectMark: () => {}, onAddMark: async () => true, busy: false, toast: () => {},
+      })
+      const twicePainted = []
+      const walkTwice = node => {
+        if (node === null || node === undefined || typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(walkTwice); return }
+        if (String(node.props?.className ?? '').includes('rw-mark')) twicePainted.push(node)
+        for (const child of node.children ?? []) walkTwice(child)
+      }
+      walkTwice(pane2)
+      expect('同一段里重复出现的文字全部着色', twicePainted.length === 2, String(twicePainted.length))
+
+      // Neither anchor of a two-place mark may be skipped when the phrase differs.
+      const mixed = {
+        id: 'm3', kind: 'format', note: '', status: 'open',
+        blockId: 'r0', quote: '甲说法', anchorCount: 2,
+        anchors: [{ blockId: 'r0', quote: '甲说法' }, { blockId: 'r1', quote: '乙说法' }],
+      }
+      currentHooks = []
+      hookIndex = 0
+      const pane3 = DebugDocPane({
+        state: {
+          blocks: [
+            { id: 'r0', type: 'paragraph', text: '这里是甲说法。' },
+            { id: 'r1', type: 'paragraph', text: '那里是乙说法。' },
+          ],
+          marks: [mixed], files: [], file: null, warning: null, onPickFile: () => {},
+        },
+        marks: [mixed], selectedMarkId: null,
+        onSelectMark: () => {}, onAddMark: async () => true, busy: false, toast: () => {},
+      })
+      const mixedPainted = []
+      const walkMixed = node => {
+        if (node === null || node === undefined || typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(walkMixed); return }
+        if (String(node.props?.className ?? '').includes('rw-mark')) mixedPainted.push(String(node.children?.[0] ?? ''))
+        for (const child of node.children ?? []) walkMixed(child)
+      }
+      walkMixed(pane3)
+      expect('两处引文不同也能各自着色', mixedPainted.length === 2, JSON.stringify(mixedPainted))
+      expect('各按其引文着色',
+        mixedPainted.includes('甲说法') && mixedPainted.includes('乙说法'),
+        JSON.stringify(mixedPainted))
+    }
+  }
+
+  // --- nothing may say cross-block selection is refused (kept from before) ---
+  {
+    const { readFileSync: readSource } = await import('node:fs')
+    const source = readSource(new URL('../client.js', import.meta.url), 'utf8')
     const zh = readSource(new URL('../lib/locale/ui.zh.json', import.meta.url), 'utf8')
     const en = readSource(new URL('../lib/locale/ui.en.json', import.meta.url), 'utf8')
     const forbidden = ['跨段', '一段一段', 'multiBlock', 'spanning paragraphs', 'one paragraph per mark']
-    for (const [label, blob] of [['源码', text], ['中文文案', zh], ['英文文案', en]]) {
+    for (const [label, blob] of [['源码', source], ['中文文案', zh], ['英文文案', en]]) {
       const found = forbidden.filter(word => blob.includes(word))
       expect(label + '里没有「跨段不允许」之类的旧说法', found.length === 0, found.join(', '))
     }
-    // And the hint must actively describe the supported behaviour.
     expect('提示文案说明了可以跨段', /跨多段|跨段选中|多次选中/.test(zh))
     expect('英文提示同样说明可以跨段', /span several paragraphs|may span/i.test(en))
-    // The collector must survive a harness without NodeFilter.
-    expect('选区收集不依赖 NodeFilter 全局', text.includes('typeof NodeFilter !==') || text.includes('collectTextNodes'))
+    expect('选区收集不依赖 NodeFilter 全局', source.includes('typeof NodeFilter !==') || source.includes('collectTextNodes'))
   }
 
   for (const [label, hooks] of [

@@ -2139,16 +2139,29 @@ window.__ModuleLoader__.load({
      * again. Overlapping quotes would double-wrap, so each match is claimed once and the
      * scan continues past it.
      */
-    function renderMarkedText(text, marks, selectedMarkId, onSelectMark) {
+    /**
+     * Wrap every marked span inside one block.
+     *
+     * `views` are the anchors that fall in THIS block, each carrying its mark. A mark owns one
+     * anchor per place it covers, so a block decides what to paint from its own anchors rather
+     * than from the mark's first position — looking a mark up by that first position is what
+     * left seven of eight selected paragraphs uncoloured.
+     */
+    function renderMarkedText(text, views, selectedMarkId, onSelectMark) {
       const value = String(text ?? '')
-      if (marks.length === 0) return value
+      if (views.length === 0) return value
       const ranges = []
-      for (const mark of marks) {
-        const quote = String(mark.quote ?? '')
+      for (const view of views) {
+        const quote = String(view.quote ?? '')
         if (quote === '') continue
-        const start = value.indexOf(quote)
-        if (start === -1) continue
-        ranges.push({ start, end: start + quote.length, mark })
+        // Every occurrence, not just the first: the same phrase often repeats in one block.
+        let from = value.indexOf(quote)
+        let guard = 0
+        while (from !== -1 && guard < 50) {
+          ranges.push({ start: from, end: from + quote.length, view })
+          from = value.indexOf(quote, from + quote.length)
+          guard += 1
+        }
       }
       if (ranges.length === 0) return value
       ranges.sort((a, b) => a.start - b.start || b.end - a.end)
@@ -2158,12 +2171,12 @@ window.__ModuleLoader__.load({
         if (range.start < cursor) continue
         if (range.start > cursor) out.push(value.slice(cursor, range.start))
         out.push(h('span', {
-          key: `${range.mark.id}-${range.start}`,
+          key: `${range.view.markId}-${range.start}`,
           className: 'rw-mark',
-          'data-kind': range.mark.kind,
-          'data-selected': range.mark.id === selectedMarkId ? '1' : '0',
-          title: `${markLabel(range.mark.kind)}${String(range.mark.note ?? '') === '' ? '' : `：${range.mark.note}`}`,
-          onClick: event => { event.stopPropagation(); onSelectMark(range.mark.id) },
+          'data-kind': range.view.kind,
+          'data-selected': range.view.markId === selectedMarkId ? '1' : '0',
+          title: `${markLabel(range.view.kind)}${String(range.view.note ?? '') === '' ? '' : `：${range.view.note}`}`,
+          onClick: event => { event.stopPropagation(); onSelectMark(range.view.markId) },
         }, value.slice(range.start, range.end)))
         cursor = range.end
       }
@@ -2184,7 +2197,30 @@ window.__ModuleLoader__.load({
       const [note, setNote] = useState('')
 
       const blocks = Array.isArray(state?.blocks) ? state.blocks : []
-      const marksFor = blockId => marks.filter(mark => String(mark.blockId) === String(blockId))
+      /**
+       * The anchors that land in one block, flattened across marks.
+       *
+       * A mark spans several places, so the question a block asks is "which of my places are
+       * marked, and by which mark" — not "which marks start here".
+       */
+      const anchorsInBlock = blockId => {
+        const out = []
+        for (const mark of marks) {
+          const anchors = Array.isArray(mark.anchors) && mark.anchors.length > 0
+            ? mark.anchors
+            : [{ blockId: mark.blockId, quote: mark.quote }]
+          for (const anchor of anchors) {
+            if (String(anchor?.blockId ?? '') !== String(blockId)) continue
+            out.push({
+              markId: mark.id,
+              kind: mark.kind,
+              note: mark.note,
+              quote: String(anchor?.quote ?? ''),
+            })
+          }
+        }
+        return out
+      }
 
       /**
        * Split the current selection into one anchor per block it touches.
@@ -2293,9 +2329,9 @@ window.__ModuleLoader__.load({
         h('span', {
           className: 'rw-doc-block',
           'data-block-id': cell.id,
-          'data-marked': marksFor(cell.id).length > 0 ? '1' : '0',
+          'data-marked': anchorsInBlock(cell.id).length > 0 ? '1' : '0',
           onMouseUp: capture,
-        }, renderMarkedText(cell.text, marksFor(cell.id), selectedMarkId, onSelectMark)))
+        }, renderMarkedText(cell.text, anchorsInBlock(cell.id), selectedMarkId, onSelectMark)))
 
       const renderBlock = block => {
         if (block.type === 'table') {
@@ -2313,7 +2349,7 @@ window.__ModuleLoader__.load({
             key: block.id,
             className: 'rw-doc-img rw-doc-block',
             'data-block-id': block.id,
-            'data-marked': marksFor(block.id).length > 0 ? '1' : '0',
+            'data-marked': anchorsInBlock(block.id).length > 0 ? '1' : '0',
             onMouseUp: capture,
           }, `[图片] ${block.text === '' ? T('mark.imageNoCaption') : block.text}`)
         }
@@ -2321,9 +2357,9 @@ window.__ModuleLoader__.load({
           key: block.id,
           className: `${className} rw-doc-block`,
           'data-block-id': block.id,
-          'data-marked': marksFor(block.id).length > 0 ? '1' : '0',
+          'data-marked': anchorsInBlock(block.id).length > 0 ? '1' : '0',
           onMouseUp: capture,
-        }, renderMarkedText(block.text, marksFor(block.id), selectedMarkId, onSelectMark))
+        }, renderMarkedText(block.text, anchorsInBlock(block.id), selectedMarkId, onSelectMark))
       }
 
       // A spreadsheet has no paragraphs: its content lives in sheets, one table each.
@@ -2335,9 +2371,9 @@ window.__ModuleLoader__.load({
               h('span', {
                 className: 'rw-doc-block',
                 'data-block-id': cell.id,
-                'data-marked': marksFor(cell.id).length > 0 ? '1' : '0',
+                'data-marked': anchorsInBlock(cell.id).length > 0 ? '1' : '0',
                 onMouseUp: capture,
-              }, renderMarkedText(cell.text, marksFor(cell.id), selectedMarkId, onSelectMark)))))))))
+              }, renderMarkedText(cell.text, anchorsInBlock(cell.id), selectedMarkId, onSelectMark)))))))))
 
       const files = Array.isArray(state?.files) ? state.files : []
       const sheets = Array.isArray(state?.sheets) ? state.sheets : []
