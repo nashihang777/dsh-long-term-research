@@ -5,7 +5,7 @@
  * only writer, so every action goes through one place where fork relations and
  * stage history stay consistent.
  */
-import { mkdirSync, readdirSync, existsSync, statSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, existsSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { newId, nowIso } from './db.js'
@@ -28,6 +28,19 @@ import {
 } from './toggles.js'
 import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
 import { findReusableProtocol } from './search-protocol.js'
+import { blockIndex, renderDocx } from './docx-render.js'
+import { MARK_KINDS, compileLessons, lessonsToEntry, markStats, normalizeMark } from './debug-marks.js'
+import {
+  SKILL_REVISION_FIELDS,
+  WORKFLOW_REVISION_FIELDS,
+  activeRevision as activeRevisionOf,
+  buildRevision,
+  nextVersionLabel,
+  resolveSkill,
+  resolveWorkflow,
+  revisionSummary,
+  revisionsOf,
+} from './revisions.js'
 import { CHANNELS, VERDICTS, agentChannelAvailability, buildReviewPrompt, familyOf, parseVerdict, writeTrace } from './review.js'
 import {
   probeCapabilities,
@@ -52,6 +65,91 @@ const OUTPUT_LANGUAGES = {
 function sameFolderPath(a, b) {
   const norm = value => String(value ?? '').replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
   return norm(a) !== '' && norm(a) === norm(b)
+}
+
+/** Deliverable file extensions a debug pane can show, in preference order. */
+const DELIVERABLE_EXTENSIONS = ['docx', 'doc', 'pdf', 'tex', 'md']
+
+/**
+ * Files at the top of a task folder that count as deliverables.
+ *
+ * Only the top level: the `.research` directory holds working records (ledgers, logs,
+ * intermediate drafts), and offering those in the debugging pane would invite marking up
+ * a draft while believing it is the report.
+ */
+function listDeliverables(folder) {
+  if (typeof folder !== 'string' || folder === '' || !existsSync(folder)) return []
+  let entries = []
+  try { entries = readdirSync(folder, { withFileTypes: true }) } catch { return [] }
+  const files = []
+  for (const entry of entries) {
+    if (entry.isDirectory()) continue
+    const name = String(entry.name ?? '')
+    // Office lock files carry a tilde-dollar prefix and must never be offered.
+    if (name.startsWith('~') && name.charAt(1) === '$') continue
+    const dot = name.lastIndexOf('.')
+    if (dot <= 0) continue
+    const ext = name.slice(dot + 1).toLowerCase()
+    if (!DELIVERABLE_EXTENSIONS.includes(ext)) continue
+    const path = join(folder, name)
+    let size = 0
+    try { size = statSync(path).size } catch { size = 0 }
+    files.push({ name, path, ext, size })
+  }
+  files.sort((a, b) => {
+    const byExt = DELIVERABLE_EXTENSIONS.indexOf(a.ext) - DELIVERABLE_EXTENSIONS.indexOf(b.ext)
+    return byExt !== 0 ? byExt : a.name.localeCompare(b.name)
+  })
+  return files
+}
+
+/**
+ * Copy a finished task's deliverables and working record into a debugging folder.
+ *
+ * The record is copied whole because the debugging pass refers to it: verdicts explain why
+ * a stage was signed off, and the ledgers are what the lessons point back at. Caches and
+ * bulk media are skipped — figures stay readable from their own folder, and copying them
+ * would multiply the cost of a debug task without adding evidence.
+ */
+function copyDebugMaterial(fromFolder, toFolder) {
+  const copied = { files: 0, paths: [], recordCopied: false }
+  if (typeof fromFolder !== 'string' || fromFolder === '' || !existsSync(fromFolder)) return copied
+  mkdirSync(toFolder, { recursive: true })
+
+  for (const file of listDeliverables(fromFolder)) {
+    const target = join(toFolder, file.name)
+    try {
+      copyFileSync(file.path, target)
+      copied.files += 1
+      copied.paths.push(target)
+    } catch { /* a locked file must not abort the whole copy */ }
+  }
+
+  const recordFrom = join(fromFolder, '.research')
+  const recordTo = join(toFolder, '.research')
+  if (existsSync(recordFrom)) {
+    try {
+      cpSync(recordFrom, recordTo, {
+        recursive: true,
+        force: true,
+        filter: source => {
+          const normalized = String(source).replace(/\\/g, '/')
+          if (normalized.includes('/__pycache__')) return false
+          if (normalized.includes('/node_modules')) return false
+          if (/(\/raw|\/media|\/images)\//.test(normalized + '/')) return false
+          return true
+        },
+      })
+      copied.recordCopied = true
+    } catch { /* a partial copy is still useful */ }
+  }
+  return copied
+}
+
+/** Short label for a task status, for messages the Host builds itself. */
+function taskStatusLabel(status) {
+  const map = { draft: 'draft', running: 'running', completed: 'completed', failed: 'failed' }
+  return map[String(status ?? '')] ?? String(status ?? '')
 }
 
 function asString(value, limit = 4000) {
@@ -1414,12 +1512,16 @@ export class ResearchService {
   workflowView(workflow, skillsByKey) {
     const versions = Array.isArray(workflow.versions) ? workflow.versions : []
     const current = versions[versions.length - 1]
-    const skillKeys = Array.isArray(workflow.skillKeys) ? workflow.skillKeys : []
+    // Display and run the ACTIVE revision, and hand the list along so the library can
+    // show what else exists and switch to it.
+    const resolved = resolveWorkflow(workflow)
+    const effective = { ...workflow, ...resolved.definition }
+    const skillKeys = Array.isArray(effective.skillKeys) ? effective.skillKeys : []
     return {
       id: workflow.id,
       key: workflow.key,
-      name: workflow.name,
-      description: workflow.description,
+      name: effective.name,
+      description: effective.description,
       builtin: workflow.builtin === true,
       skillKeys,
       steps: skillKeys.map((key, index) => {
@@ -1433,15 +1535,15 @@ export class ResearchService {
         }
       }),
       contracts: {
-        review: String(workflow.contracts?.review ?? ''),
-        acceptance: String(workflow.contracts?.acceptance ?? ''),
-        exit: String(workflow.contracts?.exit ?? ''),
+        review: String(effective.contracts?.review ?? ''),
+        acceptance: String(effective.contracts?.acceptance ?? ''),
+        exit: String(effective.contracts?.exit ?? ''),
       },
-      requires: Array.isArray(workflow.requires) ? workflow.requires : ['none'],
+      requires: Array.isArray(effective.requires) ? effective.requires : ['none'],
       // What the user must supply before this workflow can start, and what it
       // usually continues from. Without these the first stage would have to guess.
-      entryInputs: Array.isArray(workflow.entryInputs)
-        ? workflow.entryInputs.map(definition => ({
+      entryInputs: Array.isArray(effective.entryInputs)
+        ? effective.entryInputs.map(definition => ({
           key: definition.key,
           label: definition.label,
           hint: definition.hint ?? '',
@@ -1449,18 +1551,29 @@ export class ResearchService {
           placeholder: definition.placeholder ?? '',
         }))
         : [],
-      continuesFrom: String(workflow.continuesFrom ?? ''),
+      continuesFrom: String(effective.continuesFrom ?? ''),
       // The counters the contract talks about, exposed so the UI can show the
       // budget before it is spent.
       stagePolicy: {
-        maxRounds: Number(workflow.stagePolicy?.maxRounds) > 0 ? Number(workflow.stagePolicy.maxRounds) : 2,
-        maxAttempts: Number(workflow.stagePolicy?.maxAttempts) > 0 ? Number(workflow.stagePolicy.maxAttempts) : 3,
-        backEdges: Array.isArray(workflow.stagePolicy?.backEdges) ? workflow.stagePolicy.backEdges : [],
-        signers: Array.isArray(workflow.stagePolicy?.signers) ? workflow.stagePolicy.signers : [],
+        maxRounds: Number(effective.stagePolicy?.maxRounds) > 0 ? Number(effective.stagePolicy.maxRounds) : 2,
+        maxAttempts: Number(effective.stagePolicy?.maxAttempts) > 0 ? Number(effective.stagePolicy.maxAttempts) : 3,
+        backEdges: Array.isArray(effective.stagePolicy?.backEdges) ? effective.stagePolicy.backEdges : [],
+        signers: Array.isArray(effective.stagePolicy?.signers) ? effective.stagePolicy.signers : [],
       },
       // Groups this workflow depends on; the picker uses it to warn before start.
       groups: [...new Set(skillKeys.map(key => skillsByKey.get(key)?.category).filter(Boolean))],
       version: current?.version ?? 1,
+      // Revision metadata: which version is active, what else exists, and why.
+      activeRevisionId: resolved.revisionId,
+      versionLabel: resolved.label,
+      revisions: revisionsOf(workflow).map(revision => ({
+        id: revision.id,
+        label: revision.label,
+        note: revision.note,
+        at: revision.at,
+        sourceTaskId: revision.sourceTaskId ?? null,
+        changed: revisionSummary(revision),
+      })),
       createdAt: workflow.createdAt,
       updatedAt: workflow.updatedAt,
       updateCount: Math.max(0, versions.length - 1),
@@ -1638,8 +1751,24 @@ export class ResearchService {
     return workflow
   }
 
+  /**
+   * Skills keyed by key, each resolved to its ACTIVE revision.
+   *
+   * Resolving here rather than at every call site is what makes revisions work for free:
+   * registration, validation, the audit's assertion count and the stage prompt all read
+   * content from this map, so an active revision takes effect everywhere at once and no
+   * consumer has to know versions exist.
+   */
   skillsByKey() {
-    return new Map(this.db.skills.map(skill => [skill.key, skill]))
+    return new Map(this.db.skills.map(skill => {
+      const resolved = resolveSkill(skill)
+      return [skill.key, {
+        ...skill,
+        ...resolved.definition,
+        activeRevisionId: resolved.revisionId,
+        revisionLabel: resolved.label,
+      }]
+    }))
   }
 
   event(task, kind, text) {
@@ -3496,6 +3625,489 @@ export class ResearchService {
     this.event(parent, 'fork', this.t('h.event.forked', { name: child.name }))
     this.save()
     return { ok: true, created: true, taskId: child.id, task: this.fullTask(child), report: child.preflight }
+  }
+
+  // ---------------------------------------------------------------- revisions
+
+  /**
+   * How many tasks carry a revision snapshot, so the UI can say whether switching a
+   * version touches anything already running. Tasks pin their definition at creation,
+   * so the answer is always no — this makes that visible instead of implicit.
+   */
+  revisionUsage(record) {
+    const related = this.db.tasks.filter(task => String(task.workflowSnapshot?.revisionOfWorkflowId ?? '') === String(record.id ?? ''))
+    return {
+      tasksWithRevision: related.filter(task => task.workflowSnapshot?.revisionId !== null
+        && task.workflowSnapshot?.revisionId !== undefined).length,
+      tasksTotal: related.length,
+    }
+  }
+
+  /** The revision list for one workflow or skill, with the active one marked. */
+  listRevisions({ kind, id }) {
+    const record = kind === 'skill' ? this.findSkill(id) : this.findWorkflow(id)
+    const activeId = record.activeRevisionId ?? null
+    return {
+      ok: true,
+      kind,
+      id: record.id,
+      name: record.name,
+      activeRevisionId: activeId,
+      versionLabel: activeRevisionOf(record)?.label ?? '',
+      revisions: revisionsOf(record).map(revision => ({
+        id: revision.id,
+        label: revision.label,
+        note: revision.note,
+        at: revision.at,
+        sourceTaskId: revision.sourceTaskId ?? null,
+        changed: revisionSummary(revision),
+        active: String(activeId ?? '') === String(revision.id),
+      })),
+      usage: this.revisionUsage(record),
+    }
+  }
+
+  /**
+   * Switch which revision a workflow or skill uses, or go back to the base definition.
+   *
+   * A missing revisionId means the shipped definition. This is the only way the active
+   * version changes, and it is an explicit call from the library page.
+   */
+  setActiveRevision({ kind, id, revisionId }) {
+    const record = kind === 'skill' ? this.findSkill(id) : this.findWorkflow(id)
+    const target = revisionId === null || revisionId === undefined || revisionId === ''
+      ? null
+      : String(revisionId)
+    if (target !== null) {
+      const found = revisionsOf(record).find(revision => String(revision.id) === target)
+      if (found === undefined) throw new Error(this.t('h.err.revisionMissing', { id: target }))
+    }
+    record.activeRevisionId = target
+    record.updatedAt = nowIso()
+    this.save()
+    return {
+      ok: true,
+      kind,
+      id: record.id,
+      activeRevisionId: target,
+      versionLabel: target === null ? '' : String(activeRevisionOf(record)?.label ?? ''),
+    }
+  }
+
+  /**
+   * Drop a revision. Refused while it is active: removing the definition a task is
+   * resolved to would leave the record pointing at nothing, so the user switches away
+   * first and then deletes. A version list that can only grow would keep a bad
+   * improvement in the library forever.
+   */
+  deleteRevision({ kind, id, revisionId }) {
+    const record = kind === 'skill' ? this.findSkill(id) : this.findWorkflow(id)
+    const target = String(revisionId ?? '')
+    if (target === '') throw new Error(this.t('h.err.revisionMissing', { id: '' }))
+    if (String(record.activeRevisionId ?? '') === target) {
+      throw new Error(this.t('h.err.revisionActive'))
+    }
+    const before = revisionsOf(record)
+    const kept = before.filter(revision => String(revision.id) !== target)
+    if (kept.length === before.length) throw new Error(this.t('h.err.revisionMissing', { id: target }))
+    record.revisions = kept
+    record.updatedAt = nowIso()
+    this.save()
+    return { ok: true, kind, id: record.id, removed: target, remaining: kept.length }
+  }
+  /**
+   * Record an improved definition as a new revision. Never touches the base fields.
+   *
+   * Only the overridden fields are stored, so a revision reads like a diff and a stale
+   * copy of an unchanged field cannot travel with it.
+   */
+  addRevision({ kind, id, overrides, note, sourceTaskId = null, label = null, activate = false }) {
+    const record = kind === 'skill' ? this.findSkill(id) : this.findWorkflow(id)
+    const fields = kind === 'skill' ? SKILL_REVISION_FIELDS : WORKFLOW_REVISION_FIELDS
+    const accepted = {}
+    for (const field of fields) {
+      if (overrides?.[field] !== undefined) accepted[field] = overrides[field]
+    }
+    if (Object.keys(accepted).length === 0) throw new Error(this.t('h.err.revisionEmpty'))
+    if (String(note ?? '').trim() === '') throw new Error(this.t('h.err.revisionNoteRequired'))
+    const versionLabel = String(label ?? '').trim() || nextVersionLabel(record, { kind })
+    const revision = buildRevision({
+      id: newId('rev'),
+      label: versionLabel,
+      note,
+      at: nowIso(),
+      sourceTaskId,
+      overrides: accepted,
+      fields,
+      derivedFrom: record.activeRevisionId ?? null,
+    })
+    record.revisions = [...revisionsOf(record), revision]
+    if (activate === true) record.activeRevisionId = revision.id
+    record.updatedAt = nowIso()
+    this.save()
+    return {
+      ok: true,
+      kind,
+      id: record.id,
+      revision: {
+        id: revision.id,
+        label: revision.label,
+        note: revision.note,
+        changed: revisionSummary(revision),
+        active: String(record.activeRevisionId ?? '') === String(revision.id),
+      },
+    }
+  }
+
+
+  // ---------------------------------------------------------------- debugging
+
+  /** Where a debug task keeps its marks. Working record, so it lives in .research/. */
+  debugMarksPath(task) {
+    return join(task.folder, '.research', 'DEBUG_MARKS.json')
+  }
+
+  /**
+   * Create a debugging task from a completed one.
+   *
+   * "Same data and results" means a copy, not a reference: the debug task gets its own
+   * folder holding the deliverables and the .research record, so marking it up cannot
+   * touch the finished original, and the original's owner is not surprised by edits in
+   * their folder. The copy is a peer (no parent link) and gains exactly one extra final
+   * stage: the debugging and review stage.
+   *
+   * Refused unless the source is completed: a debugging pass over half-finished work
+   * would produce lessons about defects the remaining stages are about to fix anyway.
+   */
+  createDebugTask(taskId, payload = {}) {
+    const source = this.findTask(taskId)
+    if (source.status !== 'completed') {
+      throw new Error(this.t('h.err.debugNeedsCompleted', { name: source.name, status: taskStatusLabel(source.status) }))
+    }
+    const at = nowIso()
+    const targetFolder = this.ensureCopyFolder(payload.folder ?? this.debugFolderFor(source.folder))
+    const occupant = this.db.tasks.find(task => sameFolderPath(task.folder, targetFolder))
+    if (occupant !== undefined) {
+      throw new Error(this.t('h.err.duplicateFolderBusy', { folder: targetFolder, name: occupant.name }))
+    }
+
+    const copied = copyDebugMaterial(source.folder, targetFolder)
+    if (copied.files === 0) {
+      throw new Error(this.t('h.err.debugNoDeliverable', { name: source.name }))
+    }
+
+    const snapshot = JSON.parse(JSON.stringify(source.workflowSnapshot ?? {}))
+    const skillKeys = Array.isArray(snapshot.skillKeys) ? [...snapshot.skillKeys] : []
+    const debugSkillKey = 'rh-debug-review'
+    const baseStages = Array.isArray(source.stages) ? source.stages : []
+    const stages = baseStages.map(stage => ({
+      id: newId('stage'),
+      index: stage.index,
+      skillKey: stage.skillKey,
+      title: stage.title,
+      category: stage.category,
+      // The source finished these; the copy carries the same results.
+      status: stage.status === 'skipped' ? 'skipped' : 'accepted',
+      summary: String(stage.summary ?? ''),
+      artifacts: (stage.artifacts ?? []).map(artifact => ({ ...artifact, id: newId('art') })),
+      startedAt: stage.startedAt ?? at,
+      endedAt: stage.endedAt ?? at,
+      gate: String(stage.gate ?? ''),
+      verdict: stage.verdict === undefined || stage.verdict === null ? undefined : { ...stage.verdict },
+    }))
+    skillKeys.push(debugSkillKey)
+    const debugIndex = stages.length + 1
+    const skill = this.skillsByKey().get(debugSkillKey)
+    stages.push({
+      id: newId('stage'),
+      index: debugIndex,
+      skillKey: debugSkillKey,
+      title: skill?.name ?? 'Debug and review',
+      category: skill?.category ?? 'meta',
+      status: 'pending',
+      summary: '',
+      artifacts: [],
+      startedAt: null,
+      endedAt: null,
+      gate: '',
+      // The task page swaps its two columns for this stage: the render pane on the
+      // right, the review column on the left.
+      interactive: true,
+    })
+    snapshot.skillKeys = skillKeys
+    snapshot.debugStage = { index: debugIndex, ofTaskId: source.id, ofTaskName: source.name }
+
+    const task = {
+      id: newId('task'),
+      name: asString(payload.name, 120).trim() || this.t('h.debug.defaultName', { name: source.name }),
+      folder: targetFolder,
+      workflowId: source.workflowId,
+      workflowKey: source.workflowKey,
+      workflowName: source.workflowName,
+      workflowSource: source.workflowSource,
+      workflowPath: source.workflowPath,
+      workflowSnapshot: snapshot,
+      entry: JSON.parse(JSON.stringify(source.entry ?? {})),
+      status: 'draft',
+      // A peer again: no parent, own root.
+      parentId: null,
+      rootId: null,
+      forkStage: null,
+      inheritedFrom: null,
+      duplicatedFrom: null,
+      debugOf: {
+        taskId: source.id,
+        name: source.name,
+        at,
+        deliverables: copied.paths,
+        copiedFiles: copied.files,
+      },
+      retrieval: null,
+      createdAt: at,
+      updatedAt: at,
+      startedAt: null,
+      endedAt: null,
+      stages,
+      validations: [],
+      events: [{
+        at,
+        kind: 'debug',
+        text: this.t('h.event.debugCreated', {
+          name: source.name,
+          files: copied.files,
+          index: debugIndex,
+        }),
+      }],
+      preflight: null,
+    }
+    task.rootId = task.id
+
+    this.db.tasks.push(task)
+    // Seed the mark file so the pane has a definite answer before the first mark.
+    try {
+      writeFileSync(this.debugMarksPath(task), JSON.stringify({
+        taskId: task.id,
+        sourceTaskId: source.id,
+        deliverable: copied.paths[0] ?? '',
+        marks: [],
+        updatedAt: at,
+      }, null, 2), 'utf8')
+    } catch { /* a read-only folder must not block task creation */ }
+    this.event(source, 'debug-of', this.t('h.event.debugOf', { name: task.name }))
+    this.save()
+    return { ok: true, taskId: task.id, task: this.fullTask(task), copied }
+  }
+
+  /** Sibling folder name for a debug task: next to the original, never inside it. */
+  debugFolderFor(folder) {
+    const base = String(folder ?? '').trim().replace(/[\\/]+$/, '')
+    if (base === '') return ''
+    return base + ' - debug'
+  }
+
+  /** Read the mark record, tolerating a missing or corrupt file. */
+  readDebugMarks(task) {
+    const file = this.debugMarksPath(task)
+    if (!existsSync(file)) return { taskId: task.id, deliverable: '', marks: [], updatedAt: null }
+    try {
+      const doc = JSON.parse(readFileSync(file, 'utf8'))
+      return {
+        taskId: task.id,
+        deliverable: String(doc.deliverable ?? ''),
+        marks: Array.isArray(doc.marks) ? doc.marks : [],
+        updatedAt: doc.updatedAt ?? null,
+        improvement: doc.improvement ?? null,
+      }
+    } catch {
+      return { taskId: task.id, deliverable: '', marks: [], updatedAt: null, corrupt: true }
+    }
+  }
+
+  writeDebugMarks(task, doc) {
+    const file = this.debugMarksPath(task)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify({ ...doc, taskId: task.id, updatedAt: nowIso() }, null, 2), 'utf8')
+  }
+
+  /**
+   * Render the deliverable and return it with the marks already on it.
+   *
+   * The file may be omitted: the pane then uses the deliverable recorded in the mark
+   * file, else the first docx in the task folder. Block ids come from docx-render, so the
+   * ids the UI marks against are the ids a later render produces again.
+   */
+  debugRender({ taskId, file = null }) {
+    const task = this.requireDebugTask(taskId)
+    const files = listDeliverables(task.folder)
+    const record = this.readDebugMarks(task)
+    const chosen = String(file ?? '').trim() || record.deliverable || (files.find(item => item.ext === 'docx')?.path ?? '')
+    if (chosen === '') {
+      return {
+        ok: true,
+        taskId: task.id,
+        files,
+        file: null,
+        marks: record.marks,
+        stats: markStats(record.marks),
+        blocks: [],
+        warning: this.t('h.debug.noDeliverable'),
+      }
+    }
+    const rendered = renderDocx(chosen)
+    if (record.deliverable !== chosen) {
+      this.writeDebugMarks(task, { ...record, deliverable: chosen })
+    }
+    return {
+      ok: true,
+      taskId: task.id,
+      files,
+      file: chosen,
+      marks: record.marks,
+      stats: markStats(record.marks),
+      blocks: rendered.blocks,
+      text: rendered.text,
+      warning: rendered.warning,
+      truncated: rendered.blocksTruncated === true,
+    }
+  }
+
+  /** Add a mark. The quote must exist in the block, so a mark cannot invent its target. */
+  debugMarkAdd({ taskId, mark }) {
+    const task = this.requireDebugTask(taskId)
+    const record = this.readDebugMarks(task)
+    const rendered = renderDocx(record.deliverable)
+    if (rendered.ok !== true) throw new Error(this.t('h.err.debugRender', { reason: String(rendered.warning ?? '') }))
+    let normalized
+    try {
+      normalized = normalizeMark(mark, { blocks: blockIndex(rendered.blocks), now: nowIso() })
+    } catch (error) {
+      // `normalizeMark` reports by symbolic name so it can stay free of translations.
+      // Map each one explicitly: building a key by concatenation hides it from the
+      // dictionary checker, which then cannot tell a real key from a typo.
+      const key = String(error?.message ?? '')
+      const translated = {
+        'mark.blockRequired': 'h.err.markBlockRequired',
+        'mark.blockMissing': 'h.err.markBlockMissing',
+        'mark.kindInvalid': 'h.err.markKindInvalid',
+        'mark.quoteNotInBlock': 'h.err.markQuoteNotInBlock',
+        'mark.empty': 'h.err.markEmpty',
+      }[key]
+      throw new Error(translated === undefined ? key : this.t(translated))
+    }
+    const marks = [...record.marks, normalized]
+    this.writeDebugMarks(task, { ...record, marks })
+    return { ok: true, mark: normalized, stats: markStats(marks) }
+  }
+
+  debugMarkUpdate({ taskId, markId, patch = {} }) {
+    const task = this.requireDebugTask(taskId)
+    const record = this.readDebugMarks(task)
+    const index = record.marks.findIndex(item => String(item.id) === String(markId))
+    if (index === -1) throw new Error(this.t('h.err.markMissing', { id: String(markId) }))
+    const current = record.marks[index]
+    const next = {
+      ...current,
+      note: patch.note === undefined ? current.note : String(patch.note).slice(0, 2000),
+      kind: MARK_KINDS.includes(patch.kind) ? patch.kind : current.kind,
+      status: patch.status === 'resolved' ? 'resolved' : (patch.status === 'open' ? 'open' : current.status),
+      updatedAt: nowIso(),
+    }
+    const marks = [...record.marks]
+    marks[index] = next
+    this.writeDebugMarks(task, { ...record, marks })
+    return { ok: true, mark: next, stats: markStats(marks) }
+  }
+
+  debugMarkDelete({ taskId, markId }) {
+    const task = this.requireDebugTask(taskId)
+    const record = this.readDebugMarks(task)
+    const marks = record.marks.filter(item => String(item.id) !== String(markId))
+    if (marks.length === record.marks.length) throw new Error(this.t('h.err.markMissing', { id: String(markId) }))
+    this.writeDebugMarks(task, { ...record, marks })
+    return { ok: true, stats: markStats(marks) }
+  }
+
+  /** Compiled lessons for the review column and for the self-improvement entry. */
+  debugLessons({ taskId }) {
+    const task = this.requireDebugTask(taskId)
+    const record = this.readDebugMarks(task)
+    const sourceId = task.debugOf?.taskId
+    const source = sourceId === undefined ? undefined : this.db.tasks.find(item => item.id === sourceId)
+    const compiled = compileLessons({
+      marks: record.marks,
+      target: {
+        taskId: sourceId ?? null,
+        taskName: task.debugOf?.name ?? '',
+        workflowId: task.workflowId,
+        workflowKey: task.workflowKey,
+        workflowName: task.workflowName,
+        workflowVersion: String(source?.workflowSnapshot?.revisionLabel ?? ''),
+        skillKeys: (task.workflowSnapshot?.skillKeys ?? []).filter(key => key !== 'rh-debug-review'),
+        deliverable: record.deliverable,
+      },
+    })
+    compiled.entry = lessonsToEntry(compiled, { language: this.outputLanguage() })
+    compiled.improvement = record.improvement ?? null
+    return { ok: true, ...compiled }
+  }
+
+  /**
+   * Turn the marks into a self-improvement run.
+   *
+   * Two phases on purpose. Without confirm this only returns what would be handed over, so
+   * the user reads their own complaints turned into lessons before any model call
+   * happens. With confirm true it creates the WM task and returns its id; the WM workflow
+   * then writes improved versions back through addRevision, which never touches the
+   * original definition.
+   */
+  async debugImprove({ taskId, confirm = false }) {
+    const task = this.requireDebugTask(taskId)
+    const lessons = this.debugLessons({ taskId })
+    if (lessons.stats.total === 0) throw new Error(this.t('h.err.debugNoMarks'))
+    if (confirm !== true) {
+      return { ok: true, phase: 'preview', entry: lessons.entry, lessons }
+    }
+    const workflow = this.db.workflows.find(item => item.key === 'wm')
+    if (workflow === undefined) throw new Error(this.t('h.err.workflowMissing', { key: 'wm' }))
+    const view = this.workflowView(workflow, this.skillsByKey())
+    const folder = this.ensureCopyFolder(task.folder + ' - improve')
+    const created = this.createTask({
+      name: this.t('h.debug.improveName', { name: task.debugOf?.name ?? task.name }),
+      folder,
+      workflowId: workflow.id,
+      entry: {
+        lessons: lessons.entry,
+        targets: [task.workflowKey, ...(task.workflowSnapshot?.skillKeys ?? [])]
+          .filter(key => key !== 'rh-debug-review')
+          .join(','),
+      },
+      retrieval: { mode: 'fresh' },
+    })
+    const record = this.readDebugMarks(task)
+    this.writeDebugMarks(task, {
+      ...record,
+      improvement: {
+        at: nowIso(),
+        taskId: created.taskId,
+        workflowKey: 'wm',
+        workflowName: view.name,
+        lessonCount: lessons.stats.total,
+        lessonAreas: lessons.lessons.map(item => item.area),
+      },
+    })
+    this.event(task, 'debug-improve', this.t('h.event.debugImproveStarted', { count: lessons.stats.total }))
+    this.save()
+    return { ok: true, phase: 'started', taskId: created.taskId, lessons }
+  }
+
+  /** A debug task, or a clear refusal. */
+  requireDebugTask(taskId) {
+    const task = this.findTask(taskId)
+    const debugIndex = task.workflowSnapshot?.debugStage?.index
+    if (debugIndex === undefined || debugIndex === null) {
+      throw new Error(this.t('h.err.notADebugTask', { name: task.name }))
+    }
+    return task
   }
 
   // -------------------------------------------------------------------- skills

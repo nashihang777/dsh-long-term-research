@@ -324,6 +324,34 @@ window.__ModuleLoader__.load({
       .rw-toast { position: fixed; right: 24px; bottom: 24px; z-index: 80; border-radius: 11px; padding: 11px 15px; font-size: 14px; line-height: 1.5; box-shadow: 0 10px 30px rgba(0,0,0,0.22); background: var(--dsw-alias-bg-overlay); border: 1px solid var(--dsw-alias-border-l2); max-width: 440px; }
       .rw-toast[data-tone="error"] { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
       .rw-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+      /* Debugging pane: the document reads like a page, the review column like a list. */
+      .rw-doc { background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; padding: 14px 16px; max-height: 62vh; overflow: auto; line-height: 1.75; }
+      .rw-doc-h1 { font-size: 19px; font-weight: 650; margin: 14px 0 8px; }
+      .rw-doc-h2 { font-size: 16.5px; font-weight: 620; margin: 13px 0 7px; }
+      .rw-doc-h3 { font-size: 15px; font-weight: 600; margin: 11px 0 6px; }
+      .rw-doc-p { margin: 0 0 9px; }
+      .rw-doc-li { margin: 0 0 6px; padding-left: 14px; position: relative; }
+      .rw-doc-li:before { content: "·"; position: absolute; left: 2px; }
+      .rw-doc-img { margin: 8px 0 12px; padding: 8px 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 8px; color: var(--dsw-alias-label-secondary); font-size: 12.5px; }
+      .rw-doc-table { border-collapse: collapse; width: 100%; margin: 8px 0 12px; font-size: 13px; }
+      .rw-doc-table td { border: 1px solid var(--dsw-alias-border-l1); padding: 5px 7px; vertical-align: top; }
+      .rw-doc-table tr:first-child td { background: var(--dsw-alias-bg-layer-2); font-weight: 600; }
+      .rw-doc-block { position: relative; }
+      .rw-doc-block[data-marked="1"] { background: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 16%, transparent); border-radius: 4px; }
+      .rw-mark { display: inline; background: transparent; border-bottom: 2px solid var(--dsw-alias-state-warn-primary); }
+      /* The selected mark wins over the kind colour so the eye lands where the user clicked. */
+      .rw-mark[data-selected="1"] { background: color-mix(in oklab, var(--dsw-alias-brand-primary) 22%, transparent); border-bottom-color: var(--dsw-alias-brand-primary); }
+      .rw-mark[data-kind="info-error"] { border-bottom-color: var(--dsw-alias-state-error-primary); }
+      .rw-mark[data-kind="table"] { border-bottom-color: var(--dsw-alias-state-error-primary); }
+      .rw-mark[data-kind="image"] { border-bottom-color: var(--dsw-alias-state-error-primary); }
+      .rw-mark[data-kind="delete"] { border-bottom-color: var(--dsw-alias-state-error-primary); text-decoration: line-through; }
+      .rw-mark[data-kind="needs-work"] { border-bottom-color: var(--dsw-alias-state-warn-primary); }
+      .rw-mark[data-kind="missing"] { border-bottom-color: var(--dsw-alias-state-warn-primary); border-bottom-style: dashed; }
+      .rw-mark[data-kind="format"] { border-bottom-color: var(--dsw-alias-label-secondary); }
+      .rw-mark-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-layer-2); }
+      .rw-mark-row { border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; padding: 8px 10px; cursor: pointer; }
+      .rw-mark-row[data-active="1"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary) inset; }
+      .rw-mark-row[data-status="resolved"] { opacity: 0.62; }
       .rw-kv { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px 14px; align-items: start; }
       .rw-kv > .rw-label { padding-top: 3px; }
       @media (max-width: 1020px) { .rw-split { grid-template-columns: minmax(0, 1fr); } .rw-kv { grid-template-columns: minmax(0, 1fr); } }
@@ -555,7 +583,7 @@ window.__ModuleLoader__.load({
           })))
     }
 
-    function TaskTable({ tasks, activeId, onOpen, selected, onToggleSelect, onToggleAll, onPreview, onDuplicate }) {
+    function TaskTable({ tasks, activeId, onOpen, selected, onToggleSelect, onToggleAll, onPreview, onDuplicate, onDebug }) {
       const tree = useMemo(() => buildTree(tasks), [tasks])
       const rows = useMemo(() => {
         const out = []
@@ -601,6 +629,16 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rw-row', style: { gap: 4 } },
             h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onPreview(task) }, T('table.preview')),
             h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onDuplicate(task) }, T('table.duplicate')),
+            // Debugging reads a finished deliverable, so it is offered only once the task
+            // is completed; the tooltip explains the greyed-out state instead of leaving
+            // the user guessing.
+            h(Btn, {
+              size: 'sm',
+              kind: 'ghost',
+              disabled: task.status !== 'completed',
+              title: task.status === 'completed' ? undefined : T('table.debugNeedsCompleted'),
+              onClick: () => onDebug(task),
+            }, T('table.debug')),
             h(Btn, { size: 'sm', kind: 'ghost', onClick: () => onOpen(task.id) }, T('table.enter'))))))))
     }
 
@@ -1121,6 +1159,8 @@ window.__ModuleLoader__.load({
       const [pendingDelete, setPendingDelete] = useState(null)
       // The task whose brief is being copied into a new, independent task.
       const [duplicating, setDuplicating] = useState(null)
+      // The completed task being opened for a debugging pass.
+      const [debugging, setDebugging] = useState(null)
       const [importing, setImporting] = useState(false)
 
       // The tour opens the wizard itself so it can spotlight the real fields, and
@@ -1187,6 +1227,7 @@ window.__ModuleLoader__.load({
               onToggleAll: toggleAll,
               onPreview: setPreview,
               onDuplicate: setDuplicating,
+              onDebug: setDebugging,
             })
             : h(TaskFlow, {
               tasks,
@@ -1978,6 +2019,323 @@ window.__ModuleLoader__.load({
             saving ? T('common.saving') : T('groups.save'))) )
     }
 
+    // ------------------------------------------------------------------ debugging
+
+    /**
+     * Start a debugging pass over a completed task.
+     *
+     * Kept as a dialog rather than an immediate action because the copy costs disk and the
+     * user should see which folder is about to hold it.
+     */
+    function DebugDialog({ task, onClose, onDone, toast }) {
+      const [name, setName] = useState(T('h.debug.defaultName', { name: task.name }))
+      const [folder, setFolder] = useState(suggestDebugFolder(task.folder))
+      const [busy, setBusy] = useState(false)
+      const ready = name.trim() !== '' && folder.trim() !== ''
+
+      const submit = useCallback(async () => {
+        setBusy(true)
+        try {
+          const result = await apiPost('task.debugTask', { taskId: task.id, name: name.trim(), folder: folder.trim() })
+          toast(T('toast.debugCreated'))
+          onDone(result.taskId)
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        } finally {
+          setBusy(false)
+        }
+      }, [task.id, name, folder, toast, onDone])
+
+      return h(Modal, {
+        title: T('debug.title'),
+        subtitle: T('debug.subtitle'),
+        onClose,
+        width: 'min(680px, calc(100vw - 48px))',
+        footer: h(React.Fragment, null,
+          h(Btn, { onClick: onClose, disabled: busy }, T('common.cancel')),
+          h(Btn, { kind: 'primary', disabled: busy || !ready, onClick: submit },
+            busy ? T('common.creating') : T('debug.start'))),
+      },
+      h('div', { className: 'rw-col', style: { gap: 10 } },
+        h(Field, { label: T('debug.name') },
+          h('input', { className: 'rw-input', value: name, onChange: event => setName(event.target.value) })),
+        h(Field, { label: T('debug.folder'), hint: T('debug.folderHint') },
+          h(FolderField, { value: folder, onChange: setFolder })),
+        h('div', { className: 'rw-hint' }, T('debug.copiesHint', { name: task.name }))))
+    }
+
+    /** Sibling folder for a copy of the finished work. */
+    function suggestDebugFolder(folder) {
+      const base = String(folder ?? '').trim().replace(/[\\/]+$/, '')
+      if (base === '') return ''
+      return base + ' - 调试'
+    }
+
+    // ------------------------------------------------------------------ debugging
+
+    /** Mark kinds, in the order the toolbar shows them. */
+    const MARK_KINDS = [
+      { key: 'info-error', labelKey: 'mark.infoError', tone: 'error' },
+      { key: 'needs-work', labelKey: 'mark.needsWork', tone: 'warn' },
+      { key: 'delete', labelKey: 'mark.delete', tone: 'error' },
+      { key: 'format', labelKey: 'mark.format', tone: 'idle' },
+      { key: 'table', labelKey: 'mark.table', tone: 'error' },
+      { key: 'image', labelKey: 'mark.image', tone: 'error' },
+      { key: 'missing', labelKey: 'mark.missing', tone: 'warn' },
+      { key: 'other', labelKey: 'mark.other', tone: 'idle' },
+    ]
+
+    function markLabel(key) {
+      const found = MARK_KINDS.find(item => item.key === key)
+      return T(found === undefined ? 'mark.other' : found.labelKey)
+    }
+
+    /**
+     * Split a block's text around its marks and wrap the marked spans.
+     *
+     * A mark is anchored by the exact quote it was created from, so re-rendering finds it
+     * again. Overlapping quotes would double-wrap, so each match is claimed once and the
+     * scan continues past it.
+     */
+    function renderMarkedText(text, marks, selectedMarkId, onSelectMark) {
+      const value = String(text ?? '')
+      if (marks.length === 0) return value
+      const ranges = []
+      for (const mark of marks) {
+        const quote = String(mark.quote ?? '')
+        if (quote === '') continue
+        const start = value.indexOf(quote)
+        if (start === -1) continue
+        ranges.push({ start, end: start + quote.length, mark })
+      }
+      if (ranges.length === 0) return value
+      ranges.sort((a, b) => a.start - b.start || b.end - a.end)
+      const out = []
+      let cursor = 0
+      for (const range of ranges) {
+        if (range.start < cursor) continue
+        if (range.start > cursor) out.push(value.slice(cursor, range.start))
+        out.push(h('span', {
+          key: `${range.mark.id}-${range.start}`,
+          className: 'rw-mark',
+          'data-kind': range.mark.kind,
+          'data-selected': range.mark.id === selectedMarkId ? '1' : '0',
+          title: `${markLabel(range.mark.kind)}${String(range.mark.note ?? '') === '' ? '' : `：${range.mark.note}`}`,
+          onClick: event => { event.stopPropagation(); onSelectMark(range.mark.id) },
+        }, value.slice(range.start, range.end)))
+        cursor = range.end
+      }
+      if (cursor < value.length) out.push(value.slice(cursor))
+      return out
+    }
+
+    /**
+     * The document pane: the deliverable rendered, with its marks on it.
+     *
+     * Marking is "select text, pick a kind": the selection is captured on mouse-up inside
+     * one block, and a selection spanning blocks is refused rather than guessed at, because
+     * a mark that cannot point at one block cannot be re-found later.
+     */
+    function DebugDocPane({ state, marks, selectedMarkId, onSelectMark, onAddMark, busy, toast }) {
+      const [pending, setPending] = useState(null)
+      const [kind, setKind] = useState('info-error')
+      const [note, setNote] = useState('')
+
+      const blocks = Array.isArray(state?.blocks) ? state.blocks : []
+      const marksFor = blockId => marks.filter(mark => String(mark.blockId) === String(blockId))
+
+      const capture = block => {
+        const selection = typeof window.getSelection === 'function' ? window.getSelection() : null
+        if (selection === null || selection === undefined) {
+          toast(T('mark.noSelection'), 'error')
+          return
+        }
+        const quote = String(selection.toString() ?? '').trim()
+        if (quote === '') {
+          toast(T('mark.noSelection'), 'error')
+          return
+        }
+        if (!String(block.text ?? '').includes(quote) && block.type !== 'table') {
+          // Selecting across paragraphs produces text that belongs to neither block.
+          toast(T('mark.multiBlock'), 'error')
+          return
+        }
+        setPending({ blockId: block.id, quote })
+        setKind('info-error')
+        setNote('')
+        try { selection.removeAllRanges() } catch { /* selection APIs differ by host */ }
+      }
+
+      const submit = async () => {
+        if (pending === null) return
+        const ok = await onAddMark({ blockId: pending.blockId, kind, quote: pending.quote, note: note.trim() })
+        if (ok === true) { setPending(null); setNote('') }
+      }
+
+      const renderCell = (cell, isHeader) => h('td', { key: cell.id },
+        h('span', {
+          className: 'rw-doc-block',
+          'data-marked': marksFor(cell.id).length > 0 ? '1' : '0',
+          onMouseUp: () => capture({ id: cell.id, text: cell.text, type: 'table' }),
+        }, renderMarkedText(cell.text, marksFor(cell.id), selectedMarkId, onSelectMark)))
+
+      const renderBlock = block => {
+        if (block.type === 'table') {
+          const rows = Array.isArray(block.rows) ? block.rows : []
+          return h('table', { key: block.id, className: 'rw-doc-table' },
+            h('tbody', null, rows.map((row, rowIndex) => h('tr', { key: `${block.id}-r${rowIndex}` },
+              row.map((cell, cellIndex) => renderCell(cell, rowIndex === 0))))))
+        }
+        if (block.type === 'empty') return h('div', { key: block.id, style: { height: 6 } })
+        const className = block.type === 'heading'
+          ? `rw-doc-h${Math.min(3, Number(block.level) || 1)}`
+          : (block.type === 'list' ? 'rw-doc-li' : 'rw-doc-p')
+        if (block.type === 'image') {
+          return h('div', {
+            key: block.id,
+            className: 'rw-doc-img rw-doc-block',
+            'data-marked': marksFor(block.id).length > 0 ? '1' : '0',
+            onMouseUp: () => capture(block),
+          }, `[图片] ${block.text === '' ? T('mark.imageNoCaption') : block.text}`)
+        }
+        return h('div', {
+          key: block.id,
+          className: `${className} rw-doc-block`,
+          'data-marked': marksFor(block.id).length > 0 ? '1' : '0',
+          onMouseUp: () => capture(block),
+        }, renderMarkedText(block.text, marksFor(block.id), selectedMarkId, onSelectMark))
+      }
+
+      const files = Array.isArray(state?.files) ? state.files : []
+      return h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
+          h('span', { className: 'rw-name', style: { fontWeight: 600 } }, T('debug.docTitle')),
+          h('div', { className: 'rw-spacer' }),
+          files.length <= 1 ? null : h('select', {
+            className: 'rw-select',
+            style: { width: 'auto' },
+            value: state.file ?? '',
+            onChange: event => state.onPickFile(event.target.value),
+          }, files.map(file => h('option', { key: file.path, value: file.path }, `${file.name}（${Math.round(file.size / 1024)} KB）`)))),
+        h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('mark.keyboardHint')),
+        pending === null
+          ? null
+          : h('div', { className: 'rw-mark-toolbar' },
+            h('span', { className: 'rw-hint' }, T('mark.selected', { text: pending.quote.length > 40 ? `${pending.quote.slice(0, 40)}…` : pending.quote })),
+            h('select', {
+              className: 'rw-select',
+              style: { width: 'auto' },
+              value: kind,
+              onChange: event => setKind(event.target.value),
+            }, MARK_KINDS.map(item => h('option', { key: item.key, value: item.key }, T(item.labelKey)))),
+            h('input', {
+              className: 'rw-input',
+              style: { flex: 1, minWidth: 200 },
+              placeholder: T('mark.notePlaceholder'),
+              value: note,
+              onChange: event => setNote(event.target.value),
+            }),
+            h(Btn, { size: 'sm', kind: 'primary', disabled: busy, onClick: submit }, T('mark.save')),
+            h(Btn, { size: 'sm', onClick: () => { setPending(null); setNote('') } }, T('common.cancel'))),
+        state?.warning === null || state?.warning === undefined
+          ? null
+          : h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } }, state.warning),
+        h('div', { className: 'rw-doc' }, blocks.length === 0
+          ? h('div', { className: 'rw-hint' }, T('debug.nothingToRender'))
+          : blocks.map(renderBlock)),
+        state?.truncated === true
+          ? h('div', { className: 'rw-hint', style: { marginTop: 6 } }, T('debug.truncated'))
+          : null)
+    }
+
+    /**
+     * The review column: the marks, then the button that turns them into an improvement.
+     *
+     * The button is two-phase on purpose. Pressing it first shows the lessons that would be
+     * handed over; only the second press creates the self-improvement task, so no model is
+     * called before the user has read their own complaints as rules.
+     */
+    function DebugReviewPane({ taskId, marks, lessons, selectedMarkId, onSelectMark, onChange, onLaunch, busy, toast }) {
+      const [phase, setPhase] = useState('idle')
+      const [preview, setPreview] = useState(null)
+
+      const request = async () => {
+        try {
+          const result = await apiPost('debug.improve', { taskId })
+          setPreview(result)
+          setPhase('preview')
+        } catch (error) {
+          toast(String(error.message ?? error), 'error')
+        }
+      }
+
+      const confirm = async () => {
+        const ok = await onLaunch()
+        if (ok === true) setPhase('done')
+      }
+
+      return h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
+          h('span', { className: 'rw-name', style: { fontWeight: 600 } }, T('debug.reviewTitle')),
+          h(Tag, { tone: marks.length === 0 ? 'idle' : 'brand' }, T('debug.markCount', { count: marks.length })),
+          h('div', { className: 'rw-spacer' }),
+          h(Btn, { size: 'sm', disabled: busy, onClick: request }, T('debug.prepareImprove'))),
+        marks.length === 0
+          ? h('div', { className: 'rw-hint' }, T('debug.noMarks'))
+          : h('div', { className: 'rw-col', style: { gap: 6, maxHeight: '46vh', overflow: 'auto' } },
+            marks.map(mark => h('div', {
+              key: mark.id,
+              className: 'rw-mark-row',
+              'data-active': mark.id === selectedMarkId ? '1' : '0',
+              'data-status': mark.status,
+              onClick: () => onSelectMark(mark.id),
+            },
+            h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
+              h(Tag, { tone: mark.kind === 'format' || mark.kind === 'other' ? undefined : (mark.kind === 'needs-work' || mark.kind === 'missing' ? 'warn' : 'error') },
+                markLabel(mark.kind)),
+              h('span', { className: 'rw-hint' }, mark.blockId),
+              mark.status === 'resolved' ? h(Tag, { tone: 'ok' }, T('mark.resolved')) : null,
+              h('div', { className: 'rw-spacer' }),
+              h(Btn, {
+                size: 'sm',
+                kind: 'ghost',
+                onClick: event => { event.stopPropagation(); onChange(mark.id, { status: mark.status === 'resolved' ? 'open' : 'resolved' }) },
+              }, mark.status === 'resolved' ? T('mark.reopen') : T('mark.resolve')),
+              h(Btn, {
+                size: 'sm',
+                kind: 'ghost',
+                onClick: event => { event.stopPropagation(); onChange(mark.id, { remove: true }) },
+              }, T('mark.remove'))),
+            mark.quote === '' ? null : h('div', { className: 'rw-mono rw-hint', style: { marginTop: 4 } }, `「${mark.quote}」`),
+            mark.note === '' ? null : h('div', { className: 'rw-hint', style: { marginTop: 2 } }, `${T('mark.suggestion')}：${mark.note}`)))),
+        lessons === null || lessons === undefined
+          ? null
+          : h('div', { style: { marginTop: 10 } },
+            h('div', { className: 'rw-label' }, T('debug.lessonsTitle', { count: lessons.lessons.length })),
+            h('div', { className: 'rw-col', style: { gap: 4 } },
+              (lessons.lessons ?? []).map(lesson => h('div', { key: lesson.area, className: 'rw-hint' },
+                `· ${lesson.area}（${lesson.count}）：${lesson.rule}`)))),
+        lessons?.improvement
+          ? h('div', { className: 'rw-banner', 'data-tone': 'ok', style: { marginTop: 8 } },
+            T('debug.improveStarted', { id: lessons.improvement.taskId, count: lessons.improvement.lessonCount }))
+          : null,
+        phase === 'preview' && preview !== null
+          ? h('div', { style: { marginTop: 10 } },
+            h('div', { className: 'rw-label' }, T('debug.previewTitle')),
+            h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('debug.previewHint')),
+            h('textarea', {
+              className: 'rw-textarea',
+              style: { minHeight: 160, fontFamily: 'ui-monospace, monospace', fontSize: 12.5 },
+              readOnly: true,
+              value: String(preview.entry ?? ''),
+            }),
+            h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', gap: 8, marginTop: 8 } },
+              h(Btn, { size: 'sm', onClick: () => setPhase('idle') }, T('common.cancel')),
+              h(Btn, { size: 'sm', kind: 'primary', disabled: busy, onClick: confirm }, T('debug.confirmImprove'))))
+          : null)
+    }
+
+    // -------------------------------------------------------------------- detail
     // -------------------------------------------------------------------- detail
 
     function StageCard({ stage, active, onSelect, onFork, onAccept }) {
@@ -2126,9 +2484,35 @@ window.__ModuleLoader__.load({
         return data.tasks.filter(task => task.rootId === detail.rootId)
       }, [data.tasks, detail])
 
+
       const stage = detail?.stages.find(item => item.index === selected) ?? detail?.stages[0] ?? null
       const [acceptAt, setAcceptAt] = useState(null)
       const [duplicating, setDuplicating] = useState(false)
+      // Debug pane state, only used when the task carries a debug stage.
+      const [debugState, setDebugState] = useState(null)
+      const [debugLessons, setDebugLessons] = useState(null)
+      const [selectedMarkId, setSelectedMarkId] = useState(null)
+      const debugIndex = detail?.workflowSnapshot?.debugStage?.index ?? null
+
+      // Opening the debug stage loads the document and the compiled lessons. It is the
+      // only stage with a document pane, so nothing else pays for this.
+      const loadDebug = useCallback(async (file = null) => {
+        if (detail === null || debugIndex === null) return
+        try {
+          const state = await apiPost('debug.render', { taskId, file })
+          setDebugState({ ...state, onPickFile: next => { loadDebug(next) } })
+        } catch (error) {
+          setDebugState({ blocks: [], marks: [], warning: String(error.message ?? error), files: [] })
+        }
+        try {
+          setDebugLessons(await apiPost('debug.lessons', { taskId }))
+        } catch { setDebugLessons(null) }
+      }, [detail, debugIndex, taskId])
+
+      useEffect(() => {
+        if (debugIndex === null) { setDebugState(null); setDebugLessons(null); return }
+        loadDebug(null)
+      }, [debugIndex, loadDebug])
 
       const act = useCallback(async (type, payload, message) => {
         setBusy(true)
@@ -2314,7 +2698,61 @@ window.__ModuleLoader__.load({
             onFork: index => setForkAt(index),
             onAccept: index => setAcceptAt(index),
           }))),
-        h('div', { className: 'rw-split' },
+        // The debug stage replaces both columns: the review list on the left, the
+        // rendered deliverable on the right. Everything else keeps the ordinary layout.
+        debugIndex !== null && stage !== null && stage.index === debugIndex
+          ? h('div', { className: 'rw-split' },
+            h(DebugReviewPane, {
+              taskId,
+              marks: debugState?.marks ?? [],
+              lessons: debugLessons,
+              selectedMarkId,
+              onSelectMark: setSelectedMarkId,
+              busy,
+              toast,
+              onChange: async (markId, patch) => {
+                try {
+                  if (patch.remove === true) {
+                    await apiPost('debug.mark.delete', { taskId, markId })
+                  } else {
+                    await apiPost('debug.mark.update', { taskId, markId, patch })
+                  }
+                  await loadDebug(debugState?.file ?? null)
+                } catch (error) {
+                  toast(String(error.message ?? error), 'error')
+                }
+              },
+              onLaunch: async () => {
+                try {
+                  await apiPost('debug.improve', { taskId, confirm: true })
+                  await loadDebug(debugState?.file ?? null)
+                  toast(T('toast.improveStarted'))
+                  return true
+                } catch (error) {
+                  toast(String(error.message ?? error), 'error')
+                  return false
+                }
+              },
+            }),
+            h(DebugDocPane, {
+              state: debugState,
+              marks: debugState?.marks ?? [],
+              selectedMarkId,
+              onSelectMark: setSelectedMarkId,
+              busy,
+              toast,
+              onAddMark: async mark => {
+                try {
+                  await apiPost('debug.mark.add', { taskId, mark })
+                  await loadDebug(debugState?.file ?? null)
+                  return true
+                } catch (error) {
+                  toast(String(error.message ?? error), 'error')
+                  return false
+                }
+              },
+            }))
+          : h('div', { className: 'rw-split' },
           h('div', { className: 'rw-card' },
             stage === null ? h(Empty, { title: T('taskDetail.noStages') }) : h('div', { className: 'rw-col' },
               h('div', { className: 'rw-row', style: { flexWrap: 'wrap' } },
@@ -4670,7 +5108,7 @@ window.__ModuleLoader__.load({
       // The tasks table and the flow canvas are here because neither had any render
       // coverage: a broken flow view shipped without a test noticing, since the smoke
       // test only ever exercised the list.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, DuplicateDialog, TaskDetail, GroupSwitcher, ReportView, tutorialSteps, tourLayout, buildTree, layoutTree, suggestCopyFolder },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, DuplicateDialog, TaskDetail, GroupSwitcher, ReportView, DebugDialog, DebugDocPane, DebugReviewPane, renderMarkedText, MARK_KINDS, tutorialSteps, tourLayout, buildTree, layoutTree, suggestCopyFolder },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service

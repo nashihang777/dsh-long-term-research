@@ -362,6 +362,8 @@ export const ENTRY_INPUTS = {
   wm: [
     { key: 'logs', label: '事件日志路径', hint: '选填。默认 .research/meta/events.jsonl。日志不存在时本工作流会先教你如何开启采集，不会假装没有改进空间。', required: false },
     { key: 'window', label: '统计时间窗', hint: '选填。默认近 30 天。', required: false },
+    { key: 'lessons', label: '用户的经验、总结与教训', hint: '从调试任务的批改栏整理而来：待改进的工作流、涉及技能、每条教训及其来源批注。由插件自动填写。', required: false },
+    { key: 'targets', label: '待改进对象', hint: '选填。要改的工作流与技能 key，逗号分隔。留空时由本工作流从教训里自行判断。', required: false },
   ],
 }
 

@@ -68,6 +68,11 @@ node test/duplicate.mjs
 #     任务页把它渲染成勾选框；插件仍不会自己开组，只是不再把用户赶去设置页
 node test/group-switcher.mjs
 
+# 5i. 调试任务：只有已完成的任务可调试；调试任务与原件同级、目录独立、多出「调试与批改」一环；
+#     成品渲染成带稳定 id 的块，标记必须指向真实块且引文真在块内；标记编译成教训，
+#     自改进先预览后确认，确认才创建 WM 任务
+node test/debug-task.mjs
+
 # 6a. 工作流入口入参：每个工作流声明 entryInputs、缺必填不能建任务、
 #     BRIEF.md 落盘内容正确、旧任务能被识别出缺必填
 node test/entry-inputs.mjs

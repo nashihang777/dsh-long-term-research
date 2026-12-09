@@ -100,6 +100,18 @@ function actionHandler(service, ctx) {
       }
       case 'task.fork': return service.forkTask(payload.taskId, payload)
       case 'task.duplicate': return service.duplicateTask(payload.taskId, payload)
+      case 'revision.list': return service.listRevisions(payload)
+      case 'revision.activate': return service.setActiveRevision(payload)
+      case 'revision.add': return service.addRevision(payload)
+      case 'revision.delete': return service.deleteRevision(payload)
+      // Not 	ask.debug: that name already belongs to the runner's debug options.
+      case 'task.debugTask': return service.createDebugTask(payload.taskId, payload)
+      case 'debug.render': return service.debugRender(payload)
+      case 'debug.mark.add': return service.debugMarkAdd(payload)
+      case 'debug.mark.update': return service.debugMarkUpdate(payload)
+      case 'debug.mark.delete': return service.debugMarkDelete(payload)
+      case 'debug.lessons': return service.debugLessons(payload)
+      case 'debug.improve': return await service.debugImprove(payload)
       case 'project.inspect': {
         const inspected = service.inspectProjectFolder(payload.folder)
         return { ...inspected, project: inspected }

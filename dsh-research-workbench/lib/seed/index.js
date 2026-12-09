@@ -20,6 +20,7 @@ import { SKILLS as SEARCH_EXTRA } from './skills-search-extra.js'
 import { SKILLS as WRITING_EXTRA } from './skills-writing-extra.js'
 import { SKILLS as WRITING_EXTRA2 } from './skills-writing-extra2.js'
 import { SKILLS as WRITING_EXTRA3 } from './skills-writing-extra3.js'
+import { SKILLS as DEBUG_REVIEW } from './skills-meta-extra.js'
 import { WORKFLOWS } from './workflows.js'
 
 /** Group keys in display order, with the expected member count. */
@@ -31,7 +32,7 @@ export const GROUPS = [
   { key: 'writing', count: 23 },
   { key: 'patents', count: 10 },
   { key: 'talks', count: 3 },
-  { key: 'meta', count: 6 },
+  { key: 'meta', count: 7 },
   { key: 'optional', count: 1 },
 ]
 
@@ -54,7 +55,7 @@ const BY_GROUP = {
   writing: [...WRITING, ...WRITING_EXTRA, ...WRITING_EXTRA2, ...WRITING_EXTRA3],
   patents: PATENTS,
   talks: TALKS,
-  meta: META,
+  meta: [...META, ...DEBUG_REVIEW],
   optional: OPTIONAL,
 }
 

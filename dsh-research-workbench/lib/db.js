@@ -106,6 +106,10 @@ function seedSkill(seed) {
     rLevel: String(seed.rLevel ?? ''),
     // Auxiliary skills are published but excluded from the 81-skill ledger.
     auxiliary: seed.auxiliary === true,
+    // Revisions created by the debugging pass. The base fields above stay untouched, so
+    // an improvement lives beside the original instead of replacing it.
+    revisions: [],
+    activeRevisionId: null,
     builtin: true,
     content: seed.content,
     createdAt: at,
@@ -145,6 +149,9 @@ function seedWorkflow(seed) {
       backEdges: asArray(seed.stagePolicy?.backEdges),
       signers: asArray(seed.stagePolicy?.signers),
     },
+    // Same revision model as skills: base definition above, improvements beside it.
+    revisions: [],
+    activeRevisionId: null,
     createdAt: at,
     updatedAt: at,
     versions: [{
@@ -244,6 +251,12 @@ export function openStore(dataDir, seed) {
       try { renameSync(file, `${file}.corrupt-${Date.now()}`) } catch { /* ignore */ }
       db = emptyDb()
     }
+  }
+  // A row written before revisions existed must read as "no revisions, use the base"
+  // rather than as undefined, so every resolver can stay simple.
+  for (const row of [...db.skills, ...db.workflows]) {
+    if (!Array.isArray(row.revisions)) row.revisions = []
+    if (row.activeRevisionId === undefined) row.activeRevisionId = null
   }
   applySeeds(db, seed)
   const store = {

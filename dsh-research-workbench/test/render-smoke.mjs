@@ -850,6 +850,109 @@ try {
     }
   }
 
+
+  // --- the debugging panes -------------------------------------------------
+  //
+  // Two columns are replaced for the debug stage: the review list on the left and the
+  // rendered document on the right. Neither had render coverage, and a pane that throws
+  // would only show up as an empty column in the browser.
+  {
+    const { DebugDocPane, DebugReviewPane, renderMarkedText, MARK_KINDS } = moduleApi.__test ?? {}
+    if (typeof DebugDocPane !== 'function' || typeof DebugReviewPane !== 'function') {
+      failures += 1
+      console.log('debug: the panes are not exported through __test')
+    } else {
+      // Marked text: the marked span must wrap exactly its quote and nothing else.
+      const spans = renderMarkedText('覆盖 12 个社区，使用率 17.8%。', [
+        { id: 'm1', kind: 'info-error', quote: '17.8%', note: '缺口径' },
+      ], 'm1', () => {})
+      const flat = Array.isArray(spans) ? spans : [spans]
+      const marked = flat.filter(item => item && item.props && String(item.props.className ?? '').includes('rw-mark'))
+      expect('debug: 标记把引文包成可点的片段', marked.length === 1, String(marked.length))
+      expect('debug: 标记带上类型与选中态',
+        marked[0]?.props?.['data-kind'] === 'info-error' && marked[0]?.props?.['data-selected'] === '1',
+        JSON.stringify(marked[0]?.props?.['data-kind']))
+      const joined = flat.map(item => (typeof item === 'string' ? item : String(item?.children?.[0] ?? ''))).join('')
+      expect('debug: 包上标记后文字不丢不重', joined === '覆盖 12 个社区，使用率 17.8%。', joined)
+      expect('debug: 没有批注时原样返回',
+        renderMarkedText('原文', [], null, () => {}) === '原文')
+
+      // The document pane.
+      currentHooks = []
+      hookIndex = 0
+      const state = {
+        blocks: [
+          { id: 'p0', type: 'heading', level: 1, text: '调研报告' },
+          { id: 'p1', type: 'paragraph', text: '覆盖 12 个社区。' },
+          { id: 't0', type: 'table', text: '', rows: [[{ id: 't0r0c0', text: '指标' }, { id: 't0r0c1', text: '数值' }]] },
+          { id: 'p2', type: 'image', text: '图 1 分布' },
+        ],
+        marks: [{ id: 'm1', blockId: 'p1', kind: 'needs-work', quote: '12 个社区', note: '' }],
+        files: [{ path: '/x.docx', name: 'x.docx', ext: 'docx', size: 1000 }],
+        file: '/x.docx',
+        warning: null,
+        onPickFile: () => {},
+      }
+      const doc = DebugDocPane({ state, marks: state.marks, selectedMarkId: null, onSelectMark: () => {}, onAddMark: async () => true, busy: false, toast: () => {} })
+      const classes = []
+      const texts2 = []
+      const walk2 = node => {
+        if (typeof node === 'string') { texts2.push(node); return }
+        if (node === null || node === undefined || typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(walk2); return }
+        const cls = String(node.props?.className ?? '')
+        if (cls !== '') classes.push(cls)
+        for (const child of node.children ?? []) walk2(child)
+      }
+      walk2(doc)
+      expect('debug: 文档栏渲染出标题层级', classes.some(name => name.includes('rw-doc-h1')), classes.slice(0, 6).join(' '))
+      expect('debug: 文档栏渲染出表格', classes.some(name => name.includes('rw-doc-table')))
+      expect('debug: 图片块有占位', texts2.some(text => String(text).includes('[图片]')), texts2.slice(0, 8).join(' | '))
+      expect('debug: 已有批注的块被标出',
+        classes.some(name => name.includes('rw-mark')))
+
+      // The review pane.
+      currentHooks = []
+      hookIndex = 0
+      const review = DebugReviewPane({
+        taskId: 'task_x',
+        marks: [
+          { id: 'm1', blockId: 'p1', kind: 'info-error', quote: '17.8%', note: '缺口径', status: 'open' },
+          { id: 'm2', blockId: 'p2', kind: 'format', quote: '', note: '', status: 'resolved' },
+        ],
+        lessons: { lessons: [{ area: 'evidence', count: 1, rule: '核查环节放过了不成立的事实' }], improvement: null },
+        selectedMarkId: 'm1',
+        onSelectMark: () => {},
+        onChange: async () => {},
+        onLaunch: async () => true,
+        busy: false,
+        toast: () => {},
+      })
+      const reviewTexts = []
+      const reviewClasses = []
+      const walk3 = node => {
+        if (typeof node === 'string') { reviewTexts.push(node); return }
+        if (node === null || node === undefined || typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(walk3); return }
+        const cls = String(node.props?.className ?? '')
+        if (cls !== '') reviewClasses.push(cls)
+        for (const child of node.children ?? []) walk3(child)
+      }
+      walk3(review)
+      expect('debug: 批改栏列出每条标记', reviewClasses.filter(name => name.includes('rw-mark-row')).length === 2,
+        String(reviewClasses.filter(name => name.includes('rw-mark-row')).length))
+      expect('debug: 批改栏显示标记类型标签', reviewTexts.includes('mark.infoError'), reviewTexts.slice(0, 10).join(' | '))
+      expect('debug: 批改栏显示引文与建议',
+        reviewTexts.some(text => String(text).includes('17.8%')) && reviewTexts.some(text => String(text).includes('缺口径')))
+      expect('debug: 批改栏有「整理教训」按钮', reviewTexts.includes('debug.prepareImprove'), reviewTexts.filter(t => String(t).startsWith('debug.')).join(' | '))
+      expect('debug: 已处理的标记单独标注', reviewTexts.includes('mark.resolved'))
+      expect('debug: 列出了整理出的教训',
+        reviewTexts.some(text => typeof text === 'string' && text.includes('evidence')),
+        reviewTexts.slice(-6).join(' | '))
+      expect('debug: 标记种类齐全', MARK_KINDS.length === 8, String(MARK_KINDS.length))
+    }
+  }
+
   for (const [label, hooks] of [
 
 

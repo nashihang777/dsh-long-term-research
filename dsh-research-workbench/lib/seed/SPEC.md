@@ -130,7 +130,7 @@
 | paper-slides | tex filesystem | R4 | Beamer→PDF + 可编辑 PPTX + 备注 |
 | slides-polish | llm filesystem | R2 | 逐页评审并修版式 |
 
-## meta（6）
+## meta（7）
 
 | key | requires | rLevel | 一句话职责 |
 |---|---|:--:|---|
@@ -140,6 +140,7 @@
 | interview-cheatsheet | filesystem | R1 | 中文 ML/LLM 面试速查长文 |
 | feishu-notify | web | R3 | 向飞书/Lark 推送通知（webhook） |
 | overleaf-sync | git web | R4 | Overleaf Git 桥双向同步（默认关） |
+| debug-review | filesystem | R2 | 调试与批改：成品批注 → 经验教训 → 自改进新版本 |
 
 ## optional（1）
 
