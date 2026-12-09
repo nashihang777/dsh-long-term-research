@@ -273,65 +273,220 @@ function safeJson(value) {
  * know whether the feed folds or streams — and a future change of mind happens in one place.
  */
 /**
- * Keep the old entry point, but merge ONLY text deltas.
+ * Fold the agent's frame stream into rows worth reading.
  *
- * Measured on a real run: raw per-frame output is about 1,500 rows a minute, and nearly all
- * of them are single tokens of assistant text. So `text-delta` is accumulated and emitted
- * one sentence at a time; every other frame is forwarded verbatim, because reasoning, tool
- * arguments and results are each meaningful on their own.
+ * The feed is for a person watching a run, not for a wire log. Measured on a real stage:
+ * verbatim output is ~1,500 rows a minute, and almost none of it is a decision — it is
+ * tokens, partial JSON and protocol markers. So everything is aggregated:
  *
- * A sentence boundary is a terminator (`。！？!?` or a newline) — the buffer never grows past
- * `maxBuffered`, so a long paragraph without punctuation still appears promptly. Anything
- * buffered is flushed before a non-text frame, so the order in the feed stays true.
+ *   text-delta       -> one row per sentence (or per `maxBuffered` chars without punctuation)
+ *   reasoning-delta  -> the same, labelled 思考
+ *   tool-call-delta  -> accumulated per call id, one row when the call is complete
+ *   block-start/-end -> not rows: a boundary says nothing the row above it lacks
+ *   usage, finish    -> not rows on their own: they are the words of ONE summary row
+ *   start / end      -> not rows: every step would otherwise add two lines of noise
+ *
+ * What remains is: sentences, one row per tool call, one summary per model step, and the
+ * runner's own stage transitions. Unknown shapes are still recorded — silence and a stall
+ * look identical, and that ambiguity cost two rounds of debugging once already.
  */
 export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
-  let pending = ''
   const TERMINATORS = /[。！？!?；;\n]/
+  let pendingText = ''
+  let pendingThought = ''
+  // Arguments arrive as JSON fragments keyed by call id; each call becomes one row.
+  const pendingCalls = new Map()
+  let usage = null
+  let finishReason = ''
+  let emittedInStep = 0
 
   const emit = entry => {
-    if (typeof onEntry === 'function') onEntry(entry)
+    if (typeof onEntry !== 'function') return
+    emittedInStep += 1
+    onEntry(entry)
   }
 
-  const flushText = ({ force = false } = {}) => {
-    const value = pending
-    if (value.trim() === '') { pending = ''; return }
-    // Without a terminator, wait unless told to force or the buffer is long enough to be
-    // worth showing on its own.
-    if (force !== true && value.length < maxBuffered && TERMINATORS.test(value) === false) return
-    if (force !== true && value.length < maxBuffered) {
-      const cut = Math.max(...[...value].map((ch, index) => (TERMINATORS.test(ch) ? index : -1)))
-      if (cut <= 0) return
-      const sentence = value.slice(0, cut + 1)
-      pending = value.slice(cut + 1)
-      if (sentence.trim() !== '') emit({ kind: 'analysis', level: 'info', title: sentence.trim(), detail: sentence.trim() })
-      if (pending.length >= maxBuffered) flushText({ force: false })
-      return
+  /**
+   * Split a buffer at its last terminator, keeping the remainder for next time.
+   *
+   * `force` releases the remainder: at a block boundary or at the end of the turn nothing
+   * more will arrive, and a sentence that simply had no full stop must not vanish. (It did
+   * vanish once: 30 characters of reasoning were dropped because `drain` could only emit on
+   * a terminator.)
+   */
+  const drain = (buffer, kind, label, force = false) => {
+    let rest = buffer
+    while (rest !== '') {
+      if (rest.length >= maxBuffered) {
+        const value = rest.trim()
+        rest = ''
+        if (value !== '') {
+          emit({
+            kind,
+            level: kind === 'thought' ? 'muted' : 'info',
+            title: label === null ? value : label + '：' + value,
+            detail: value,
+          })
+        }
+        continue
+      }
+      let cut = -1
+      for (let index = 0; index < rest.length; index += 1) {
+        if (TERMINATORS.test(rest[index])) cut = index
+      }
+      if (cut < 0) {
+        if (force !== true) break
+        const value = rest.trim()
+        rest = ''
+        if (value !== '') {
+          emit({
+            kind,
+            level: kind === 'thought' ? 'muted' : 'info',
+            title: label === null ? value : label + '：' + value,
+            detail: value,
+          })
+        }
+        break
+      }
+      const value = rest.slice(0, cut + 1).trim()
+      rest = rest.slice(cut + 1)
+      if (value !== '') {
+        emit({
+          kind,
+          level: kind === 'thought' ? 'muted' : 'info',
+          title: label === null ? value : label + '：' + value,
+          detail: value,
+        })
+      }
     }
-    pending = ''
-    emit({ kind: 'analysis', level: 'info', title: value.trim(), detail: value.trim() })
+    return rest
+  }
+
+  const flushText = (force = false) => {
+    pendingText = drain(pendingText, 'analysis', null, force)
+  }
+  const flushThought = (force = false) => {
+    pendingThought = drain(pendingThought, 'thought', '思考', force)
+  }
+  const flushCalls = () => {
+    for (const [id, call] of pendingCalls) {
+      const args = call.arguments
+      emit({
+        kind: 'tool',
+        level: 'info',
+        title: '发起工具调用：' + (call.name === '' ? id : call.name) + (args === '' ? '' : ' ' + args.slice(0, 160)),
+        detail: args,
+      })
+    }
+    pendingCalls.clear()
+  }
+
+  /** One line per model step, carrying what start/usage/finish would have said separately. */
+  const flushStep = () => {
+    if (emittedInStep === 0 && finishReason === '' && usage === null) return
+    const parts = []
+    if (finishReason !== '') parts.push('结束原因：' + finishReason)
+    if (usage !== null) {
+      const input = usage.inputTokens ?? usage.promptTokens ?? null
+      const output = usage.outputTokens ?? usage.completionTokens ?? null
+      if (input !== null || output !== null) {
+        parts.push('输入 ' + (input ?? '?') + ' / 输出 ' + (output ?? '?') + ' tokens')
+      }
+    }
+    if (parts.length > 0) {
+      emit({ kind: 'other', level: 'muted', title: '模型回合：' + parts.join('；'), detail: '' })
+    }
+    emittedInStep = 0
+    finishReason = ''
+    usage = null
+  }
+
+  const flushAll = (force = false) => {
+    flushText(force)
+    flushThought(force)
+    flushCalls()
   }
 
   return {
     push(frame) {
       if (frame === null || typeof frame !== 'object') return
       const type = String(frame.type ?? '')
-      const chunk = frame.chunk ?? {}
-      const chunkType = String(chunk.type ?? '')
-
-      if (type === 'chunk' && chunkType === 'text-delta') {
-        pending += String(chunk.text ?? '')
-        flushText()
+      if (type === 'start' || type === 'end') return
+      if (type !== 'chunk') {
+        flushAll(true)
+        const [first] = rawEntriesFromFrame(frame)
+        if (first !== undefined) emit(first)
         return
       }
 
-      // Everything else is forwarded as-is, but only after the buffered text is out, so the
-      // feed reads in the order things happened.
-      flushText({ force: true })
-      for (const entry of rawEntriesFromFrame(frame)) emit(entry)
+      const chunk = frame.chunk ?? {}
+      const chunkType = String(chunk.type ?? '')
+
+      if (chunkType === 'text-delta') {
+        pendingText += String(chunk.text ?? '')
+        // The answer has begun, so the reasoning is finished.
+        flushThought(true)
+        flushText()
+        return
+      }
+      if (chunkType === 'reasoning-delta') {
+        pendingThought += String(chunk.text ?? '')
+        flushThought()
+        return
+      }
+      if (chunkType === 'tool-call-delta') {
+        const id = String(chunk.id ?? '')
+        const current = pendingCalls.get(id) ?? { name: '', arguments: '' }
+        if (String(chunk.name ?? '') !== '') current.name = String(chunk.name)
+        current.arguments += String(chunk.argumentsDelta ?? '')
+        pendingCalls.set(id, current)
+        return
+      }
+      if (chunkType === 'block-start') return
+      if (chunkType === 'block-end') {
+        const blockValue = chunk.block ?? {}
+        const blockType = String(blockValue.type ?? '')
+        if (blockType === 'text') {
+          // Text already arrived as deltas; only take the block's text when none did.
+          if (pendingText === '' && typeof blockValue.text === 'string') pendingText = blockValue.text
+          flushText(true)
+          flushThought(true)
+          return
+        }
+        if (blockType === 'tool-call' || blockType === 'tool_use' || blockType === 'toolUse') {
+          // The fragments are complete; the tool result reports the call itself.
+          flushCalls()
+          return
+        }
+        if (blockType === 'reasoning' || blockType === 'thinking') {
+          flushThought(true)
+          return
+        }
+        return
+      }
+      if (chunkType === 'usage') {
+        usage = chunk.usage ?? chunk
+        return
+      }
+      if (chunkType === 'finish') {
+        flushAll(true)
+        finishReason = String(chunk.reason?.kind ?? chunk.reason ?? '')
+        flushStep()
+        return
+      }
+
+      flushAll(true)
+      emit({
+        kind: 'other',
+        level: 'muted',
+        title: '未识别的增量：' + (chunkType || '(无类型)'),
+        detail: safeJson(chunk),
+      })
     },
-    /** Called when the turn ends, so a trailing sentence is not lost. */
+    /** Called when the turn ends, so buffered text and the step summary are not lost. */
     flush() {
-      flushText({ force: true })
+      flushAll(true)
+      flushStep()
     },
   }
 }

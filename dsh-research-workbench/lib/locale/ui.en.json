@@ -145,7 +145,7 @@
   "feed.count": "{count} entries",
   "feed.empty": "Waiting for the agent…",
   "feed.hint": "Click a row to expand it. Commands, tools and reasoning stay folded; only outcomes show.",
-  "feed.hintStream": "Assistant text is merged by sentence; reasoning, tool arguments, tool results and commands appear one row each. Times use your local clock.",
+  "feed.hintStream": "Aggregated: text and reasoning one row per sentence, tool arguments one row per call, usage and finish reason in one step summary. Times use your local clock.",
   "feed.idle": "Stopped",
   "feed.jumpLatest": "Jump to latest",
   "feed.running": "Running",

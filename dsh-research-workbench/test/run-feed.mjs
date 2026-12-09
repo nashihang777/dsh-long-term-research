@@ -107,61 +107,71 @@ try {
     check('坏行被跳过而不是整份丢掉', rebuilt.entries.length === 2, String(rebuilt.entries.length))
   }
 
-  // --- 5. text merges by sentence, everything else stays raw -----------
+  // --- 5. everything noisy is aggregated -------------------------------
   //
-  // Measured on a real run: raw per-frame output is ~1,500 rows a minute, nearly all single
-  // tokens of assistant text. So `text-delta` is accumulated and emitted one sentence at a
-  // time; every other frame is forwarded verbatim.
+  // Verbatim streaming measured ~1,500 rows a minute on a real stage, nearly all of it
+  // tokens, partial JSON and protocol markers. Text and reasoning now come out one sentence
+  // at a time, tool arguments one row per call, and usage/finish one summary per step.
   {
-    // Two sentences assembled from many single-token deltas.
+    const frames = []
+    frames.push({ type: 'start' })
+    for (const ch of '先看口径，再看数字。') frames.push({ type: 'chunk', chunk: { type: 'reasoning-delta', text: ch } })
+    for (const ch of '第一句结论。第二句结论！第三句结论。') frames.push({ type: 'chunk', chunk: { type: 'text-delta', text: ch } })
+    for (let index = 0; index < 30; index += 1) frames.push({ type: 'chunk', chunk: { type: 'tool-call-delta', id: 't1', name: 'pwsh', argumentsDelta: 'x' } })
+    frames.push({ type: 'chunk', chunk: { type: 'block-end', block: { type: 'tool-call' } } })
+    frames.push({ type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 8000, outputTokens: 400 } } })
+    frames.push({ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'completed' } } })
+    frames.push({ type: 'end' })
+
     const out = []
     const stream = createStreamFold({ onEntry: entry => out.push(entry) })
-    for (const piece of ['我已', '读完', '材料。', '接下来', '核对', '台账！', '剩下']) {
-      stream.push({ type: 'chunk', chunk: { type: 'text-delta', text: piece } })
-    }
+    for (const frame of frames) stream.push(frame)
     stream.flush()
-    const sentences = out.filter(entry => entry.kind === 'analysis')
-    check('句子边界处各自成行', sentences.length === 3,
-      JSON.stringify(sentences.map(entry => entry.title)))
-    check('第一句拼完整', sentences[0].title === '我已读完材料。', sentences[0].title)
-    check('第二句拼完整', sentences[1].title === '接下来核对台账！', sentences[1].title)
-    check('末尾无标点的残句在 flush 时给出', sentences[2].title === '剩下', sentences[2].title)
 
-    // Non-text frames must not be buffered.
-    const mixed = []
-    const mixedStream = createStreamFold({ onEntry: entry => mixed.push(entry) })
-    mixedStream.push({ type: 'chunk', chunk: { type: 'text-delta', text: '半句未完成' } })
-    mixedStream.push({ type: 'chunk', chunk: { type: 'reasoning-delta', text: '思索' } })
-    check('非文本帧到达前先冲出缓存的文本', mixed[0].kind === 'analysis' && mixed[0].title === '半句未完成',
-      JSON.stringify(mixed.map(entry => [entry.kind, entry.title])))
-    check('思考增量原样一行', mixed[1].kind === 'thought' && mixed[1].title === '思索')
+    check('大量帧被压成少量行', out.length <= 8, `${frames.length} 帧 → ${out.length} 行`)
+    const text = out.filter(entry => entry.kind === 'analysis')
+    check('文本按句合并', text.map(entry => entry.title).join('') === '第一句结论。第二句结论！第三句结论。',
+      JSON.stringify(text.map(entry => entry.title)))
+    check('文本一句一行', text.length === 3, String(text.length))
 
-    // Two reasoning deltas stay two rows: only text is merged.
-    const reasoning = []
-    const reasoningStream = createStreamFold({ onEntry: entry => reasoning.push(entry) })
-    reasoningStream.push({ type: 'chunk', chunk: { type: 'reasoning-delta', text: '甲' } })
-    reasoningStream.push({ type: 'chunk', chunk: { type: 'reasoning-delta', text: '乙' } })
-    check('思考不合并，逐条保留', reasoning.length === 2, String(reasoning.length))
+    // Reasoning merges the same way, and must not vanish: it once did, because the buffer
+    // only released on a terminator.
+    const thought = out.filter(entry => entry.kind === 'thought')
+    // One sentence (it ends with a single full stop), so one row.\n    check('思考按句合并', thought.length === 1, JSON.stringify(thought.map(entry => entry.title)))
+    check('思考内容没有丢字', thought.map(entry => entry.title).join('').includes('先看口径'),
+      JSON.stringify(thought.map(entry => entry.title)))
+    check('思考以同一句读得通', thought.map(entry => entry.title.replace(/^思考：/, '')).join('') === '先看口径，再看数字。',
+      JSON.stringify(thought.map(entry => entry.title)))
 
-    // Tool argument deltas stay one row each.
-    const tools = []
-    const toolStream = createStreamFold({ onEntry: entry => tools.push(entry) })
-    toolStream.push({ type: 'chunk', chunk: { type: 'tool-call-delta', id: 't1', name: 'pwsh', argumentsDelta: '{"a' } })
-    toolStream.push({ type: 'chunk', chunk: { type: 'tool-call-delta', id: 't1', name: 'pwsh', argumentsDelta: '":1}' } })
-    check('工具参数流入不合并', tools.length === 2 && tools.every(entry => entry.kind === 'tool'),
-      JSON.stringify(tools.map(entry => entry.title)))
+    check('工具参数 30 个碎片压成 1 行',
+      out.filter(entry => entry.kind === 'tool').length === 1,
+      String(out.filter(entry => entry.kind === 'tool').length))
+    check('工具行带出工具名与参数',
+      out.find(entry => entry.kind === 'tool').title.includes('pwsh'))
 
-    // A long run of text without punctuation must not stay hidden.
+    const summary = out.find(entry => entry.title.startsWith('模型回合'))
+    check('用量与结束原因合成一条', summary !== undefined, '没有回合摘要')
+    check('回合摘要写明结束原因', summary.title.includes('completed'), summary.title)
+    check('回合摘要写明用量', summary.title.includes('8000') && summary.title.includes('400'), summary.title)
+
+    check('协议标记不再各占一行',
+      out.every(entry => !/模型开始生成|模型结束本次生成|内容块开始/.test(entry.title)),
+      JSON.stringify(out.map(entry => entry.title).filter(title => /模型开始|模型结束|内容块/.test(title))))
+
+    // A long run without punctuation is still released by length.
     const longRun = []
-    const longStream = createStreamFold({ onEntry: entry => longRun.push(entry) })
-    for (let index = 0; index < 400; index += 1) {
+    const longStream = createStreamFold({ onEntry: entry => longRun.push(entry), maxBuffered: 60 })
+    for (let index = 0; index < 200; index += 1) {
       longStream.push({ type: 'chunk', chunk: { type: 'text-delta', text: '字' } })
     }
-    check('无标点的长文本也会按长度冲出', longRun.length >= 1, String(longRun.length))
+    check('无标点的长文本按长度冲出', longRun.length >= 2, String(longRun.length))
 
     // Unknown shapes are recorded, never dropped.
-    const unknown = rawEntriesFromFrame({ type: 'mystery', payload: 1 })
-    check('未识别的帧被记为一条', unknown.length === 1 && unknown[0].title.includes('未识别'))
+    const unknown = []
+    const unknownStream = createStreamFold({ onEntry: entry => unknown.push(entry) })
+    unknownStream.push({ type: 'chunk', chunk: { type: 'mystery' } })
+    check('未识别的增量记为一条', unknown.length === 1 && unknown[0].title.includes('未识别'),
+      JSON.stringify(unknown.map(entry => entry.title)))
     check('空帧不产出也不抛错',
       rawEntriesFromFrame(null).length === 0 && rawEntriesFromFrame(undefined).length === 0)
   }
