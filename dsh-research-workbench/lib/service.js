@@ -257,6 +257,40 @@ export class ResearchService {
     this.modelTimeoutMs = Number(config?.modelTimeoutMs) > 0 ? Number(config.modelTimeoutMs) : 300_000
   }
 
+  /**
+   * Give forks created before the brief inheritance their parent's answers.
+   *
+   * Idempotent and conservative: only a task with a parent, an empty entry and a parent
+   * that has answers is touched. Runs on construction because the alternative is telling a
+   * user to retype the questions on a branch of a task that already answered them.
+   */
+  migrateForkBriefs() {
+    const tasks = Array.isArray(this.db.tasks) ? this.db.tasks : []
+    const byId = new Map(tasks.map(task => [task.id, task]))
+    let changed = 0
+    for (const task of tasks) {
+      const parentId = String(task.parentId ?? '')
+      if (parentId === '') continue
+      const parent = byId.get(parentId)
+      if (parent === undefined) continue
+      const entryKeys = Object.keys(task.entry ?? {}).filter(key => String(task.entry[key] ?? '').trim() !== '')
+      if (entryKeys.length > 0) continue
+      const parentKeys = Object.keys(parent.entry ?? {}).filter(key => String(parent.entry[key] ?? '').trim() !== '')
+      if (parentKeys.length === 0) continue
+      task.entry = JSON.parse(JSON.stringify(parent.entry))
+      if (task.retrieval === undefined || task.retrieval === null) {
+        task.retrieval = parent.retrieval === undefined || parent.retrieval === null
+          ? null
+          : JSON.parse(JSON.stringify(parent.retrieval))
+      }
+      task.events = Array.isArray(task.events) ? task.events : []
+      task.events.push({ at: nowIso(), kind: 'fork', text: this.t('h.event.forkBriefInherited', { name: parent.name }) })
+      changed += 1
+    }
+    if (changed > 0) this.save()
+    return changed
+  }
+
   get db() { return this.store.db }
 
   /**
@@ -3648,6 +3682,13 @@ export class ResearchService {
       workflowKey: parent.workflowKey,
       workflowName: parent.workflowName,
       workflowSnapshot: JSON.parse(JSON.stringify(parent.workflowSnapshot ?? {})),
+      // The brief travels with the fork: the parent already answered every entry question,
+      // and the branch runs from a later stage, not from a fresh start.
+      entry: JSON.parse(JSON.stringify(parent.entry ?? {})),
+      // Same for the frozen retrieval plan, which stage 2 would otherwise have to re-decide.
+      retrieval: parent.retrieval === undefined || parent.retrieval === null
+        ? null
+        : JSON.parse(JSON.stringify(parent.retrieval)),
       status: 'draft',
       parentId: parent.id,
       rootId: parent.rootId ?? parent.id,

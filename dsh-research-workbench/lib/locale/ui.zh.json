@@ -446,6 +446,7 @@
   "h.event.duplicatedFrom": "复制自「{name}」",
   "h.event.duplicatedTo": "已复制为「{name}」",
   "h.event.forkBlocked": "分叉被拒：第 {index} 个环节之前还有未完成或缺少证据的环节",
+  "h.event.forkBriefInherited": "已从「{name}」补全入口信息",
   "h.event.forked": "创建分叉任务「{name}」",
   "h.event.forkedFrom": "从「{name}」的第 {index} 个环节分叉，继承 {index} 个已完成环节",
   "h.event.imported": "从文件夹导入任务「{name}」",

@@ -759,6 +759,16 @@ export function apply(ctx, config = {}) {
     ctx.logger?.warn?.(`research workbench: run recovery failed: ${String(error?.message ?? error)}`)
   }
 
+  // A fork is a continuation, so it cannot legitimately carry an empty brief while its
+  // parent has one. Folders created before the inheritance existed are filled in here,
+  // once, rather than asking the user to retype the survey questions.
+  try {
+    const filled = service.migrateForkBriefs()
+    if (filled > 0) ctx.logger?.info?.(`research workbench: backfilled ${filled} fork brief(s)`)
+  } catch (error) {
+    ctx.logger?.warn?.(`research workbench: fork brief backfill failed: ${String(error?.message ?? error)}`)
+  }
+
   ctx.effect(() => {
     refreshSkills()
     return () => disposeSkills()

@@ -31,17 +31,28 @@ const { mkdirSync } = await import('node:fs')
 mkdirSync(projectA, { recursive: true })
 mkdirSync(projectB, { recursive: true })
 
+/** One deterministic completion is enough: only JSON parsing is exercised. */
+const stubLlm = {
+  stream: () => (async function* stream() {
+    yield { type: 'text-delta', text: '{"ok":true,"risks":[],"notes":[]}' }
+    yield { type: 'finish', reason: { kind: 'completed' } }
+  })(),
+}
+
 function makeService() {
   const storeDir = mkdtempSync(join(dir, 'store-'))
   const store = openStore(storeDir, seed)
-  return new ResearchService({
+  const service = new ResearchService({
     store,
     config: {},
     version: 'test',
-    getLlm: () => undefined,
-    getDefaultSelection: () => undefined,
+    getLlm: () => stubLlm,
+    getDefaultSelection: () => ({ provider: 'stub', model: 'stub-model' }),
     getCredentials: () => undefined,
   })
+  // The fork path runs the full checklist, which gates on the workflow's groups.
+  service.updateSettings({ enabledGroups: seed.GROUPS.map(group => group.key) })
+  return service
 }
 
 try {
@@ -221,6 +232,143 @@ try {
       }
     })()
     check('缺少工作流快照时拒绝复制', error !== null, String(error))
+  }
+
+  // --- 8b. a fork inherits the brief, so it can actually run ------------
+  //
+  // Forking keeps stages 1..N and continues at N+1, but the child used to be created
+  // WITHOUT the parent's entry answers. Starting it then failed with "启动前还需要你填写：
+  // 调研问题或方向…" — for a branch of the same survey, whose questions the parent had
+  // already answered. The brief travels with the fork.
+  {
+    const forkSource = service.createTask({
+      name: '分叉源',
+      folder: (mkdirSync(join(dir, 'fork-src'), { recursive: true }), join(dir, 'fork-src')),
+      workflowId: workflow.id,
+      entry,
+      retrieval: { mode: 'fresh' },
+    })
+    const src = service.findTask(forkSource.taskId)
+    for (const stage of src.stages) { stage.status = 'accepted'; stage.summary = `第 ${stage.index} 环完成` }
+    src.status = 'completed'
+    service.save()
+
+    const forked = await service.forkTask(src.id, { stageIndex: 2 })
+    check('分叉成功', forked.created === true, JSON.stringify(forked.report?.checks?.filter(item => item.status === 'fail')))
+    const child = service.findTask(forked.taskId)
+    check('分叉继承了入口信息',
+      JSON.stringify(child.entry) === JSON.stringify(entry),
+      JSON.stringify(child.entry))
+    check('分叉的每一项入口答案都在',
+      Object.keys(entry).every(key => child.entry[key] === entry[key]),
+      Object.keys(entry).filter(key => child.entry[key] !== entry[key]).join(','))
+    check('分叉继承了检索方案',
+      JSON.stringify(child.retrieval) === JSON.stringify(src.retrieval),
+      JSON.stringify(child.retrieval))
+    check('分叉仍记着自己的父任务', child.parentId === src.id)
+    check('分叉从第 3 环继续', child.stages[2]?.status === 'pending', String(child.stages[2]?.status))
+    check('前两环带上了父任务的结果',
+      child.stages[0]?.status === 'accepted' && child.stages[1]?.status === 'accepted')
+
+    // The actual defect: the fork must not ask for the brief again. Confirming the
+    // pre-flight is expected (one gate in front of both run modes); being asked to fill in
+    // the survey questions is not.
+    service.validateTaskPreflight(service.findTask(child.id), { runJudge: false })
+    const beforeConfirm = (() => {
+      try {
+        service.startTask(child.id)
+        return null
+      } catch (error) {
+        return String(error.message ?? error)
+      }
+    })()
+    check('未确认校验时仍受同一道门约束',
+      beforeConfirm !== null && beforeConfirm.includes('确认校验'),
+      String(beforeConfirm))
+
+    service.confirmPreflight(child.id)
+    const started = (() => {
+      try {
+        service.startTask(child.id)
+        return null
+      } catch (error) {
+        return String(error.message ?? error)
+      }
+    })()
+    check('确认校验后分叉可以直接开始，不再要求填入口信息', started === null, String(started))
+    check('开始后第一个未完成环节在运行',
+      service.findTask(child.id).stages[2]?.status === 'running',
+      String(service.findTask(child.id).stages[2]?.status))
+  }
+
+
+  // --- 8c. forks made before the fix are repaired, once ---------------
+  //
+  // The inheritance only helps new forks. A task branched by the previous build still has
+  // an empty brief on disk, and the user would hit the same wall on that existing task.
+  // `migrateForkBriefs` fills it from the parent, and must be safe to run on every start.
+  {
+    const parent = service.findTask(service.db.tasks.find(item => item.parentId === null && item.entry !== undefined && Object.keys(item.entry ?? {}).length > 0)?.id)
+    check('找到一个有入口信息的任务作为父任务', parent !== undefined && parent !== null)
+
+    // Simulate a legacy fork: correct parentId, empty brief.
+    const legacy = {
+      ...JSON.parse(JSON.stringify(parent)),
+      id: 'task_legacy_fork',
+      name: '旧版分叉',
+      parentId: parent.id,
+      entry: {},
+      retrieval: null,
+      stages: [],
+      events: [],
+      preflight: null,
+    }
+    service.db.tasks.push(legacy)
+    service.save()
+
+    const first = service.migrateForkBriefs()
+    check('迁移补上了一个分叉的入口信息', first === 1, String(first))
+    const repaired = service.findTask('task_legacy_fork')
+    check('旧分叉拿到了父任务的答案',
+      Object.keys(parent.entry).every(key => repaired.entry[key] === parent.entry[key]),
+      JSON.stringify(repaired.entry))
+    check('迁移记下了一笔事件',
+      Array.isArray(repaired.events) && repaired.events.some(item => item.kind === 'fork'),
+      String(repaired.events?.length))
+
+    const second = service.migrateForkBriefs()
+    check('迁移是幂等的，再跑一次不再改动', second === 0, String(second))
+
+    // A fork whose parent has nothing to give must be left alone, not blanked.
+    const orphan = {
+      ...JSON.parse(JSON.stringify(legacy)),
+      id: 'task_orphan_fork',
+      parentId: 'task_does_not_exist',
+      entry: {},
+    }
+    service.db.tasks.push(orphan)
+    service.save()
+    const third = service.migrateForkBriefs()
+    check('找不到父任务的分叉不被改动', third === 0, String(third))
+    check('孤儿分叉的入口信息仍是空的',
+      Object.keys(service.findTask('task_orphan_fork').entry ?? {}).length === 0)
+
+    // A task with answers must never be overwritten by its parent's.
+    const kept = {
+      ...JSON.parse(JSON.stringify(legacy)),
+      id: 'task_kept_fork',
+      entry: { question: '我自己的问题' },
+    }
+    service.db.tasks.push(kept)
+    service.save()
+    service.migrateForkBriefs()
+    check('已有答案的分叉不会被父任务覆盖',
+      service.findTask('task_kept_fork').entry.question === '我自己的问题',
+      service.findTask('task_kept_fork').entry.question)
+
+    // Clean up so the later independence assertions see a stable task list.
+    service.db.tasks = service.db.tasks.filter(item => !['task_legacy_fork', 'task_orphan_fork', 'task_kept_fork'].includes(item.id))
+    service.save()
   }
 
   // --- 9. the copy is independent of the original's future ------------

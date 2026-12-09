@@ -446,6 +446,7 @@
   "h.event.duplicatedFrom": "Duplicated from \"{name}\"",
   "h.event.duplicatedTo": "Duplicated as \"{name}\"",
   "h.event.forkBlocked": "Fork refused: a stage before {index} is unfinished or lacks evidence",
+  "h.event.forkBriefInherited": "Brief inherited from \"{name}\"",
   "h.event.forked": "Created fork task “{name}”",
   "h.event.forkedFrom": "Forked from “{name}” after stage {index}, inheriting {index} finished stages",
   "h.event.imported": "Imported task “{name}” from its folder",
