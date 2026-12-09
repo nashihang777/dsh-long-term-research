@@ -1243,6 +1243,14 @@ window.__ModuleLoader__.load({
           onDone: taskId => { setDuplicating(null); onRefresh(); onOpen(taskId) },
           toast,
         }),
+        // Without this the 调试 button set its state and nothing appeared: the dialog was
+        // defined but never rendered, which looks exactly like a dead button.
+        debugging === null ? null : h(DebugDialog, {
+          task: debugging,
+          onClose: () => setDebugging(null),
+          onDone: taskId => { setDebugging(null); onRefresh(); onOpen(taskId) },
+          toast,
+        }),
         wizard ? h(CreateTaskWizard, {
           data,
           onClose: () => setWizard(false),

@@ -953,6 +953,42 @@ try {
     }
   }
 
+
+  // --- no dialog state may be set but never rendered -----------------------
+  //
+  // A `useState(null)` assigned by a button but never read is a button that does nothing:
+  // the 调试 action shipped exactly like that, and no render assertion noticed, because
+  // the component it should have shown was never reached. This scans the source instead.
+  //
+  // Comments are stripped first. Without that, a word in a comment ("the debugging pass")
+  // counts as a read and the check passes on the very bug it is meant to catch.
+  {
+    const { readFileSync: readSource } = await import('node:fs')
+    const raw = readSource(new URL('../client.js', import.meta.url), 'utf8')
+    const text = raw
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .split('\n')
+      .map(line => line.replace(/\/\/.*$/, ''))
+      .join('\n')
+    const declarations = [...text.matchAll(/const \[(\w+), (set\w+)\] = useState\(/g)]
+      .map(match => ({ name: match[1], setter: match[2] }))
+    const unread = []
+    for (const item of declarations) {
+      const withoutDeclaration = text
+        .split('\n')
+        .filter(line => !line.includes('const [' + item.name + ', ' + item.setter + ']'))
+        .join('\n')
+      // The setter also contains the state name (capitalised), so blank it out first.
+      const withoutSetter = withoutDeclaration.split(item.setter).join('setX')
+      const hits = withoutSetter.match(new RegExp('(^|[^\\w$.])' + item.name + '(?![\\w$])', 'g'))
+      const assigns = withoutDeclaration.includes(item.setter + '(')
+        || new RegExp(item.setter + '\\s*\\(').test(withoutDeclaration)
+        || new RegExp('on[A-Z]\\w*:\\s*' + item.setter).test(withoutDeclaration)
+      if (assigns === true && (hits === null || hits.length === 0)) unread.push(item.name)
+    }
+    expect('没有「设了却从不读」的界面状态', unread.length === 0, unread.join(', '))
+  }
+
   for (const [label, hooks] of [
 
 
