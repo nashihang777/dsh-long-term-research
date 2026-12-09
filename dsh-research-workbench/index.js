@@ -147,6 +147,9 @@ function actionHandler(service, ctx) {
       case 'task.run': return service.startRun(payload.taskId, payload)
       case 'task.run.stop': return service.stopRun(payload.taskId)
       case 'task.run.status': return { ok: true, ...service.runStatus(payload.taskId) }
+      // The live run feed: what the agent is doing right now. Polled while a run is active,
+      // so it must stay cheap — it reads a ring buffer and returns only what is new.
+      case 'task.feed': return service.runFeed(payload)
       case 'executor.spike': {
         // B 方案验证：裸 Agent → 挂 preset → followup → 等空闲，逐步报告。
         const report = await probePresetRoute({

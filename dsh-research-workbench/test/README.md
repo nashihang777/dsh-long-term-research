@@ -73,6 +73,10 @@ node test/group-switcher.mjs
 #     自改进先预览后确认，确认才创建 WM 任务
 node test/debug-task.mjs
 
+# 5j. 执行实况流：环形缓冲与游标增量、磁盘镜像与重启重建、坏行跳过、
+#     agent 帧的折叠映射、环节自动跟随规则（执行中 > 等待验收 > 第一个未完成）
+node test/run-feed.mjs
+
 # 6a. 工作流入口入参：每个工作流声明 entryInputs、缺必填不能建任务、
 #     BRIEF.md 落盘内容正确、旧任务能被识别出缺必填
 node test/entry-inputs.mjs

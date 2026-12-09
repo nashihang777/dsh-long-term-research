@@ -28,6 +28,7 @@ import {
 } from './toggles.js'
 import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
 import { findReusableProtocol } from './search-protocol.js'
+import { loadFeedFromDisk, pushFeed, readFeed, resetFeed } from './run-feed.js'
 import { blockIndex, renderDocument, sheetIndex } from './docx-render.js'
 import {
   MARK_KINDS,
@@ -810,6 +811,12 @@ export class ResearchService {
         return family !== familyOf(executor.model)
       })(),
     }
+    this.feed(task, {
+      kind: 'review',
+      title: t('h.feed.reviewed', { index: stage.index, verdict: parsed.verdict }),
+      ref: { index: stage.index },
+      level: 'info',
+    })
     this.event(task, 'review', t('h.event.reviewed', {
       index: stage.index,
       title: stage.title,
@@ -1805,6 +1812,50 @@ export class ResearchService {
     }))
   }
 
+  /**
+   * Push one line onto a task's run feed.
+   *
+   * Wrapped so a feed problem can never surface as a run problem, and so the call sites are
+   * readable: they are scattered through the runner.
+   */
+  feed(task, entry) {
+    try {
+      return pushFeed(task?.id, task?.folder, entry)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Read a task's feed, rebuilding it from disk when memory has nothing.
+   *
+   * After a restart the buffer is empty but the JSONL file is not; opening the column on a
+   * task that clearly did work should not show nothing.
+   */
+  runFeed({ taskId, cursor = 0, reload = false }) {
+    const task = this.findTask(taskId)
+    let result = readFeed(task.id, cursor)
+    if ((result.total === 0 || reload === true) && result.total === 0) {
+      result = loadFeedFromDisk(task.id, task.folder)
+      if (cursor > 0) {
+        result = { ...result, entries: result.entries.filter(entry => entry.seq > cursor) }
+      }
+    }
+    return {
+      ok: true,
+      taskId: task.id,
+      status: task.status,
+      running: task.status === 'running',
+      ...result,
+    }
+  }
+
+  /** Drop a task's feed so a fresh run starts with an empty column. */
+  clearRunFeed(taskId) {
+    resetFeed(this.findTask(taskId).id)
+    return { ok: true }
+  }
+
   event(task, kind, text) {
     task.events = Array.isArray(task.events) ? task.events : []
     const entry = { at: nowIso(), kind, text }
@@ -2503,6 +2554,7 @@ export class ResearchService {
       stagesDone: 0,
       lastEvent: null,
     }
+    this.feed(task, { kind: 'run', title: t('h.feed.runStart'), level: 'info' })
     this.event(task, 'run-start', t('h.event.runStarted'))
     this.save()
 
@@ -2623,7 +2675,12 @@ export class ResearchService {
         stagesDone: done,
         lastEvent: fresh.run?.lastEvent ?? null,
       }
-      this.event(fresh, 'run-stop', t('h.event.runStopped', { reason: stop }))
+      this.feed(fresh, {
+      kind: stop === 'completed' ? 'run' : 'stop',
+      title: t('h.feed.runStop', { reason: stop }),
+      level: stop === 'completed' ? 'ok' : 'warn',
+    })
+    this.event(fresh, 'run-stop', t('h.event.runStopped', { reason: stop }))
       this.save()
     } catch { /* the store may be gone */ }
     state.stops.push({ at: nowIso(), reason: stop })
@@ -2860,6 +2917,12 @@ export class ResearchService {
       : this.stagePromptFor(task, stage, skill, policy)
 
     this.driving.add(taskId)
+    this.feed(task, {
+      kind: 'stage',
+      title: t('h.feed.driving', { index: stage.index, title: stage.title }),
+      ref: { index: stage.index },
+      level: 'info',
+    })
     this.event(task, 'drive', t('h.event.driving', { index: stage.index, title: stage.title }))
     this.save()
     let report = null
@@ -3031,6 +3094,15 @@ export class ResearchService {
       stage.artifacts.push({ id: newId('art'), path, note: asString(artifact?.note, 500), at: nowIso() })
     }
     stage.endedAt = nowIso()
+    this.feed(task, {
+      kind: 'stage',
+      title: stage.status === 'done'
+        ? this.t('h.feed.stageDone', { index: stage.index, title: stage.title })
+        : this.t('h.feed.stageRunning', { index: stage.index, title: stage.title }),
+      detail: String(stage.summary ?? ''),
+      ref: { index: stage.index },
+      level: 'info',
+    })
     this.event(task, 'stage', stage.status === 'done'
       ? this.t('h.event.stageDone', { title: stage.title, summary: stage.summary })
       : this.t('h.event.stageFailed', { title: stage.title }))
@@ -3083,6 +3155,15 @@ export class ResearchService {
       stale: report.stale,
       declaredAssertions: report.declaredAssertions,
     }
+    this.feed(task, {
+      kind: report.ok ? 'audit' : 'error',
+      title: report.ok
+        ? this.t('h.feed.auditOk', { index })
+        : this.t('h.feed.auditFail', { index, list: (report.checks ?? []).filter(item => item.status === 'fail').map(item => item.label).join('、') }),
+      detail: (report.checks ?? []).map(item => `${item.status === 'pass' ? '✓' : item.status === 'fail' ? '✗' : '!'} ${item.label}`).join('\n'),
+      ref: { index },
+      level: report.ok ? 'ok' : 'error',
+    })
     this.event(task, 'audit', report.ok
       ? this.t('h.event.auditOk', { index: stage.index, title: stage.title })
       : this.t('h.event.auditFail', { index: stage.index, title: stage.title }))
@@ -3150,6 +3231,12 @@ export class ResearchService {
     const target = (fresh.stages ?? []).find(item => item.index === index)
     target.status = 'accepted'
     target.verdict = { id: verdictId, reviewer, at: nowIso(), skip: false, auditOk: true }
+    this.feed(fresh, {
+      kind: 'accept',
+      title: this.t('h.feed.accepted', { index, title: target.title, reviewer }),
+      ref: { index },
+      level: 'ok',
+    })
     this.event(fresh, 'accept', this.t('h.event.stageAccepted', { index, title: target.title, reviewer }))
     this.gateLog(fresh, { action: 'accept', taskId: fresh.id, stageIndex: index, reviewer, verdictId, auditOk: true })
     return this.advanceAfterStage(fresh)

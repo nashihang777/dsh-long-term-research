@@ -20,6 +20,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
+import { entriesFromFrame } from './run-feed.js'
 
 const DEFAULT_PRESET = 'standard'
 const POLL_MS = 500
@@ -153,6 +154,7 @@ export async function runStageExecutor({
   presetId = DEFAULT_PRESET,
   timeoutMs = 1_500_000,
   logger,
+  onFeed = null,
 }) {
   const get = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined)
   const availability = executorAvailability(ctx)
@@ -185,6 +187,27 @@ export async function runStageExecutor({
     return { ok: false, reason: 'followup-failed', detail: String(error?.message ?? error) }
   }
 
+  // Stream the agent's own output into the run feed while it works.
+  //
+  // Passive by construction: `agent/assistant-stream` is an emit event, the listener is
+  // wrapped so a parse failure cannot escape, and nothing here is awaited. The run must not
+  // slow down because a browser is watching it.
+  let unsubscribe = null
+  try {
+    if (typeof ctx.on === 'function' && typeof onFeed === 'function') {
+      const handler = payload => {
+        try {
+          if (payload?.agent !== agent) return
+          for (const entry of entriesFromFrame(payload.frame)) onFeed(entry)
+        } catch { /* a malformed frame must never disturb the run */ }
+      }
+      ctx.on('agent/assistant-stream', handler, { global: true })
+      unsubscribe = () => {
+        try { ctx.off?.('agent/assistant-stream', handler) } catch { /* already gone */ }
+      }
+    }
+  } catch { unsubscribe = null }
+
   let stopped = 'timeout'
   try {
     await Promise.race([
@@ -193,6 +216,8 @@ export async function runStageExecutor({
     ])
   } catch (error) {
     stopped = 'error'
+  } finally {
+    if (unsubscribe !== null) unsubscribe()
   }
 
   // Collect the transcript and the terminal reason from the session it wrote to.

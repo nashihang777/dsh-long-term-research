@@ -355,7 +355,18 @@ window.__ModuleLoader__.load({
       .rw-mark[data-selected="1"] { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
       /* The marking popup floats at the selection, like the reference pane: a toolbar at the
          top of the page makes the user look away from the text they just selected. */
-      .rw-markbar { position: fixed; z-index: 70; transform: translate(-50%, -100%); width: 300px; display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-bg-overlay); box-shadow: 0 10px 30px rgba(15, 23, 42, 0.28); }
+      /* The run feed: one line per event, detail folded until asked for. */
+      .rw-feed { max-height: 58vh; overflow: auto; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-base); padding: 6px 8px; }
+      .rw-feed-row { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; padding: 3px 2px; border-radius: 6px; font-size: 13px; line-height: 1.5; }
+      .rw-feed-row:hover { background: var(--dsw-alias-bg-layer-2); }
+      .rw-feed-row[data-level="error"] .rw-feed-title { color: var(--dsw-alias-state-error-primary); }
+      .rw-feed-row[data-level="ok"] .rw-feed-title { color: var(--dsw-alias-state-success-primary); }
+      .rw-feed-row[data-level="warn"] .rw-feed-title { color: var(--dsw-alias-state-warn-primary); }
+      .rw-feed-row[data-level="muted"] .rw-feed-title { color: var(--dsw-alias-label-secondary); }
+      .rw-feed-time { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--dsw-alias-label-secondary); flex: 0 0 auto; }
+      .rw-feed-caret { color: var(--dsw-alias-label-secondary); flex: 0 0 auto; width: 12px; }
+      .rw-feed-title { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+      .rw-feed-detail { flex: 1 1 100%; margin: 2px 0 4px 30px; padding: 6px 8px; border-left: 2px solid var(--dsw-alias-border-l2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); max-height: 240px; overflow: auto; }      .rw-markbar { position: fixed; z-index: 70; transform: translate(-50%, -100%); width: 300px; display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-bg-overlay); box-shadow: 0 10px 30px rgba(15, 23, 42, 0.28); }
       .rw-markbar-title { font-size: 13px; font-weight: 650; }
       .rw-markbar-quote { font-size: 12.5px; line-height: 1.45; color: var(--dsw-alias-label-secondary); max-height: 54px; overflow: hidden; border-left: 2px solid var(--dsw-alias-border-l2); padding-left: 8px; }
       .rw-markbar-cats { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
@@ -2044,6 +2055,123 @@ window.__ModuleLoader__.load({
             saving ? T('common.saving') : T('groups.save'))) )
     }
 
+    // ------------------------------------------------------------------- run feed
+
+    /**
+     * The live run feed.
+     *
+     * Shown in place of the pre-flight report once the checklist is confirmed: from that
+     * moment the report has no value and what the reader wants is the run itself.
+     *
+     * Two behaviours worth naming:
+     *   - it polls cheaply (`task.feed` returns only entries past a cursor), and a failed
+     *     poll is silent — the feed must never turn into an error banner over a healthy run;
+     *   - it stays pinned to the newest line unless the user has scrolled up, so reading
+     *     back through history is not fought by the auto-scroll.
+     */
+    function RunFeed({ taskId, running, onDone }) {
+      const [entries, setEntries] = useState([])
+      const [expanded, setExpanded] = useState(() => new Set())
+      const [pinned, setPinned] = useState(true)
+      const [feed, setFeed] = useState({ running: running === true, status: null })
+      const cursor = useRef(0)
+      const boxRef = useRef(null)
+      const doneRef = useRef(false)
+
+      const poll = useCallback(async () => {
+        try {
+          const result = await apiPost('task.feed', { taskId, cursor: cursor.current })
+          if (result?.ok !== true) return
+          const incoming = Array.isArray(result.entries) ? result.entries : []
+          if (incoming.length > 0) {
+            cursor.current = Number(result.cursor) || cursor.current
+            setEntries(prev => [...prev, ...incoming].slice(-600))
+          }
+          setFeed({ running: result.running === true, status: result.status ?? null })
+          // Tell the page once, when the run stops, so the stage rail and the buttons refresh.
+          if (result.running !== true && doneRef.current === false && incoming.length >= 0) {
+            doneRef.current = true
+            if (typeof onDone === 'function') onDone()
+          }
+        } catch { /* a dropped poll is not an event */ }
+      }, [taskId, onDone])
+
+      useEffect(() => {
+        cursor.current = 0
+        setEntries([])
+        doneRef.current = false
+        poll()
+        const timer = setInterval(poll, 1200)
+        return () => clearInterval(timer)
+      }, [poll])
+
+      useEffect(() => {
+        const box = boxRef.current
+        if (box === null || pinned !== true) return
+        box.scrollTop = box.scrollHeight
+      }, [entries, pinned])
+
+      const toggle = seq => {
+        setExpanded(prev => {
+          const next = new Set(prev)
+          if (next.has(seq)) next.delete(seq)
+          else next.add(seq)
+          return next
+        })
+      }
+
+      const onScroll = event => {
+        const box = event.target
+        // Within a couple of lines of the bottom counts as "following".
+        const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24
+        setPinned(nearBottom)
+      }
+
+      const rows = entries.map(entry => {
+        const open = expanded.has(entry.seq)
+        const hasDetail = String(entry.detail ?? '') !== ''
+        return h('div', {
+          key: entry.seq,
+          className: 'rw-feed-row',
+          'data-kind': entry.kind,
+          'data-level': entry.level,
+          onClick: () => { if (hasDetail) toggle(entry.seq) },
+          style: { cursor: hasDetail ? 'pointer' : 'default' },
+        },
+        h('span', { className: 'rw-feed-time' }, String(entry.at ?? '').slice(11, 19)),
+        hasDetail
+          ? h('span', { className: 'rw-feed-caret', 'aria-hidden': true }, open ? '▾' : '▸')
+          : h('span', { className: 'rw-feed-caret', 'aria-hidden': true }, '·'),
+        h('span', { className: 'rw-feed-title' }, String(entry.title ?? '')),
+        open
+          ? h('div', { className: 'rw-feed-detail' }, String(entry.detail))
+          : null)
+      })
+
+      return h('div', { className: 'rw-card' },
+        h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
+          h('span', { className: 'rw-name', style: { fontWeight: 600 } }, T('feed.title')),
+          h(Tag, { tone: feed.running === true ? 'brand' : 'ok' },
+            feed.running === true ? T('feed.running') : T('feed.idle')),
+          h('span', { className: 'rw-hint' }, T('feed.count', { count: entries.length })),
+          h('div', { className: 'rw-spacer' }),
+          pinned === true
+            ? null
+            : h(Btn, {
+              size: 'sm',
+              onClick: () => {
+                setPinned(true)
+                const box = boxRef.current
+                if (box !== null) box.scrollTop = box.scrollHeight
+              },
+            }, T('feed.jumpLatest'))),
+        h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('feed.hint')),
+        h('div', { className: 'rw-feed', ref: boxRef, onScroll },
+          entries.length === 0
+            ? h('div', { className: 'rw-hint' }, T('feed.empty'))
+            : rows))
+    }
+
     // ------------------------------------------------------------------ debugging
 
     /**
@@ -2722,6 +2850,24 @@ window.__ModuleLoader__.load({
       return h(TaskFlow, { tasks, activeId, onOpen })
     }
 
+    /**
+     * Which stage the page should be showing.
+     *
+     * `running` wins (that is where work is happening), then `done` (the stage is waiting for
+     * acceptance, which is the user's turn), then the first stage that is neither accepted nor
+     * skipped. Returns null when everything is settled: at that point the page must not keep
+     * moving under the reader.
+     */
+    function pickRunStage(stages) {
+      const list = Array.isArray(stages) ? stages : []
+      const running = list.find(item => item.status === 'running')
+      if (running !== undefined) return running.index
+      const awaiting = list.find(item => item.status === 'done')
+      if (awaiting !== undefined) return awaiting.index
+      const open = list.find(item => item.status !== 'accepted' && item.status !== 'skipped')
+      return open === undefined ? null : open.index
+    }
+
     function TaskDetail({ taskId, data, onBack, onRefresh, toast }) {
       const [detail, setDetail] = useState(null)
       const [error, setError] = useState(null)
@@ -2770,6 +2916,16 @@ window.__ModuleLoader__.load({
       }, [data.tasks, detail])
 
 
+      // The stage the run is on: running first, then awaiting acceptance, then the first
+      // unfinished one. Exported shape stays simple so the rule is testable on its own.
+      const autoStageIndex = detail === null || detail === undefined ? null : pickRunStage(detail.stages)
+      // Only follow while a run is active or a stage is waiting for the user; once everything
+      // is settled the page leaves the reader where they are.
+      useEffect(() => {
+        if (autoStageIndex === null) return
+        setSelected(current => (current === autoStageIndex ? current : autoStageIndex))
+      }, [autoStageIndex])
+
       const stage = detail?.stages.find(item => item.index === selected) ?? detail?.stages[0] ?? null
       const [acceptAt, setAcceptAt] = useState(null)
       const [duplicating, setDuplicating] = useState(false)
@@ -2781,6 +2937,10 @@ window.__ModuleLoader__.load({
       // does not carry the whole workflow snapshot, so reading it from there silently
       // yielded null and the ordinary layout was rendered for every stage. The fallback
       // recognises the stage by its own flags, so an older payload still works.
+      // Is a run in flight right now? Drives two things: the right column switches to the
+      // live feed, and the stage rail follows the run.
+      const runningNow = detail !== null && detail !== undefined
+        && (detail.status === 'running' || detail.run?.state === 'running')
       const debugIndex = detail?.debugStage?.index
         ?? (detail?.stages ?? []).find(item => item.interactive === true && item.skillKey === 'rh-debug-review')?.index
         ?? null
@@ -3296,9 +3456,14 @@ window.__ModuleLoader__.load({
               h('div', { className: 'rw-spacer' }),
               h('span', { className: 'rw-hint' }, detail.status === 'draft' ? T('preflight.twoSteps') : '')),
             h(PreflightIntro, { detail, data, confirmed, onToggle: setConfirmed, onRun: runValidation, busy, report }),
-            report === null
-              ? null
-              : h(ReportView, {
+            // While a run is active the column shows the agent working: commands, tools,
+            // analyses and results, folded. Asking the user to re-read the checklist they
+            // just confirmed would be showing them the past.
+            runningNow === true
+              ? h(RunFeed, { taskId, running: true, onDone: () => { load(); onRefresh() } })
+              : (report === null
+                ? null
+                : h(ReportView, {
                 report,
                 busy,
                 acknowledged,
@@ -3366,7 +3531,7 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'rw-banner', 'data-tone': 'info' },
                     detail.status === 'completed' ? T('taskDetail.completedNote') : T('taskDetail.runningNote', { title: detail.activeStage?.title ?? '' }))
                   : null,
-              }))),
+              })))),
         h(ContractEditor, {
           detail,
           busy,
@@ -5415,7 +5580,7 @@ window.__ModuleLoader__.load({
       // The tasks table and the flow canvas are here because neither had any render
       // coverage: a broken flow view shipped without a test noticing, since the smoke
       // test only ever exercised the list.
-      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, DuplicateDialog, TaskDetail, GroupSwitcher, ReportView, DebugDialog, DebugDocPane, DebugReviewPane, renderMarkedText, MARK_KINDS, tutorialSteps, tourLayout, buildTree, layoutTree, suggestCopyFolder },
+      __test: { WorkflowDetailDialog, Boundary, SettingsView, FolderField, CreateTaskWizard, EntryInputForm, WorkflowsView, WorkflowEditor, TutorialModal, TasksView, TaskFlow, TaskTable, DuplicateDialog, TaskDetail, GroupSwitcher, ReportView, RunFeed, pickRunStage, DebugDialog, DebugDocPane, DebugReviewPane, renderMarkedText, MARK_KINDS, tutorialSteps, tourLayout, buildTree, layoutTree, suggestCopyFolder },
       apply(ctx) {
         CLIENT_CTX = ctx
         // The dictionary is fetched from the local API, so the locale service
