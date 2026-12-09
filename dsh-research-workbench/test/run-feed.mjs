@@ -255,6 +255,44 @@ try {
     check('结束时冲出缓冲的文本', executor.includes('streamFoldFlush'))
   }
 
+  // --- 9. one column, one heading, a steady list ----------------------
+  //
+  // Three complaints, all visible only in the running app:
+  //   - after a run started there were TWO "启动前校验" headings;
+  //   - the row count jumped (2, 4, 2) and the page flashed;
+  //   - it flashed worse after the run ended.
+  // The last two share one cause: `poll` closed over `onDone`, which the parent recreates on
+  // every render, so the mount effect re-ran, cleared the entries and reset the cursor.
+  {
+    const { readFileSync: readSource } = await import('node:fs')
+    const text = readSource(new URL('../client.js', import.meta.url), 'utf8')
+
+    // Exactly one heading may exist inside the card, and the run branch must not render it.
+    // 只看分支本身：从判定行到 h(RunFeed) 的调用头部。
+    const runBranch = text.slice(text.indexOf("runStarted === true && showChecklist !== true"), text.indexOf("runStarted === true && showChecklist !== true") + 700)
+    check('运行栏由运行记录决定，且只渲染实时流', runBranch.includes('h(RunFeed'))
+    check('运行流分支里不再出现校验标题', runBranch.slice(0, runBranch.indexOf('h(RunFeed')).includes('preflight.title') === false, '运行分支仍渲染了 preflight.title')
+
+
+    // The poll callback must not depend on props: empty dependency array, state via a ref.
+    const pollBody = /const poll = useCallback\(async \(\) => \{([\s\S]*?)\n      \}, \[([^\]]*)\]\)/.exec(text)
+    check('轮询回调存在', pollBody !== null)
+    if (pollBody !== null) {
+      check('轮询回调的依赖数组为空（身份稳定）', pollBody[2].trim() === '', JSON.stringify(pollBody[2]))
+      check('轮询通过 ref 读取 taskId 与 onDone',
+        pollBody[1].includes('stateRef.current'), '仍在闭包里捕获 props')
+    }
+    check('重挂载只由 taskId 触发',
+      /\}, \[taskId, poll\]\)/.test(text), 'effect 仍然依赖会变的回调')
+    check('条目按 seq 合并，重叠轮询不会重复',
+      text.includes('const seen = new Set(prev.map(entry => entry.seq))'))
+    check('状态对象相同时不触发重渲染',
+      text.includes('prev.running === next.running && prev.status === next.status'))
+    check('运行结束后只通知一次',
+      text.includes('doneRef.current === false') && text.includes('doneRef.current = true'))
+    check('滚动状态只在变化时更新', text.includes('if (nearBottom !== pinned) setPinned(nearBottom)'))
+  }
+
   // --- 7. the Client actually uses them -------------------------------
   {
     const text = readFileSync(new URL('../client.js', import.meta.url), 'utf8')

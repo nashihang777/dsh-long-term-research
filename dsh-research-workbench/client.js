@@ -2069,7 +2069,7 @@ window.__ModuleLoader__.load({
      *   - it stays pinned to the newest line unless the user has scrolled up, so reading
      *     back through history is not fought by the auto-scroll.
      */
-    function RunFeed({ taskId, running, onDone }) {
+    function RunFeed({ taskId, running, onDone, onShowChecklist }) {
       const [entries, setEntries] = useState([])
       const [expanded, setExpanded] = useState(() => new Set())
       const [pinned, setPinned] = useState(true)
@@ -2078,32 +2078,51 @@ window.__ModuleLoader__.load({
       const boxRef = useRef(null)
       const doneRef = useRef(false)
 
+      // The poll must have a STABLE identity. It used to close over `onDone`, which the
+      // parent recreates on every render, so the mount effect re-ran constantly: entries were
+      // emptied, the cursor was reset to 0, and everything was fetched again. That is the
+      // "two rows, then four, then two" flicker and the flashing after a run ended.
+      const stateRef = useRef({ taskId, onDone })
+      stateRef.current = { taskId, onDone }
+
       const poll = useCallback(async () => {
+        const id = stateRef.current.taskId
         try {
-          const result = await apiPost('task.feed', { taskId, cursor: cursor.current })
+          const result = await apiPost('task.feed', { taskId: id, cursor: cursor.current })
           if (result?.ok !== true) return
           const incoming = Array.isArray(result.entries) ? result.entries : []
           if (incoming.length > 0) {
-            cursor.current = Number(result.cursor) || cursor.current
-            setEntries(prev => [...prev, ...incoming].slice(-600))
+            // Merge by seq: a poll that overlaps a re-mount must not duplicate rows.
+            cursor.current = Math.max(cursor.current, Number(result.cursor) || 0)
+            setEntries(prev => {
+              const seen = new Set(prev.map(entry => entry.seq))
+              const fresh = incoming.filter(entry => !seen.has(entry.seq))
+              if (fresh.length === 0) return prev
+              return [...prev, ...fresh].slice(-600)
+            })
           }
-          setFeed({ running: result.running === true, status: result.status ?? null })
-          // Tell the page once, when the run stops, so the stage rail and the buttons refresh.
-          if (result.running !== true && doneRef.current === false && incoming.length >= 0) {
+          setFeed(prev => {
+            const next = { running: result.running === true, status: result.status ?? null }
+            return prev.running === next.running && prev.status === next.status ? prev : next
+          })
+          if (result.running !== true && doneRef.current === false) {
             doneRef.current = true
-            if (typeof onDone === 'function') onDone()
+            stateRef.current.onDone?.()
           }
         } catch { /* a dropped poll is not an event */ }
-      }, [taskId, onDone])
+      }, [])
 
+      // Re-mount only when the task changes: that is the only time the feed restarts.
       useEffect(() => {
         cursor.current = 0
-        setEntries([])
         doneRef.current = false
+        setEntries([])
+        setExpanded(new Set())
+        setPinned(true)
         poll()
-        const timer = setInterval(poll, 1200)
+        const timer = setInterval(poll, 1500)
         return () => clearInterval(timer)
-      }, [poll])
+      }, [taskId, poll])
 
       useEffect(() => {
         const box = boxRef.current
@@ -2122,9 +2141,8 @@ window.__ModuleLoader__.load({
 
       const onScroll = event => {
         const box = event.target
-        // Within a couple of lines of the bottom counts as "following".
         const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24
-        setPinned(nearBottom)
+        if (nearBottom !== pinned) setPinned(nearBottom)
       }
 
       const rows = entries.map(entry => {
@@ -2139,18 +2157,14 @@ window.__ModuleLoader__.load({
           style: { cursor: hasDetail ? 'pointer' : 'default' },
         },
         h('span', { className: 'rw-feed-time' }, String(entry.at ?? '').slice(11, 19)),
-        hasDetail
-          ? h('span', { className: 'rw-feed-caret', 'aria-hidden': true }, open ? '▾' : '▸')
-          : h('span', { className: 'rw-feed-caret', 'aria-hidden': true }, '·'),
+        h('span', { className: 'rw-feed-caret', 'aria-hidden': true }, hasDetail ? (open ? '▾' : '▸') : '·'),
         h('span', { className: 'rw-feed-title' }, String(entry.title ?? '')),
-        open
-          ? h('div', { className: 'rw-feed-detail' }, String(entry.detail))
-          : null)
+        open ? h('div', { className: 'rw-feed-detail' }, String(entry.detail)) : null)
       })
 
-      return h('div', { className: 'rw-card' },
-        h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
-          h('span', { className: 'rw-name', style: { fontWeight: 600 } }, T('feed.title')),
+      return h('div', null,
+        h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 6 } },
+          h('span', { className: 'rw-label' }, T('feed.title')),
           h(Tag, { tone: feed.running === true ? 'brand' : 'ok' },
             feed.running === true ? T('feed.running') : T('feed.idle')),
           h('span', { className: 'rw-hint' }, T('feed.count', { count: entries.length })),
@@ -2164,7 +2178,10 @@ window.__ModuleLoader__.load({
                 const box = boxRef.current
                 if (box !== null) box.scrollTop = box.scrollHeight
               },
-            }, T('feed.jumpLatest'))),
+            }, T('feed.jumpLatest')),
+          typeof onShowChecklist === 'function'
+            ? h(Btn, { size: 'sm', onClick: onShowChecklist }, T('feed.showChecklist'))
+            : null),
         h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('feed.hint')),
         h('div', { className: 'rw-feed', ref: boxRef, onScroll },
           entries.length === 0
@@ -3465,27 +3482,28 @@ window.__ModuleLoader__.load({
                       },
                     }, T('taskDetail.auditRun')))))),
           h('div', { className: 'rw-card' },
-            h('div', { className: 'rw-row', style: { marginBottom: 6 } },
-              h('span', { className: 'rw-label' }, T('preflight.title')),
-              h('div', { className: 'rw-spacer' }),
-              h('span', { className: 'rw-hint' }, detail.status === 'draft' ? T('preflight.twoSteps') : '')),
-            h(PreflightIntro, { detail, data, confirmed, onToggle: setConfirmed, onRun: runValidation, busy, report }),
-            runStarted === true && showChecklist === true
-              ? h('div', { className: 'rw-row', style: { marginBottom: 6 } },
-                h(Btn, { size: 'sm', onClick: () => setShowChecklist(false) }, T('feed.backToRun')))
-              : null,
-            // A run has started, so this column is the run — commands, tools, analyses and
-            // results, folded. The checklist is one click away rather than in the way.
+            // One column, one subject. A run that has started makes this column the RUN —
+            // commands, tools, analyses and results, folded. The checklist is reachable from
+            // the feed's own header instead of sitting above it, which is what produced two
+            // "启动前校验" headings after a run began.
             runStarted === true && showChecklist !== true
-              ? h('div', null,
-                h('div', { className: 'rw-row', style: { gap: 8, marginBottom: 6 } },
+              ? h(RunFeed, {
+                taskId,
+                running: runLive === true,
+                onDone: () => { load(); onRefresh() },
+                onShowChecklist: () => setShowChecklist(true),
+              })
+              : h('div', null,
+                h('div', { className: 'rw-row', style: { marginBottom: 6 } },
                   h('span', { className: 'rw-label' }, T('preflight.title')),
                   h('div', { className: 'rw-spacer' }),
-                  h(Btn, { size: 'sm', onClick: () => setShowChecklist(true) }, T('feed.showChecklist'))),
-                h(RunFeed, { taskId, running: runLive === true, onDone: () => { load(); onRefresh() } }))
-              : (report === null
-                ? null
-                : h(ReportView, {
+                  runStarted === true
+                    ? h(Btn, { size: 'sm', onClick: () => setShowChecklist(false) }, T('feed.backToRun'))
+                    : h('span', { className: 'rw-hint' }, detail.status === 'draft' ? T('preflight.twoSteps') : '')),
+                h(PreflightIntro, { detail, data, confirmed, onToggle: setConfirmed, onRun: runValidation, busy, report }),
+                report === null
+                  ? null
+                  : h(ReportView, {
                 report,
                 busy,
                 acknowledged,
