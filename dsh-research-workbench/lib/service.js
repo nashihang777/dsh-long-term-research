@@ -1607,6 +1607,12 @@ export class ResearchService {
       forkStage: task.forkStage ?? null,
       inheritedFrom: task.inheritedFrom ?? null,
       importedFrom: task.importedFrom ?? null,
+      // Which stage is the debugging one, when this task has one. The Client swaps its
+      // two columns for that stage; without this field it could not tell, and rendered
+      // the ordinary layout for every stage.
+      debugStage: task.workflowSnapshot?.debugStage ?? null,
+      debugOf: task.debugOf ?? null,
+      duplicatedFrom: task.duplicatedFrom ?? null,
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       startedAt: task.startedAt ?? null,
@@ -1715,6 +1721,8 @@ export class ResearchService {
         endedAt: stage.endedAt ?? null,
         gate: String(stage.gate ?? ''),
         inherited: stage.inherited === true,
+        // Marks the debugging stage: its work is done in the page, not by an agent.
+        interactive: stage.interactive === true,
         verdict: stage.verdict ?? null,
         audit: stage.audit ?? null,
         review: stage.review ?? null,

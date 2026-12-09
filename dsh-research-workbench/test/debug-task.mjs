@@ -135,6 +135,28 @@ try {
   check('调试任务是草稿状态，等用户进入',
     debugTask.status === 'draft', debugTask.status)
 
+  // --- 2b. the detail payload must say which stage is the debugging one ---
+  //
+  // The Client decides whether to swap its two columns from this field. It used to read
+  // `workflowSnapshot.debugStage`, which a task detail payload never carries — so the
+  // marker was always undefined and every stage rendered the ordinary layout.
+  {
+    const detail = service.fullTask(debugTask)
+    check('任务详情带 debugStage 标记', detail.debugStage !== null && detail.debugStage !== undefined,
+      JSON.stringify(detail.debugStage))
+    check('标记里的环节序号与最后一环一致',
+      detail.debugStage?.index === detail.stages.length,
+      `${detail.debugStage?.index} vs ${detail.stages.length}`)
+    check('标记指回原任务', detail.debugStage?.ofTaskId === task.id, String(detail.debugStage?.ofTaskId))
+    check('详情带 debugOf 便于追溯', detail.debugOf?.taskId === task.id)
+    const last = detail.stages[detail.stages.length - 1]
+    check('调试环节在详情里标为交互式', last.interactive === true, String(last.interactive))
+    check('前面的环节不是交互式',
+      detail.stages.slice(0, -1).every(item => item.interactive !== true))
+    check('普通任务没有 debugStage 标记',
+      service.fullTask(service.findTask(draft.taskId)).debugStage === null)
+  }
+
   // --- 3. rendering -----------------------------------------------------
   const rendered = service.debugRender({ taskId: debugTask.id })
   check('渲染成功', rendered.ok === true && rendered.blocks.length > 0, String(rendered.blocks?.length))

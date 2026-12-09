@@ -2500,7 +2500,13 @@ window.__ModuleLoader__.load({
       const [debugState, setDebugState] = useState(null)
       const [debugLessons, setDebugLessons] = useState(null)
       const [selectedMarkId, setSelectedMarkId] = useState(null)
-      const debugIndex = detail?.workflowSnapshot?.debugStage?.index ?? null
+      // The debugging stage is identified by the server's marker. A task detail payload
+      // does not carry the whole workflow snapshot, so reading it from there silently
+      // yielded null and the ordinary layout was rendered for every stage. The fallback
+      // recognises the stage by its own flags, so an older payload still works.
+      const debugIndex = detail?.debugStage?.index
+        ?? (detail?.stages ?? []).find(item => item.interactive === true && item.skillKey === 'rh-debug-review')?.index
+        ?? null
 
       // Opening the debug stage loads the document and the compiled lessons. It is the
       // only stage with a document pane, so nothing else pays for this.

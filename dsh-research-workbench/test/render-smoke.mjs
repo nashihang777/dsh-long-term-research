@@ -989,6 +989,31 @@ try {
     expect('没有「设了却从不读」的界面状态', unread.length === 0, unread.join(', '))
   }
 
+
+  // --- the Client must not read payload fields the server never sends ------
+  //
+  // The debug layout looked dead because the Client asked for
+  // `detail.workflowSnapshot.debugStage`, a field a task detail payload does not carry: the
+  // lookup silently produced null and every stage kept the ordinary layout. The server test
+  // now asserts the marker exists; this side asserts the Client reads the field that does.
+  {
+    const { readFileSync: readSource } = await import('node:fs')
+    const text = readSource(new URL('../client.js', import.meta.url), 'utf8')
+    expect('界面从 detail.debugStage 取调试环节',
+      text.includes('detail?.debugStage?.index'),
+      '找不到读取点')
+    expect('界面不再从 workflowSnapshot 取调试环节',
+      /detail\?\.workflowSnapshot\?\.debugStage/.test(text) === false,
+      '仍在读不存在的字段')
+    // The two panes have to be reachable from the branch, not merely defined.
+    expect('调试环节的分支里挂了两栏',
+      /debugIndex[\s\S]{0,4000}DebugReviewPane[\s\S]{0,4000}DebugDocPane/.test(text),
+      '没找到左右两栏的挂载')
+    expect('批改栏在左、文档栏在右',
+      text.indexOf('DebugReviewPane') < text.indexOf('h(DebugDocPane, {'),
+      '顺序不对')
+  }
+
   for (const [label, hooks] of [
 
 
