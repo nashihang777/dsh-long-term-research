@@ -20,7 +20,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { entriesFromFrame } from './run-feed.js'
+import { createStreamFold, entryFromTool } from './run-feed.js'
 
 const DEFAULT_PRESET = 'standard'
 const POLL_MS = 500
@@ -187,26 +187,44 @@ export async function runStageExecutor({
     return { ok: false, reason: 'followup-failed', detail: String(error?.message ?? error) }
   }
 
-  // Stream the agent's own output into the run feed while it works.
+  // Stream the agent's own work into the run feed while it runs.
   //
-  // Passive by construction: `agent/assistant-stream` is an emit event, the listener is
-  // wrapped so a parse failure cannot escape, and nothing here is awaited. The run must not
-  // slow down because a browser is watching it.
-  let unsubscribe = null
-  try {
-    if (typeof ctx.on === 'function' && typeof onFeed === 'function') {
-      const handler = payload => {
-        try {
-          if (payload?.agent !== agent) return
-          for (const entry of entriesFromFrame(payload.frame)) onFeed(entry)
-        } catch { /* a malformed frame must never disturb the run */ }
+  // Two sources, because one is not enough: `agent/assistant-stream` carries the model's
+  // text and reasoning, and `tools/result` carries each finished tool call with its
+  // arguments — which is where the commands, file writes and searches come from.
+  //
+  // Passive by construction: both are emit/waterfall events, every listener body is wrapped,
+  // and nothing here is awaited. The run must not slow down because a browser is watching.
+  const detach = []
+  let streamFoldFlush = null
+  if (typeof onFeed === 'function') {
+    try {
+      if (typeof ctx.on === 'function') {
+        const fold = createStreamFold({ onEntry: entry => onFeed(entry) })
+        streamFoldFlush = () => fold.flush()
+        const onFrame = payload => {
+          try {
+            if (payload?.agent !== agent) return
+            fold.push(payload.frame)
+          } catch { /* a malformed frame must never disturb the run */ }
+        }
+        ctx.on('agent/assistant-stream', onFrame, { global: true })
+        detach.push(() => { try { ctx.off?.('agent/assistant-stream', onFrame) } catch { /* gone */ } })
+
+        const onTool = exec => {
+          try {
+            // `exec.agent` is set by the agent loop; without it the row would be attributed
+            // to a different task's run.
+            if (exec?.agent !== undefined && exec.agent !== agent) return
+            if (exec?.agent === undefined) return
+            onFeed(entryFromTool({ name: exec.name, arguments: exec.arguments }))
+          } catch { /* one bad call must not disturb the run */ }
+        }
+        ctx.on('tools/result', onTool, { global: true })
+        detach.push(() => { try { ctx.off?.('tools/result', onTool) } catch { /* gone */ } })
       }
-      ctx.on('agent/assistant-stream', handler, { global: true })
-      unsubscribe = () => {
-        try { ctx.off?.('agent/assistant-stream', handler) } catch { /* already gone */ }
-      }
-    }
-  } catch { unsubscribe = null }
+    } catch { /* observability is optional */ }
+  }
 
   let stopped = 'timeout'
   try {
@@ -217,7 +235,8 @@ export async function runStageExecutor({
   } catch (error) {
     stopped = 'error'
   } finally {
-    if (unsubscribe !== null) unsubscribe()
+    try { streamFoldFlush?.() } catch { /* nothing left to say */ }
+    for (const off of detach) { try { off() } catch { /* already gone */ } }
   }
 
   // Collect the transcript and the terminal reason from the session it wrote to.

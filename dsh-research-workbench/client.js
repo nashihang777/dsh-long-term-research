@@ -2916,15 +2916,6 @@ window.__ModuleLoader__.load({
       }, [data.tasks, detail])
 
 
-      // The stage the run is on: running first, then awaiting acceptance, then the first
-      // unfinished one. Exported shape stays simple so the rule is testable on its own.
-      const autoStageIndex = detail === null || detail === undefined ? null : pickRunStage(detail.stages)
-      // Only follow while a run is active or a stage is waiting for the user; once everything
-      // is settled the page leaves the reader where they are.
-      useEffect(() => {
-        if (autoStageIndex === null) return
-        setSelected(current => (current === autoStageIndex ? current : autoStageIndex))
-      }, [autoStageIndex])
 
       const stage = detail?.stages.find(item => item.index === selected) ?? detail?.stages[0] ?? null
       const [acceptAt, setAcceptAt] = useState(null)
@@ -2939,8 +2930,31 @@ window.__ModuleLoader__.load({
       // recognises the stage by its own flags, so an older payload still works.
       // Is a run in flight right now? Drives two things: the right column switches to the
       // live feed, and the stage rail follows the run.
-      const runningNow = detail !== null && detail !== undefined
-        && (detail.status === 'running' || detail.run?.state === 'running')
+      // Show the run column once a run has been started for this task. Not
+      // `run.state === 'running'`: that flips back to false the instant the run ends, and it
+      // depends on `detail` being fresh — which it was not, so the column never switched.
+      const runStarted = detail !== null && detail !== undefined
+        && Number.isFinite(Date.parse(String(detail.run?.startedAt ?? '')))
+      const runLive = detail?.run?.state === 'running' || detail?.status === 'running'
+      // The checklist stays reachable: it is the evidence for the run, not a discarded page.
+      const [showChecklist, setShowChecklist] = useState(false)
+
+      // Poll the task while its run is live, so the rail, the buttons and the run record
+      // follow the agent instead of freezing at the moment the user pressed Run.
+      useEffect(() => {
+        if (runLive !== true) return undefined
+        const timer = setInterval(() => { load() }, 2500)
+        return () => clearInterval(timer)
+      }, [runLive, load])
+
+      // The stage the run is on: running first, then awaiting acceptance, then the first
+      // unfinished one. Only followed while something is actually moving; once everything
+      // is settled the page leaves the reader where they are.
+      const autoStageIndex = detail === null || detail === undefined ? null : pickRunStage(detail.stages)
+      useEffect(() => {
+        if (autoStageIndex === null) return
+        setSelected(current => (current === autoStageIndex ? current : autoStageIndex))
+      }, [autoStageIndex])
       const debugIndex = detail?.debugStage?.index
         ?? (detail?.stages ?? []).find(item => item.interactive === true && item.skillKey === 'rh-debug-review')?.index
         ?? null
@@ -3456,11 +3470,19 @@ window.__ModuleLoader__.load({
               h('div', { className: 'rw-spacer' }),
               h('span', { className: 'rw-hint' }, detail.status === 'draft' ? T('preflight.twoSteps') : '')),
             h(PreflightIntro, { detail, data, confirmed, onToggle: setConfirmed, onRun: runValidation, busy, report }),
-            // While a run is active the column shows the agent working: commands, tools,
-            // analyses and results, folded. Asking the user to re-read the checklist they
-            // just confirmed would be showing them the past.
-            runningNow === true
-              ? h(RunFeed, { taskId, running: true, onDone: () => { load(); onRefresh() } })
+            runStarted === true && showChecklist === true
+              ? h('div', { className: 'rw-row', style: { marginBottom: 6 } },
+                h(Btn, { size: 'sm', onClick: () => setShowChecklist(false) }, T('feed.backToRun')))
+              : null,
+            // A run has started, so this column is the run — commands, tools, analyses and
+            // results, folded. The checklist is one click away rather than in the way.
+            runStarted === true && showChecklist !== true
+              ? h('div', null,
+                h('div', { className: 'rw-row', style: { gap: 8, marginBottom: 6 } },
+                  h('span', { className: 'rw-label' }, T('preflight.title')),
+                  h('div', { className: 'rw-spacer' }),
+                  h(Btn, { size: 'sm', onClick: () => setShowChecklist(true) }, T('feed.showChecklist'))),
+                h(RunFeed, { taskId, running: runLive === true, onDone: () => { load(); onRefresh() } }))
               : (report === null
                 ? null
                 : h(ReportView, {

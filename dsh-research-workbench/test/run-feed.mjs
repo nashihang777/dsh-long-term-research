@@ -20,7 +20,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   FEED_KINDS,
+  classifyTool,
+  createStreamFold,
   entriesFromFrame,
+  entryFromTool,
   feedPath,
   loadFeedFromDisk,
   pushFeed,
@@ -62,7 +65,7 @@ try {
   check('错误条目自带 error 级别', errorEntry?.level === 'error', String(errorEntry?.level))
   pushFeed('t1', null, { kind: 'not-a-kind', title: '未知' })
   const unknown = readFeed('t1').entries.find(item => item.title === '未知')
-  check('未知类型回落成 info，不会写坏渲染', unknown?.kind === 'info', String(unknown?.kind))
+  check('未知类型回落成 other，不会写坏渲染', unknown?.kind === 'other', String(unknown?.kind))
   check('每种类型都声明了级别', Object.keys(FEED_KINDS).every(key => typeof FEED_KINDS[key] === 'string'))
   pushFeed('t1', null, { kind: 'audit', title: '长', detail: 'x'.repeat(9000) })
   const longEntry = readFeed('t1').entries.find(item => item.title === '长')
@@ -103,24 +106,92 @@ try {
     check('坏行被跳过而不是整份丢掉', rebuilt.entries.length === 2, String(rebuilt.entries.length))
   }
 
-  // --- 5. frames become folded entries --------------------------------
+  // --- 5. frames become folded entries ---------------------------------
+  //
+  // The first version of this file guessed that a frame's own `type` would be
+  // 'text-delta'. It never is: DSH publishes `{ type: 'start'|'chunk'|'end', chunk }` and the
+  // deltas live in `chunk.type`. So the feed showed the runner's bookkeeping and none of the
+  // agent's work, while every assertion here passed — because the assertions used the same
+  // wrong shape as the code. These use the real one.
   {
-    const text = entriesFromFrame({ type: 'text-delta', text: '正在核对台账' })
-    check('文本增量变成分析条目', text.length === 1 && text[0].kind === 'analysis', JSON.stringify(text))
-    const thought = entriesFromFrame({ type: 'reasoning-delta', text: '先看口径' })
-    check('推理增量变成思考条目',
-      thought.length === 1 && thought[0].kind === 'thought' && thought[0].title === '思考',
-      JSON.stringify(thought))
-    const call = entriesFromFrame({ type: 'tool-call', toolName: 'write', input: { path: 'a.md' } })
-    check('工具调用带出名字', call.length === 1 && call[0].title.includes('write'), JSON.stringify(call))
-    check('工具参数折在详情里', String(call[0]?.detail ?? '').includes('a.md'))
-    const failed = entriesFromFrame({ type: 'tool-result', toolName: 'bash', isError: true })
-    check('失败的工具结果是错误级别',
-      failed.length === 1 && failed[0].kind === 'error', JSON.stringify(failed))
-    check('不认识的帧不产出条目',
-      entriesFromFrame({ type: 'unknown', payload: 1 }).length === 0)
-    check('空帧不抛错', entriesFromFrame(null).length === 0 && entriesFromFrame(undefined).length === 0)
-    check('每个条目都带时间戳', entriesFromFrame({ type: 'text-delta', text: 'x' })[0].at.length > 10)
+    const out = []
+    const fold = createStreamFold({ onEntry: entry => out.push(entry) })
+    fold.push({ type: 'start', attemptId: 'a:1', revision: 1, turn: 1, step: 1 })
+    fold.push({ type: 'chunk', chunk: { type: 'reasoning-delta', text: '先核对台账口径' } })
+    fold.push({ type: 'chunk', chunk: { type: 'text-delta', text: '我已读完材料，' } })
+    fold.push({ type: 'chunk', chunk: { type: 'text-delta', text: '开始对账。' } })
+    fold.push({ type: 'chunk', chunk: { type: 'tool-call-delta', argumentsDelta: '{"path"' } })
+    fold.push({ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'completed' } } })
+    fold.push({ type: 'end' })
+    fold.flush()
+
+    const analysis = out.filter(entry => entry.kind === 'analysis')
+    check('真实帧里的文本增量被折叠成一条分析',
+      analysis.length === 1 && analysis[0].detail === '我已读完材料，开始对账。',
+      JSON.stringify(analysis.map(entry => entry.detail)))
+    check('真实帧里的推理增量变成思考',
+      out.some(entry => entry.kind === 'thought' && entry.detail.includes('台账')))
+    check('模型开始与结束各有记录',
+      out.filter(entry => entry.kind === 'other').length >= 2,
+      String(out.filter(entry => entry.kind === 'other').length))
+    check('工具调用的半截参数不单独出行',
+      out.every(entry => !String(entry.detail ?? '').includes('{"path"')),
+      '半截 JSON 被当成了一条')
+
+    // Text buffered under the flush threshold must still arrive when the turn ends.
+    const shortOut = []
+    const shortFold = createStreamFold({ onEntry: entry => shortOut.push(entry) })
+    shortFold.push({ type: 'chunk', chunk: { type: 'text-delta', text: '短' } })
+    check('未达阈值的文本先不出行', shortOut.length === 0, String(shortOut.length))
+    shortFold.flush()
+    check('结束时会冲出缓冲', shortOut.length === 1 && shortOut[0].detail === '短')
+
+    // Deltas delivered, then block-end: the paragraph must not appear twice.
+    const twiceOut = []
+    const twiceFold = createStreamFold({ onEntry: entry => twiceOut.push(entry) })
+    twiceFold.push({ type: 'chunk', chunk: { type: 'text-delta', text: '甲乙' } })
+    twiceFold.push({ type: 'chunk', chunk: { type: 'block-end', block: { type: 'text', text: '甲乙' } } })
+    check('增量已发的文本不会因 block-end 再出现一次',
+      twiceOut.filter(entry => entry.kind === 'analysis').length === 1,
+      String(twiceOut.filter(entry => entry.kind === 'analysis').length))
+
+    // No deltas, only the assembled block: it must still be shown.
+    const blockOnly = []
+    const blockFold = createStreamFold({ onEntry: entry => blockOnly.push(entry) })
+    blockFold.push({ type: 'chunk', chunk: { type: 'block-end', block: { type: 'text', text: '只有终稿' } } })
+    check('只有 block-end 时也要显示文本',
+      blockOnly.length === 1 && blockOnly[0].detail === '只有终稿', JSON.stringify(blockOnly))
+
+    // An unknown frame is recorded, never silently dropped.
+    const unknownOut = []
+    const unknownFold = createStreamFold({ onEntry: entry => unknownOut.push(entry) })
+    unknownFold.push({ type: 'mystery', payload: 1 })
+    check('未识别的帧被记为一条而不是丢弃',
+      unknownOut.length === 1 && unknownOut[0].title.includes('未识别'),
+      JSON.stringify(unknownOut.map(entry => entry.title)))
+    check('空帧不抛错',
+      createStreamFold({ onEntry: () => {} }).push(null) === undefined)
+  }
+
+  // --- 5b. tool calls become commands, writes and searches --------------
+  {
+    check('命令行走 command 类型', classifyTool('pwsh') === 'command')
+    check('写入走 write 类型', classifyTool('write') === 'write')
+    check('读取走 read 类型', classifyTool('read') === 'read')
+    check('检索走 search 类型', classifyTool('web_search') === 'search')
+    check('其他工具回落成 tool', classifyTool('something') === 'tool')
+
+    const command = entryFromTool({ name: 'pwsh', arguments: { command: 'python analyse.py' }, ok: true })
+    check('命令行带出命令文本', command.kind === 'command' && command.title.includes('python analyse.py'),
+      command.title)
+    const written = entryFromTool({ name: 'write', arguments: { path: 'REPORT.md', content: 'x' } })
+    check('写入行带出路径', written.kind === 'write' && written.title.includes('REPORT.md'), written.title)
+    check('参数折在详情里', written.detail.includes('REPORT.md'))
+    check('失败的工具行是 error 级别',
+      entryFromTool({ name: 'write', arguments: {}, ok: false }).level === 'error')
+    check('未知成败时不下结论',
+      entryFromTool({ name: 'write', arguments: {} }).level !== 'error')
+    check('没有参数也不抛错', typeof entryFromTool({}).title === 'string')
   }
 
   // --- 6. the stage-following rule -------------------------------------
@@ -167,12 +238,32 @@ try {
     check('空链返回 null', pickRunStage([]) === null && pickRunStage(null) === null)
   }
 
+  // --- 8. the executor subscribes to the real events -------------------
+  //
+  // The feed was empty of agent work for two independent reasons: the renderer never mounted
+  // (asserted in section 7) and the listener guessed the frame shape. Both are locked here.
+  {
+    const executor = readFileSync(new URL('../lib/executor.js', import.meta.url), 'utf8')
+    check('执行器订阅了助手流', executor.includes("ctx.on('agent/assistant-stream'"))
+    check('执行器订阅了工具结果', executor.includes("ctx.on('tools/result'"))
+    check('执行器用折叠器而不是自己猜帧形状',
+      executor.includes('createStreamFold') && executor.includes("entriesFromFrame") === false,
+      '仍在用 entriesFromFrame 直接猜')
+    check('工具行按 agent 过滤，不会记到别的任务上',
+      /exec\.agent !== agent[\s\S]{0,80}return/.test(executor))
+    check('结束时注销订阅，避免泄漏', executor.includes('for (const off of detach)'))
+    check('结束时冲出缓冲的文本', executor.includes('streamFoldFlush'))
+  }
+
   // --- 7. the Client actually uses them -------------------------------
   {
     const text = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
     check('界面有实时流组件', text.includes('function RunFeed('))
-    check('运行中用流替换校验栏',
-      /runningNow === true\s*\n\s*\?\s*h\(RunFeed/.test(text))
+    check('运行中用流替换校验栏', /runStarted === true && showChecklist !== true[\s\S]{0,700}h\(RunFeed/.test(text))
+    check('判定依据是「运行已开始」而不是瞬时状态',
+      text.includes('runStarted') && text.includes("detail.run?.startedAt"))
+    check('运行期间会轮询任务详情', /if \(runLive !== true\) return undefined[\s\S]{0,120}setInterval/.test(text))
+    check('校验清单仍可回看', text.includes('feed.showChecklist') && text.includes('feed.backToRun'))
     check('流用游标增量拉取', text.includes("apiPost('task.feed'"))
     check('轮询期间不阻塞运行（定时器而非 await 循环）', /setInterval\(poll, \d+\)/.test(text))
     check('自动跳转用的是同一个规则函数',
