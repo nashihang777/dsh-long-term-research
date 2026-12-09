@@ -1063,6 +1063,76 @@ try {
     expect('可以给已有标记追加位置', text.includes("debug.mark.extend"))
   }
 
+
+  // --- marks are coloured highlights, one per kind ------------------------
+  //
+  // The first version underlined the text instead of highlighting it, and used the same red
+  // for five kinds, so the document gave no clue how many places each KIND covered. These
+  // assertions read the stylesheet: every kind must own a distinct background, and the
+  // selected one must still be findable.
+  {
+    const { readFileSync: readSource } = await import('node:fs')
+    const text = readSource(new URL('../client.js', import.meta.url), 'utf8')
+    const kinds = ['info-error', 'needs-work', 'delete', 'format', 'table', 'image', 'missing', 'other']
+    const backgrounds = kinds.map(kind => {
+      const rule = new RegExp('\\.rw-mark\\[data-kind="' + kind + '"\\] \\{([^}]*)\\}').exec(text)
+      if (rule === null) return null
+      const background = /background:\s*([^;]+);/.exec(rule[1])
+      return background === null ? null : background[1].trim()
+    })
+    expect('每种标记都有自己的底色规则', backgrounds.every(item => item !== null),
+      kinds.filter((kind, index) => backgrounds[index] === null).join(', '))
+    // Same-colour kinds would be a silent regression: the legend would name eight items and
+    // the document would show five colours.
+    const distinct = new Set(backgrounds.filter(Boolean))
+    expect('底色至少分成 5 种，不会八种同色', distinct.size >= 5, String(distinct.size))
+    expect('被选中的标记有独立描边',
+      /\.rw-mark\[data-selected="1"\]\s*\{[^}]*outline:/.test(text),
+      '没找到 outline 规则')
+    expect('标记是底色高亮而不是只有下划线',
+      kinds.every((kind, index) => backgrounds[index] !== null && backgrounds[index] !== 'transparent'),
+      '仍有 transparent 的标记')
+
+    // The legend must name the same colours the stylesheet paints with, so a reader can map
+    // a tint to a kind. One source of colour per kind is the point.
+    const legend = /const MARK_LEGEND_COLOR = \{([\s\S]*?)\n    \}/.exec(text)
+    expect('配色表存在', legend !== null)
+    if (legend !== null) {
+      const entries = [...legend[1].matchAll(/'([a-z-]+)':\s*'([^']+)'/g)]
+      expect('配色表覆盖全部 8 种标记', entries.length === 8, String(entries.length))
+      expect('配色表里没有重复到只剩一种颜色',
+        new Set(entries.map(entry => entry[2])).size >= 5,
+        String(new Set(entries.map(entry => entry[2])).size))
+    }
+
+    // And the legend only lists kinds that are actually present in the document.
+    const { DebugDocPane } = moduleApi.__test ?? {}
+    if (typeof DebugDocPane === 'function') {
+      currentHooks = []
+      hookIndex = 0
+      const pane = DebugDocPane({
+        state: {
+          blocks: [{ id: 'p0', type: 'paragraph', text: '正文。' }],
+          marks: [{ id: 'm1', blockId: 'p0', kind: 'info-error', quote: '正文', note: '' }],
+          files: [], file: null, warning: null, onPickFile: () => {},
+        },
+        marks: [{ id: 'm1', blockId: 'p0', kind: 'info-error', quote: '正文', note: '' }],
+        selectedMarkId: null, onSelectMark: () => {}, onAddMark: async () => true, busy: false, toast: () => {},
+      })
+      const legendTexts = []
+      const walkLegend = node => {
+        if (typeof node === 'string') { legendTexts.push(node); return }
+        if (node === null || node === undefined || typeof node !== 'object') return
+        if (Array.isArray(node)) { node.forEach(walkLegend); return }
+        for (const child of node.children ?? []) walkLegend(child)
+      }
+      walkLegend(pane)
+      expect('图例只列出文档里实际出现的类型',
+        legendTexts.includes('mark.infoError') && legendTexts.includes('mark.needsWork') === false,
+        legendTexts.filter(item => String(item).startsWith('mark.')).join(' | '))
+    }
+  }
+
   for (const [label, hooks] of [
 
 

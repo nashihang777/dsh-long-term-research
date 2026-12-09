@@ -338,16 +338,21 @@ window.__ModuleLoader__.load({
       .rw-doc-table tr:first-child td { background: var(--dsw-alias-bg-layer-2); font-weight: 600; }
       .rw-doc-block { position: relative; }
       .rw-doc-block[data-marked="1"] { background: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 16%, transparent); border-radius: 4px; }
-      .rw-mark { display: inline; background: transparent; border-bottom: 2px solid var(--dsw-alias-state-warn-primary); }
-      /* The selected mark wins over the kind colour so the eye lands where the user clicked. */
-      .rw-mark[data-selected="1"] { background: color-mix(in oklab, var(--dsw-alias-brand-primary) 22%, transparent); border-bottom-color: var(--dsw-alias-brand-primary); }
-      .rw-mark[data-kind="info-error"] { border-bottom-color: var(--dsw-alias-state-error-primary); }
-      .rw-mark[data-kind="table"] { border-bottom-color: var(--dsw-alias-state-error-primary); }
-      .rw-mark[data-kind="image"] { border-bottom-color: var(--dsw-alias-state-error-primary); }
-      .rw-mark[data-kind="delete"] { border-bottom-color: var(--dsw-alias-state-error-primary); text-decoration: line-through; }
-      .rw-mark[data-kind="needs-work"] { border-bottom-color: var(--dsw-alias-state-warn-primary); }
-      .rw-mark[data-kind="missing"] { border-bottom-color: var(--dsw-alias-state-warn-primary); border-bottom-style: dashed; }
-      .rw-mark[data-kind="format"] { border-bottom-color: var(--dsw-alias-label-secondary); }
+      /* A mark is a HIGHLIGHT, not an underline: the point is to see at a glance how many
+         places a kind covers. Each kind gets its own tint, and the tint is what differs —
+         the underline is only a second cue for people who cannot rely on the hue. */
+      .rw-mark { display: inline; border-radius: 3px; padding: 0 1px; border-bottom: 2px solid transparent; }
+      .rw-mark[data-kind="info-error"] { background: color-mix(in oklab, var(--dsw-alias-state-error-primary) 30%, transparent); border-bottom-color: var(--dsw-alias-state-error-primary); }
+      .rw-mark[data-kind="table"] { background: color-mix(in oklab, var(--dsw-alias-brand-primary) 26%, transparent); border-bottom-color: var(--dsw-alias-brand-primary); }
+      .rw-mark[data-kind="image"] { background: color-mix(in oklab, var(--dsw-alias-state-success-primary) 30%, transparent); border-bottom-color: var(--dsw-alias-state-success-primary); }
+      .rw-mark[data-kind="delete"] { background: color-mix(in oklab, var(--dsw-alias-state-error-primary) 20%, transparent); border-bottom-color: var(--dsw-alias-state-error-primary); text-decoration: line-through; }
+      .rw-mark[data-kind="needs-work"] { background: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 34%, transparent); border-bottom-color: var(--dsw-alias-state-warn-primary); }
+      .rw-mark[data-kind="missing"] { background: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 20%, transparent); border-bottom-color: var(--dsw-alias-state-warn-primary); border-bottom-style: dashed; }
+      .rw-mark[data-kind="format"] { background: color-mix(in oklab, var(--dsw-alias-state-idle-primary) 34%, transparent); border-bottom-color: var(--dsw-alias-state-idle-primary); }
+      .rw-mark[data-kind="other"] { background: color-mix(in oklab, var(--dsw-alias-label-secondary) 26%, transparent); border-bottom-color: var(--dsw-alias-label-secondary); }
+      /* The selected mark has to win over its own kind colour, or the eye cannot find the one
+         the user just clicked. An outline does that without repainting the hue. */
+      .rw-mark[data-selected="1"] { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; box-shadow: 0 0 0 3px color-mix(in oklab, var(--dsw-alias-brand-primary) 24%, transparent); }
       .rw-mark-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-layer-2); }
       .rw-mark-row { border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; padding: 8px 10px; cursor: pointer; }
       .rw-mark-row[data-active="1"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary) inset; }
@@ -2083,6 +2088,23 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------------ debugging
 
+    /**
+     * The colour each kind paints with, kept in one place.
+     *
+     * The document tints marked text per kind, and the legend has to name the same colour —
+     * two separate lists would drift apart the first time a kind is added.
+     */
+    const MARK_LEGEND_COLOR = {
+      'info-error': 'var(--dsw-alias-state-error-primary)',
+      'needs-work': 'var(--dsw-alias-state-warn-primary)',
+      'delete': 'var(--dsw-alias-state-error-primary)',
+      'format': 'var(--dsw-alias-state-idle-primary)',
+      'table': 'var(--dsw-alias-brand-primary)',
+      'image': 'var(--dsw-alias-state-success-primary)',
+      'missing': 'var(--dsw-alias-state-warn-primary)',
+      'other': 'var(--dsw-alias-label-secondary)',
+    }
+
     /** Mark kinds, in the order the toolbar shows them. */
     const MARK_KINDS = [
       { key: 'info-error', labelKey: 'mark.infoError', tone: 'error' },
@@ -2286,6 +2308,33 @@ window.__ModuleLoader__.load({
             onChange: event => state.onPickFile(event.target.value),
           }, files.map(file => h('option', { key: file.path, value: file.path }, `${file.name}（${Math.round(file.size / 1024)} KB）`)))),
         h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('mark.keyboardHint')),
+        // A colour legend: the document now tints each kind differently, and a tint nobody can
+        // name is decoration. Only the kinds actually present are listed, so a clean document
+        // does not carry eight swatches of noise.
+        (() => {
+          const present = MARK_KINDS.filter(item => marks.some(mark => mark.kind === item.key))
+          if (present.length === 0) return null
+          return h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
+            present.map(item => h('span', {
+              key: item.key,
+              className: 'rw-row',
+              style: { gap: 4, alignItems: 'center' },
+            },
+            h('span', {
+              'aria-hidden': true,
+              style: {
+                display: 'inline-block',
+                width: 14,
+                height: 10,
+                borderRadius: 3,
+                borderBottom: '2px solid var(--dsw-alias-border-l2)',
+                background: 'currentColor',
+                opacity: 0.55,
+                color: MARK_LEGEND_COLOR[item.key] ?? 'var(--dsw-alias-label-secondary)',
+              },
+            }),
+            h('span', { className: 'rw-hint' }, T(item.labelKey)))))
+        })(),
         pending === null
           ? null
           : h('div', { className: 'rw-mark-toolbar' },
