@@ -2071,6 +2071,22 @@ window.__ModuleLoader__.load({
      *   - it stays pinned to the newest line unless the user has scrolled up, so reading
      *     back through history is not fought by the auto-scroll.
      */
+    /**
+     * A feed timestamp in the reader's own clock.
+     *
+     * `at` is an ISO string with a zone (`…Z`), and slicing it prints UTC. The user reads the
+     * feed while watching their own clock, so the two must agree.
+     */
+    function formatFeedTime(at) {
+      const value = String(at ?? '')
+      if (value === '') return ''
+      const parsed = new Date(value)
+      if (Number.isNaN(parsed.getTime())) return value.slice(11, 19)
+      const pad = number => String(number).padStart(2, '0')
+      // Milliseconds included: streaming rows arrive in bursts within the same second.
+      return pad(parsed.getHours()) + ':' + pad(parsed.getMinutes()) + ':' + pad(parsed.getSeconds()) + '.' + String(parsed.getMilliseconds()).padStart(3, '0')
+    }
+
     function RunFeed({ taskId, running, onDone, onShowChecklist }) {
       const [entries, setEntries] = useState([])
       const [pinned, setPinned] = useState(true)
@@ -2146,7 +2162,7 @@ window.__ModuleLoader__.load({
           'data-kind': entry.kind,
           'data-level': entry.level,
         },
-        h('span', { className: 'rw-feed-time' }, String(entry.at ?? '').slice(11, 23)),
+        h('span', { className: 'rw-feed-time' }, formatFeedTime(entry.at)),
         h('span', { className: 'rw-feed-title' }, String(entry.title ?? '')),
         String(entry.detail ?? '') !== '' && String(entry.detail) !== String(entry.title ?? '')
           ? h('div', { className: 'rw-feed-detail' }, String(entry.detail))

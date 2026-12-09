@@ -272,13 +272,67 @@ function safeJson(value) {
  * `createStreamFold` is still the name the executor uses, so the call site does not have to
  * know whether the feed folds or streams — and a future change of mind happens in one place.
  */
-export function createStreamFold({ onEntry } = {}) {
+/**
+ * Keep the old entry point, but merge ONLY text deltas.
+ *
+ * Measured on a real run: raw per-frame output is about 1,500 rows a minute, and nearly all
+ * of them are single tokens of assistant text. So `text-delta` is accumulated and emitted
+ * one sentence at a time; every other frame is forwarded verbatim, because reasoning, tool
+ * arguments and results are each meaningful on their own.
+ *
+ * A sentence boundary is a terminator (`。！？!?` or a newline) — the buffer never grows past
+ * `maxBuffered`, so a long paragraph without punctuation still appears promptly. Anything
+ * buffered is flushed before a non-text frame, so the order in the feed stays true.
+ */
+export function createStreamFold({ onEntry, maxBuffered = 240 } = {}) {
+  let pending = ''
+  const TERMINATORS = /[。！？!?；;\n]/
+
+  const emit = entry => {
+    if (typeof onEntry === 'function') onEntry(entry)
+  }
+
+  const flushText = ({ force = false } = {}) => {
+    const value = pending
+    if (value.trim() === '') { pending = ''; return }
+    // Without a terminator, wait unless told to force or the buffer is long enough to be
+    // worth showing on its own.
+    if (force !== true && value.length < maxBuffered && TERMINATORS.test(value) === false) return
+    if (force !== true && value.length < maxBuffered) {
+      const cut = Math.max(...[...value].map((ch, index) => (TERMINATORS.test(ch) ? index : -1)))
+      if (cut <= 0) return
+      const sentence = value.slice(0, cut + 1)
+      pending = value.slice(cut + 1)
+      if (sentence.trim() !== '') emit({ kind: 'analysis', level: 'info', title: sentence.trim(), detail: sentence.trim() })
+      if (pending.length >= maxBuffered) flushText({ force: false })
+      return
+    }
+    pending = ''
+    emit({ kind: 'analysis', level: 'info', title: value.trim(), detail: value.trim() })
+  }
+
   return {
     push(frame) {
-      if (typeof onEntry !== 'function') return
-      for (const entry of rawEntriesFromFrame(frame)) onEntry(entry)
+      if (frame === null || typeof frame !== 'object') return
+      const type = String(frame.type ?? '')
+      const chunk = frame.chunk ?? {}
+      const chunkType = String(chunk.type ?? '')
+
+      if (type === 'chunk' && chunkType === 'text-delta') {
+        pending += String(chunk.text ?? '')
+        flushText()
+        return
+      }
+
+      // Everything else is forwarded as-is, but only after the buffered text is out, so the
+      // feed reads in the order things happened.
+      flushText({ force: true })
+      for (const entry of rawEntriesFromFrame(frame)) emit(entry)
     },
-    flush() { /* nothing is buffered, so there is nothing to release */ },
+    /** Called when the turn ends, so a trailing sentence is not lost. */
+    flush() {
+      flushText({ force: true })
+    },
   }
 }
 
