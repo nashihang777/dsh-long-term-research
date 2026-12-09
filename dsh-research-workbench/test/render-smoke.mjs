@@ -1114,6 +1114,30 @@ try {
     }
   }
 
+
+  // --- nothing may say cross-block selection is refused --------------------
+  //
+  // The behaviour was fixed one round and the HINT text was not: the pane kept telling users
+  // "跨段的选区不允许，请一段一段标" while a cross-block selection already produced one mark
+  // with several anchors. A stale sentence is a real defect — the user cannot tell it apart
+  // from a refusal, so they never try.
+  {
+    const { readFileSync: readSource } = await import('node:fs')
+    const text = readSource(new URL('../client.js', import.meta.url), 'utf8')
+    const zh = readSource(new URL('../lib/locale/ui.zh.json', import.meta.url), 'utf8')
+    const en = readSource(new URL('../lib/locale/ui.en.json', import.meta.url), 'utf8')
+    const forbidden = ['跨段', '一段一段', 'multiBlock', 'spanning paragraphs', 'one paragraph per mark']
+    for (const [label, blob] of [['源码', text], ['中文文案', zh], ['英文文案', en]]) {
+      const found = forbidden.filter(word => blob.includes(word))
+      expect(label + '里没有「跨段不允许」之类的旧说法', found.length === 0, found.join(', '))
+    }
+    // And the hint must actively describe the supported behaviour.
+    expect('提示文案说明了可以跨段', /跨多段|跨段选中|多次选中/.test(zh))
+    expect('英文提示同样说明可以跨段', /span several paragraphs|may span/i.test(en))
+    // The collector must survive a harness without NodeFilter.
+    expect('选区收集不依赖 NodeFilter 全局', text.includes('typeof NodeFilter !==') || text.includes('collectTextNodes'))
+  }
+
   for (const [label, hooks] of [
 
 

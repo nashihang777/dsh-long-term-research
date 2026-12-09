@@ -2200,32 +2200,50 @@ window.__ModuleLoader__.load({
         const range = selection.getRangeAt(0)
         if (String(range.toString() ?? '').trim() === '') return []
         const anchors = []
-        for (const element of window.document.querySelectorAll('[data-block-id]')) {
+        // SHOW_TEXT by number: `NodeFilter` is a bare global and a harness without it would
+        // throw here, aborting the whole collection and looking like "the button is dead".
+        const SHOW_TEXT = typeof NodeFilter !== 'undefined' ? NodeFilter.SHOW_TEXT : 4
+        const elements = window.document.querySelectorAll('[data-block-id]')
+        for (const element of elements) {
           let touches = false
           try { touches = range.intersectsNode(element) } catch { touches = false }
           if (touches !== true) continue
           const blockId = element.getAttribute('data-block-id')
           if (blockId === null || blockId === '') continue
           const parts = []
-          const walker = window.document.createTreeWalker(element, NodeFilter.SHOW_TEXT, null)
-          let node = walker.nextNode()
-          while (node !== null) {
+          // Every text node of the block, whether or not a tree walker is available.
+          const collectTextNodes = (node, out) => {
+            if (node === null || node === undefined) return out
+            if (node.nodeType === 3) { out.push(node); return out }
+            for (const child of Array.from(node.childNodes ?? [])) collectTextNodes(child, out)
+            return out
+          }
+          let textNodes = []
+          try {
+            const walker = window.document.createTreeWalker(element, SHOW_TEXT, null)
+            let node = walker.nextNode()
+            while (node !== null) { textNodes.push(node); node = walker.nextNode() }
+          } catch {
+            textNodes = collectTextNodes(element, [])
+          }
+          for (const node of textNodes) {
             let inside = false
             try { inside = range.intersectsNode(node) } catch { inside = false }
-            if (inside === true) {
-              const value = String(node.nodeValue ?? '')
-              let start = 0
-              let end = value.length
-              if (node === range.startContainer) start = Math.max(0, range.startOffset)
-              if (node === range.endContainer) end = Math.min(value.length, range.endOffset)
-              const piece = value.slice(start, end)
-              if (piece.trim() !== '') parts.push(piece)
-            }
-            node = walker.nextNode()
+            if (inside !== true) continue
+            const value = String(node.nodeValue ?? '')
+            let start = 0
+            let end = value.length
+            if (node === range.startContainer) start = Math.max(0, range.startOffset)
+            if (node === range.endContainer) end = Math.min(value.length, range.endOffset)
+            const piece = value.slice(start, end)
+            if (piece.trim() !== '') parts.push(piece)
           }
           const quote = parts.join('').trim()
           if (quote !== '') anchors.push({ blockId, quote })
         }
+        // A selection whose endpoints sit inside one block still yields one anchor; a
+        // selection across several blocks yields one anchor per block, which is the whole
+        // point: the same mistake in many places is one mark with many anchors.
         return anchors
       }
 
