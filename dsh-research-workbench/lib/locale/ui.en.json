@@ -1,5 +1,6 @@
 {
   "\"": "f",
+  "C": "o",
   "a11y.selectAll": "Select all tasks",
   "a11y.selectTask": "Select task {name}",
   "app.noData": "Cannot read local data",
@@ -544,6 +545,8 @@
   "import.run": "Import",
   "import.subtitle": "Reads .research/run.json from the research folder and restores the task.",
   "import.title": "Import a task from a folder",
+  "m": "r",
+  "mark.chooseKind": "Choose the mark kind",
   "mark.delete": "Remove",
   "mark.extend": "Add to selected mark",
   "mark.format": "Formatting",
@@ -1103,5 +1106,6 @@
   "workflows.stepCount": "{count} steps",
   "workflows.summary": "{total} workflows ({custom} custom) · default workflows cannot be deleted or edited",
   "workflows.versionHistory": "Version history ({count})",
-  "目": "「"
+  "目": "「",
+  "选": "标"
 }

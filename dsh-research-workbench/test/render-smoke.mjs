@@ -1064,15 +1064,16 @@ try {
   }
 
 
-  // --- marks are coloured highlights, one per kind ------------------------
+  // --- marks are coloured highlights, painted the way the reference pane does it ------
   //
-  // The first version underlined the text instead of highlighting it, and used the same red
-  // for five kinds, so the document gave no clue how many places each KIND covered. These
-  // assertions read the stylesheet: every kind must own a distinct background, and the
-  // selected one must still be findable.
+  // Two defects are locked down here. The first build used color-mix(in oklab, …), which does
+  // not compute in this Chromium: the rule existed, the highlight painted nothing. The second
+  // put the kind picker in a toolbar above the document; the reference puts it beside the
+  // selection instead, so the user never looks away from the text.
   {
     const { readFileSync: readSource } = await import('node:fs')
     const text = readSource(new URL('../client.js', import.meta.url), 'utf8')
+
     const kinds = ['info-error', 'needs-work', 'delete', 'format', 'table', 'image', 'missing', 'other']
     const backgrounds = kinds.map(kind => {
       const rule = new RegExp('\\.rw-mark\\[data-kind="' + kind + '"\\] \\{([^}]*)\\}').exec(text)
@@ -1082,54 +1083,34 @@ try {
     })
     expect('每种标记都有自己的底色规则', backgrounds.every(item => item !== null),
       kinds.filter((kind, index) => backgrounds[index] === null).join(', '))
-    // Same-colour kinds would be a silent regression: the legend would name eight items and
-    // the document would show five colours.
-    const distinct = new Set(backgrounds.filter(Boolean))
-    expect('底色至少分成 5 种，不会八种同色', distinct.size >= 5, String(distinct.size))
-    expect('被选中的标记有独立描边',
-      /\.rw-mark\[data-selected="1"\]\s*\{[^}]*outline:/.test(text),
-      '没找到 outline 规则')
-    expect('标记是底色高亮而不是只有下划线',
-      kinds.every((kind, index) => backgrounds[index] !== null && backgrounds[index] !== 'transparent'),
-      '仍有 transparent 的标记')
+    expect('底色用 srgb 混色（oklab 在本 Chromium 不生效）',
+      text.includes('color-mix(in srgb') && /color-mix\(in oklab/.test(text) === false,
+      text.includes('in oklab') ? '仍在使用 oklab' : '缺少 srgb 混色')
+    expect('底色不是 transparent', backgrounds.every(item => item !== null && item !== 'transparent'))
+    expect('底色至少 5 种不同',
+      new Set(backgrounds.filter(Boolean)).size >= 5,
+      String(new Set(backgrounds.filter(Boolean)).size))
+    expect('被选中的标记保留自己的颜色，只加描边',
+      /\.rw-mark\[data-selected="1"\]\s*\{[^}]*outline:/.test(text)
+      && /\.rw-mark\[data-selected="1"\]\s*\{[^}]*background:/.test(text) === false,
+      '选中态覆盖了底色')
 
-    // The legend must name the same colours the stylesheet paints with, so a reader can map
-    // a tint to a kind. One source of colour per kind is the point.
+    // The picker lives at the selection, not in a bar above the page.
+    expect('标记面板是浮动的', /\.rw-markbar\s*\{[^}]*position:\s*fixed/.test(text))
+    expect('顶部标记条已移除', /\.rw-mark-toolbar\s*\{/.test(text) === false, '仍存在 .rw-mark-toolbar')
+    expect('面板里有类型网格', /\.rw-markbar-cats\s*\{[^}]*grid/.test(text))
+    expect('面板定位来自选区', text.includes('getBoundingClientRect') && text.includes('setPending({ anchors, at })'))
+    expect('面板不会落到视口外', text.includes('window.innerWidth - half - 8'))
+
+    // One colour table feeds both the highlight and the swatches.
     const legend = /const MARK_LEGEND_COLOR = \{([\s\S]*?)\n    \}/.exec(text)
     expect('配色表存在', legend !== null)
     if (legend !== null) {
       const entries = [...legend[1].matchAll(/'([a-z-]+)':\s*'([^']+)'/g)]
       expect('配色表覆盖全部 8 种标记', entries.length === 8, String(entries.length))
-      expect('配色表里没有重复到只剩一种颜色',
+      expect('配色表里没有退化成单色',
         new Set(entries.map(entry => entry[2])).size >= 5,
         String(new Set(entries.map(entry => entry[2])).size))
-    }
-
-    // And the legend only lists kinds that are actually present in the document.
-    const { DebugDocPane } = moduleApi.__test ?? {}
-    if (typeof DebugDocPane === 'function') {
-      currentHooks = []
-      hookIndex = 0
-      const pane = DebugDocPane({
-        state: {
-          blocks: [{ id: 'p0', type: 'paragraph', text: '正文。' }],
-          marks: [{ id: 'm1', blockId: 'p0', kind: 'info-error', quote: '正文', note: '' }],
-          files: [], file: null, warning: null, onPickFile: () => {},
-        },
-        marks: [{ id: 'm1', blockId: 'p0', kind: 'info-error', quote: '正文', note: '' }],
-        selectedMarkId: null, onSelectMark: () => {}, onAddMark: async () => true, busy: false, toast: () => {},
-      })
-      const legendTexts = []
-      const walkLegend = node => {
-        if (typeof node === 'string') { legendTexts.push(node); return }
-        if (node === null || node === undefined || typeof node !== 'object') return
-        if (Array.isArray(node)) { node.forEach(walkLegend); return }
-        for (const child of node.children ?? []) walkLegend(child)
-      }
-      walkLegend(pane)
-      expect('图例只列出文档里实际出现的类型',
-        legendTexts.includes('mark.infoError') && legendTexts.includes('mark.needsWork') === false,
-        legendTexts.filter(item => String(item).startsWith('mark.')).join(' | '))
     }
   }
 

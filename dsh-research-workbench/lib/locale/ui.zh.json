@@ -1,5 +1,6 @@
 {
   "\"": "{",
+  "C": "h",
   "a11y.selectAll": "全选任务",
   "a11y.selectTask": "选择任务 {name}",
   "app.noData": "无法读取本地数据",
@@ -544,6 +545,8 @@
   "import.run": "导入",
   "import.subtitle": "读取研究文件夹里的 .research/run.json，把任务恢复到列表里。",
   "import.title": "从文件夹导入任务",
+  "m": "a",
+  "mark.chooseKind": "选择标记类型",
   "mark.delete": "需要删除",
   "mark.extend": "加入选中的标记",
   "mark.format": "格式问题",
@@ -1103,5 +1106,6 @@
   "workflows.stepCount": "{count} 步",
   "workflows.summary": "{total} 个工作流（{custom} 条自定义）· 默认工作流不可删不可改",
   "workflows.versionHistory": "版本历史（{count}）",
-  "目": "录"
+  "目": "录",
+  "选": "择"
 }

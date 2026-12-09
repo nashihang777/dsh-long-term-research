@@ -337,23 +337,33 @@ window.__ModuleLoader__.load({
       .rw-doc-table td { border: 1px solid var(--dsw-alias-border-l1); padding: 5px 7px; vertical-align: top; }
       .rw-doc-table tr:first-child td { background: var(--dsw-alias-bg-layer-2); font-weight: 600; }
       .rw-doc-block { position: relative; }
-      .rw-doc-block[data-marked="1"] { background: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 16%, transparent); border-radius: 4px; }
-      /* A mark is a HIGHLIGHT, not an underline: the point is to see at a glance how many
-         places a kind covers. Each kind gets its own tint, and the tint is what differs —
-         the underline is only a second cue for people who cannot rely on the hue. */
-      .rw-mark { display: inline; border-radius: 3px; padding: 0 1px; border-bottom: 2px solid transparent; }
-      .rw-mark[data-kind="info-error"] { background: color-mix(in oklab, var(--dsw-alias-state-error-primary) 30%, transparent); border-bottom-color: var(--dsw-alias-state-error-primary); }
-      .rw-mark[data-kind="table"] { background: color-mix(in oklab, var(--dsw-alias-brand-primary) 26%, transparent); border-bottom-color: var(--dsw-alias-brand-primary); }
-      .rw-mark[data-kind="image"] { background: color-mix(in oklab, var(--dsw-alias-state-success-primary) 30%, transparent); border-bottom-color: var(--dsw-alias-state-success-primary); }
-      .rw-mark[data-kind="delete"] { background: color-mix(in oklab, var(--dsw-alias-state-error-primary) 20%, transparent); border-bottom-color: var(--dsw-alias-state-error-primary); text-decoration: line-through; }
-      .rw-mark[data-kind="needs-work"] { background: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 34%, transparent); border-bottom-color: var(--dsw-alias-state-warn-primary); }
-      .rw-mark[data-kind="missing"] { background: color-mix(in oklab, var(--dsw-alias-state-warn-primary) 20%, transparent); border-bottom-color: var(--dsw-alias-state-warn-primary); border-bottom-style: dashed; }
-      .rw-mark[data-kind="format"] { background: color-mix(in oklab, var(--dsw-alias-state-idle-primary) 34%, transparent); border-bottom-color: var(--dsw-alias-state-idle-primary); }
-      .rw-mark[data-kind="other"] { background: color-mix(in oklab, var(--dsw-alias-label-secondary) 26%, transparent); border-bottom-color: var(--dsw-alias-label-secondary); }
-      /* The selected mark has to win over its own kind colour, or the eye cannot find the one
-         the user just clicked. An outline does that without repainting the hue. */
-      .rw-mark[data-selected="1"] { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; box-shadow: 0 0 0 3px color-mix(in oklab, var(--dsw-alias-brand-primary) 24%, transparent); }
-      .rw-mark-toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-layer-2); }
+      .rw-doc-block[data-marked="1"] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent); border-radius: 4px; }
+         places a kind covers. color-mix(in srgb, …) is used deliberately: the oklab form
+         places a kind covers. color-mix in srgb is used deliberately: the oklab form
+         does not compute in this Chromium and painted nothing at all. */
+      .rw-mark { border-radius: 2px; cursor: pointer; padding: 0 1px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+      .rw-mark[data-kind="info-error"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent); text-decoration: underline; text-decoration-color: var(--dsw-alias-state-error-primary); text-decoration-thickness: 2px; }
+      .rw-mark[data-kind="needs-work"] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 28%, transparent); text-decoration: underline; text-decoration-color: var(--dsw-alias-state-warn-primary); text-decoration-thickness: 2px; }
+      .rw-mark[data-kind="delete"] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent); text-decoration: line-through; text-decoration-color: var(--dsw-alias-state-error-primary); }
+      .rw-mark[data-kind="format"] { background: color-mix(in srgb, var(--dsw-alias-label-secondary) 20%, transparent); }
+      .rw-mark[data-kind="table"] { background: color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent); text-decoration: underline; text-decoration-color: var(--dsw-alias-brand-primary); }
+      .rw-mark[data-kind="image"] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 24%, transparent); text-decoration: underline; text-decoration-color: var(--dsw-alias-state-success-primary); }
+      .rw-mark[data-kind="missing"] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent); text-decoration: underline dashed; text-decoration-color: var(--dsw-alias-state-warn-primary); }
+      .rw-mark[data-kind="other"] { background: color-mix(in srgb, var(--dsw-alias-label-secondary) 14%, transparent); }
+      /* The selected mark keeps its own colour and gains an outline, so the eye finds it
+         without losing what it means. */
+      .rw-mark[data-selected="1"] { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+      /* The marking popup floats at the selection, like the reference pane: a toolbar at the
+         top of the page makes the user look away from the text they just selected. */
+      .rw-markbar { position: fixed; z-index: 70; transform: translate(-50%, -100%); width: 300px; display: flex; flex-direction: column; gap: 8px; padding: 10px 11px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-bg-overlay); box-shadow: 0 10px 30px rgba(15, 23, 42, 0.28); }
+      .rw-markbar-title { font-size: 13px; font-weight: 650; }
+      .rw-markbar-quote { font-size: 12.5px; line-height: 1.45; color: var(--dsw-alias-label-secondary); max-height: 54px; overflow: hidden; border-left: 2px solid var(--dsw-alias-border-l2); padding-left: 8px; }
+      .rw-markbar-cats { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+      .rw-markbar-cat { appearance: none; font: inherit; font-size: 12.5px; text-align: left; padding: 5px 7px; border-radius: 7px; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); cursor: pointer; display: flex; gap: 6px; align-items: center; }
+      .rw-markbar-cat:hover { border-color: var(--dsw-alias-brand-primary); }
+      .rw-markbar-cat[data-active="1"] { border-color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); }
+      .rw-markbar-swatch { width: 12px; height: 12px; border-radius: 3px; flex: 0 0 auto; }
+      .rw-markbar-row { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
       .rw-mark-row { border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; padding: 8px 10px; cursor: pointer; }
       .rw-mark-row[data-active="1"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary) inset; }
       .rw-mark-row[data-status="resolved"] { opacity: 0.62; }
@@ -2225,10 +2235,26 @@ window.__ModuleLoader__.load({
           toast(T('mark.noSelection'), 'error')
           return
         }
-        setPending({ anchors })
+        // Where the selection sits on screen, so the marking popup can appear beside it
+        // instead of in a toolbar at the top of the page. Clamped so it never lands off
+        // the viewport when the selection is near an edge.
+        let at = null
+        try {
+          const selection = window.getSelection()
+          const rect = selection.rangeCount > 0 ? selection.getRangeAt(0).getBoundingClientRect() : null
+          if (rect !== null && rect.width + rect.height > 0) {
+            const half = 150
+            at = {
+              x: Math.min(Math.max(rect.left + rect.width / 2, half + 8), window.innerWidth - half - 8),
+              y: Math.max(rect.top - 8, 220),
+            }
+          }
+        } catch { at = null }
+        setPending({ anchors, at })
         setKind('info-error')
         setNote('')
-        try { window.getSelection()?.removeAllRanges() } catch { /* selection APIs differ by host */ }
+        // The selection is kept: clearing it here would move the popup's anchor and lose the
+        // very text the user is about to describe.
       }
 
       const submit = async () => {
@@ -2335,37 +2361,51 @@ window.__ModuleLoader__.load({
             }),
             h('span', { className: 'rw-hint' }, T(item.labelKey)))))
         })(),
+        // The popup sits beside the selection, like the reference pane's mark bar: a toolbar at
+        // the top of the page makes the user look away from the text they just chose.
         pending === null
           ? null
-          : h('div', { className: 'rw-mark-toolbar' },
-            h('span', { className: 'rw-hint' },
-              pending.anchors.length > 1
-                ? T('mark.selectedMany', { count: pending.anchors.length })
-                : T('mark.selected', {
-                  text: pending.anchors[0].quote.length > 40
-                    ? `${pending.anchors[0].quote.slice(0, 40)}…`
-                    : pending.anchors[0].quote,
-                })),
-            h('select', {
-              className: 'rw-select',
-              style: { width: 'auto' },
-              value: kind,
-              onChange: event => setKind(event.target.value),
-            }, MARK_KINDS.map(item => h('option', { key: item.key, value: item.key }, T(item.labelKey)))),
-            h('input', {
-              className: 'rw-input',
-              style: { flex: 1, minWidth: 200 },
-              placeholder: T('mark.notePlaceholder'),
-              value: note,
-              onChange: event => setNote(event.target.value),
+          : h('div', {
+            className: 'rw-markbar',
+            style: pending.at === null
+              ? { left: '50%', top: 160 }
+              : { left: pending.at.x, top: pending.at.y },
+            onMouseUp: event => event.stopPropagation(),
+          },
+          h('div', { className: 'rw-markbar-title' }, T('mark.chooseKind')),
+          h('div', { className: 'rw-markbar-quote' },
+            pending.anchors.length > 1
+              ? T('mark.selectedMany', { count: pending.anchors.length })
+              : `「${pending.anchors[0].quote.slice(0, 60)}」`),
+          h('div', { className: 'rw-markbar-cats' },
+            MARK_KINDS.map(item => h('button', {
+              key: item.key,
+              type: 'button',
+              className: 'rw-markbar-cat',
+              'data-active': kind === item.key ? '1' : '0',
+              onClick: () => setKind(item.key),
+            },
+            h('span', {
+              className: 'rw-markbar-swatch',
+              'aria-hidden': true,
+              style: {
+                background: `color-mix(in srgb, ${MARK_LEGEND_COLOR[item.key]} 55%, transparent)`,
+                border: `1px solid ${MARK_LEGEND_COLOR[item.key]}`,
+              },
             }),
-            // Feeding an existing mark is the point: the same mistake in several places is
-            // one lesson, not several complaints.
+            h('span', null, T(item.labelKey))))),
+          h('input', {
+            className: 'rw-input',
+            placeholder: T('mark.notePlaceholder'),
+            value: note,
+            onChange: event => setNote(event.target.value),
+          }),
+          h('div', { className: 'rw-markbar-row' },
             selectedMarkId === null || selectedMarkId === undefined
               ? null
               : h(Btn, { size: 'sm', disabled: busy, onClick: extend }, T('mark.extend')),
-            h(Btn, { size: 'sm', kind: 'primary', disabled: busy, onClick: submit }, T('mark.save')),
-            h(Btn, { size: 'sm', onClick: () => { setPending(null); setNote('') } }, T('common.cancel'))),
+            h(Btn, { size: 'sm', onClick: () => { setPending(null); setNote('') } }, T('common.cancel')),
+            h(Btn, { size: 'sm', kind: 'primary', disabled: busy, onClick: submit }, T('mark.save')))),
         state?.warning === null || state?.warning === undefined
           ? null
           : h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } }, state.warning),
