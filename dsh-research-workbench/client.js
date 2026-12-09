@@ -358,6 +358,8 @@ window.__ModuleLoader__.load({
       /* The run feed: one line per event, detail folded until asked for. */
       .rw-feed { max-height: 58vh; overflow: auto; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-base); padding: 6px 8px; }
       .rw-feed-row { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; padding: 3px 2px; border-radius: 6px; font-size: 13px; line-height: 1.5; }
+      /* Raw streaming can put thousands of rows here; skip layout for the off-screen ones. */
+      .rw-feed-row { content-visibility: auto; contain-intrinsic-size: 0 22px; }
       .rw-feed-row:hover { background: var(--dsw-alias-bg-layer-2); }
       .rw-feed-row[data-level="error"] .rw-feed-title { color: var(--dsw-alias-state-error-primary); }
       .rw-feed-row[data-level="ok"] .rw-feed-title { color: var(--dsw-alias-state-success-primary); }
@@ -2071,7 +2073,6 @@ window.__ModuleLoader__.load({
      */
     function RunFeed({ taskId, running, onDone, onShowChecklist }) {
       const [entries, setEntries] = useState([])
-      const [expanded, setExpanded] = useState(() => new Set())
       const [pinned, setPinned] = useState(true)
       const [feed, setFeed] = useState({ running: running === true, status: null })
       const cursor = useRef(0)
@@ -2098,7 +2099,8 @@ window.__ModuleLoader__.load({
               const seen = new Set(prev.map(entry => entry.seq))
               const fresh = incoming.filter(entry => !seen.has(entry.seq))
               if (fresh.length === 0) return prev
-              return [...prev, ...fresh].slice(-600)
+              // Keep a render window smaller than the buffer: 5,000 rows would be a slow list.
+              return [...prev, ...fresh].slice(-2000)
             })
           }
           setFeed(prev => {
@@ -2117,7 +2119,6 @@ window.__ModuleLoader__.load({
         cursor.current = 0
         doneRef.current = false
         setEntries([])
-        setExpanded(new Set())
         setPinned(true)
         poll()
         const timer = setInterval(poll, 1500)
@@ -2130,15 +2131,6 @@ window.__ModuleLoader__.load({
         box.scrollTop = box.scrollHeight
       }, [entries, pinned])
 
-      const toggle = seq => {
-        setExpanded(prev => {
-          const next = new Set(prev)
-          if (next.has(seq)) next.delete(seq)
-          else next.add(seq)
-          return next
-        })
-      }
-
       const onScroll = event => {
         const box = event.target
         const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 24
@@ -2146,20 +2138,19 @@ window.__ModuleLoader__.load({
       }
 
       const rows = entries.map(entry => {
-        const open = expanded.has(entry.seq)
-        const hasDetail = String(entry.detail ?? '') !== ''
+        // Streaming text arrives one chunk at a time, so each row is short. Long rows (a tool's
+        // arguments, a full paragraph) are still wrapped rather than clipped.
         return h('div', {
           key: entry.seq,
           className: 'rw-feed-row',
           'data-kind': entry.kind,
           'data-level': entry.level,
-          onClick: () => { if (hasDetail) toggle(entry.seq) },
-          style: { cursor: hasDetail ? 'pointer' : 'default' },
         },
-        h('span', { className: 'rw-feed-time' }, String(entry.at ?? '').slice(11, 19)),
-        h('span', { className: 'rw-feed-caret', 'aria-hidden': true }, hasDetail ? (open ? '▾' : '▸') : '·'),
+        h('span', { className: 'rw-feed-time' }, String(entry.at ?? '').slice(11, 23)),
         h('span', { className: 'rw-feed-title' }, String(entry.title ?? '')),
-        open ? h('div', { className: 'rw-feed-detail' }, String(entry.detail)) : null)
+        String(entry.detail ?? '') !== '' && String(entry.detail) !== String(entry.title ?? '')
+          ? h('div', { className: 'rw-feed-detail' }, String(entry.detail))
+          : null)
       })
 
       return h('div', null,
@@ -2182,7 +2173,7 @@ window.__ModuleLoader__.load({
           typeof onShowChecklist === 'function'
             ? h(Btn, { size: 'sm', onClick: onShowChecklist }, T('feed.showChecklist'))
             : null),
-        h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('feed.hint')),
+        h('div', { className: 'rw-hint', style: { marginBottom: 6 } }, T('feed.hintStream')),
         h('div', { className: 'rw-feed', ref: boxRef, onScroll },
           entries.length === 0
             ? h('div', { className: 'rw-hint' }, T('feed.empty'))

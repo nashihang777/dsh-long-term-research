@@ -145,6 +145,7 @@
   "feed.count": "{count} 条",
   "feed.empty": "等待 Agent 输出…",
   "feed.hint": "点任意一条可展开详情；命令、工具与思考默认折叠，只显示结果。",
+  "feed.hintStream": "Agent 的流式输出逐条显示，不折叠：文本、思考、工具参数、工具结果都会出现。",
   "feed.idle": "已停止",
   "feed.jumpLatest": "回到最新",
   "feed.running": "执行中",

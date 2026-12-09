@@ -2971,6 +2971,10 @@ export class ResearchService {
         policy,
         prompt,
         timeoutMs: Number(payload.timeoutMs) > 0 ? Number(payload.timeoutMs) : undefined,
+        // The sink the executor streams the agent's own output into. Without it the run feed
+        // shows only the runner's bookkeeping — two rows that never change — which is exactly
+        // what happened when this argument was missing.
+        onFeed: entry => this.feed(task, entry),
       })
     } catch (error) {
       report = { ok: false, reason: 'executor-threw', detail: String(error?.message ?? error) }

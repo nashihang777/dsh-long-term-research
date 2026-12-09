@@ -145,6 +145,7 @@
   "feed.count": "{count} entries",
   "feed.empty": "Waiting for the agent…",
   "feed.hint": "Click a row to expand it. Commands, tools and reasoning stay folded; only outcomes show.",
+  "feed.hintStream": "The agent stream appears row by row, unfolded: text, reasoning, tool arguments and tool results.",
   "feed.idle": "Stopped",
   "feed.jumpLatest": "Jump to latest",
   "feed.running": "Running",

@@ -22,6 +22,7 @@ import {
   FEED_KINDS,
   classifyTool,
   createStreamFold,
+  rawEntriesFromFrame,
   entriesFromFrame,
   entryFromTool,
   feedPath,
@@ -106,71 +107,61 @@ try {
     check('坏行被跳过而不是整份丢掉', rebuilt.entries.length === 2, String(rebuilt.entries.length))
   }
 
-  // --- 5. frames become folded entries ---------------------------------
+  // --- 5. frames stream verbatim, one row per delta --------------------
   //
-  // The first version of this file guessed that a frame's own `type` would be
-  // 'text-delta'. It never is: DSH publishes `{ type: 'start'|'chunk'|'end', chunk }` and the
-  // deltas live in `chunk.type`. So the feed showed the runner's bookkeeping and none of the
-  // agent's work, while every assertion here passed — because the assertions used the same
-  // wrong shape as the code. These use the real one.
+  // The first version guessed the frame shape (`frame.type === 'text-delta'`), so it matched
+  // nothing. The second folded deltas into one row per paragraph, which made a stalled feed
+  // look identical to a quiet one. It now emits every frame immediately.
   {
+    const frames = [
+      { type: 'start' },
+      { type: 'chunk', chunk: { type: 'reasoning-delta', text: '先看口径' } },
+      { type: 'chunk', chunk: { type: 'text-delta', text: '开始' } },
+      { type: 'chunk', chunk: { type: 'text-delta', text: '对账' } },
+      { type: 'chunk', chunk: { type: 'tool-call-delta', id: 't1', name: 'pwsh', argumentsDelta: '{"command"' } },
+      { type: 'chunk', chunk: { type: 'block-end', block: { type: 'text', text: '开始对账' } } },
+      { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 10 } } },
+      { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'completed' } } },
+      { type: 'end' },
+    ]
     const out = []
-    const fold = createStreamFold({ onEntry: entry => out.push(entry) })
-    fold.push({ type: 'start', attemptId: 'a:1', revision: 1, turn: 1, step: 1 })
-    fold.push({ type: 'chunk', chunk: { type: 'reasoning-delta', text: '先核对台账口径' } })
-    fold.push({ type: 'chunk', chunk: { type: 'text-delta', text: '我已读完材料，' } })
-    fold.push({ type: 'chunk', chunk: { type: 'text-delta', text: '开始对账。' } })
-    fold.push({ type: 'chunk', chunk: { type: 'tool-call-delta', argumentsDelta: '{"path"' } })
-    fold.push({ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'completed' } } })
-    fold.push({ type: 'end' })
-    fold.flush()
+    const stream = createStreamFold({ onEntry: entry => out.push(entry) })
+    for (const frame of frames) stream.push(frame)
+    stream.flush()
 
-    const analysis = out.filter(entry => entry.kind === 'analysis')
-    check('真实帧里的文本增量被折叠成一条分析',
-      analysis.length === 1 && analysis[0].detail === '我已读完材料，开始对账。',
-      JSON.stringify(analysis.map(entry => entry.detail)))
-    check('真实帧里的推理增量变成思考',
-      out.some(entry => entry.kind === 'thought' && entry.detail.includes('台账')))
-    check('模型开始与结束各有记录',
-      out.filter(entry => entry.kind === 'other').length >= 2,
+    check('每一帧都至少产出一行', frames.every(frame => rawEntriesFromFrame(frame).length >= 1,
+      JSON.stringify(frames.filter(frame => rawEntriesFromFrame(frame).length === 0))))
+    check('帧总数与行数一致（不合并、不丢弃）', out.length === frames.length,
+      `${out.length} rows for ${frames.length} frames`)
+
+    // A block-end row is an analysis too; the two deltas are the rows under test here.
+    const textRows = out.filter(entry => entry.kind === 'analysis').slice(0, 2)
+    check('两个文本增量各自成行', textRows.length === 2,
+      JSON.stringify(textRows.map(entry => entry.title)))
+    check('文本行原样保留内容', textRows.map(entry => entry.title).join('') === '开始对账',
+      JSON.stringify(textRows.map(entry => entry.title)))
+    check('思考增量单独成行',
+      out.some(entry => entry.kind === 'thought' && entry.title === '先看口径'))
+    check('工具参数流入也有行',
+      out.some(entry => entry.kind === 'tool' && entry.title.includes('pwsh')),
+      JSON.stringify(out.filter(entry => entry.kind === 'tool').map(entry => entry.title)))
+    check('开始与结束都有行', out.filter(entry => entry.kind === 'other').length >= 3,
       String(out.filter(entry => entry.kind === 'other').length))
-    check('工具调用的半截参数不单独出行',
-      out.every(entry => !String(entry.detail ?? '').includes('{"path"')),
-      '半截 JSON 被当成了一条')
 
-    // Text buffered under the flush threshold must still arrive when the turn ends.
-    const shortOut = []
-    const shortFold = createStreamFold({ onEntry: entry => shortOut.push(entry) })
-    shortFold.push({ type: 'chunk', chunk: { type: 'text-delta', text: '短' } })
-    check('未达阈值的文本先不出行', shortOut.length === 0, String(shortOut.length))
-    shortFold.flush()
-    check('结束时会冲出缓冲', shortOut.length === 1 && shortOut[0].detail === '短')
+    // Nothing may be buffered: a row per frame is what makes the stream visible.
+    const immediate = []
+    const live = createStreamFold({ onEntry: entry => immediate.push(entry) })
+    live.push({ type: 'chunk', chunk: { type: 'text-delta', text: '一' } })
+    check('增量到达即出行，不需要等 flush', immediate.length === 1, String(immediate.length))
 
-    // Deltas delivered, then block-end: the paragraph must not appear twice.
-    const twiceOut = []
-    const twiceFold = createStreamFold({ onEntry: entry => twiceOut.push(entry) })
-    twiceFold.push({ type: 'chunk', chunk: { type: 'text-delta', text: '甲乙' } })
-    twiceFold.push({ type: 'chunk', chunk: { type: 'block-end', block: { type: 'text', text: '甲乙' } } })
-    check('增量已发的文本不会因 block-end 再出现一次',
-      twiceOut.filter(entry => entry.kind === 'analysis').length === 1,
-      String(twiceOut.filter(entry => entry.kind === 'analysis').length))
-
-    // No deltas, only the assembled block: it must still be shown.
-    const blockOnly = []
-    const blockFold = createStreamFold({ onEntry: entry => blockOnly.push(entry) })
-    blockFold.push({ type: 'chunk', chunk: { type: 'block-end', block: { type: 'text', text: '只有终稿' } } })
-    check('只有 block-end 时也要显示文本',
-      blockOnly.length === 1 && blockOnly[0].detail === '只有终稿', JSON.stringify(blockOnly))
-
-    // An unknown frame is recorded, never silently dropped.
-    const unknownOut = []
-    const unknownFold = createStreamFold({ onEntry: entry => unknownOut.push(entry) })
-    unknownFold.push({ type: 'mystery', payload: 1 })
-    check('未识别的帧被记为一条而不是丢弃',
-      unknownOut.length === 1 && unknownOut[0].title.includes('未识别'),
-      JSON.stringify(unknownOut.map(entry => entry.title)))
-    check('空帧不抛错',
-      createStreamFold({ onEntry: () => {} }).push(null) === undefined)
+    // Unknown shapes are recorded, never dropped.
+    const unknown = rawEntriesFromFrame({ type: 'mystery', payload: 1 })
+    check('未识别的帧被记为一条', unknown.length === 1 && unknown[0].title.includes('未识别'),
+      JSON.stringify(unknown.map(entry => entry.title)))
+    check('空帧不产出也不抛错',
+      rawEntriesFromFrame(null).length === 0 && rawEntriesFromFrame(undefined).length === 0)
+    check('空文本增量仍留一行，便于看出有活动',
+      rawEntriesFromFrame({ type: 'chunk', chunk: { type: 'text-delta', text: '' } }).length === 1)
   }
 
   // --- 5b. tool calls become commands, writes and searches --------------
@@ -244,13 +235,17 @@ try {
   // (asserted in section 7) and the listener guessed the frame shape. Both are locked here.
   {
     const executor = readFileSync(new URL('../lib/executor.js', import.meta.url), 'utf8')
-    check('执行器订阅了助手流', executor.includes("ctx.on('agent/assistant-stream'"))
-    check('执行器订阅了工具结果', executor.includes("ctx.on('tools/result'"))
+    check('执行器订阅了助手流', executor.includes("'agent/assistant-stream'"))
+    check('执行器订阅了工具结果', executor.includes("'tools/result'"))
     check('执行器用折叠器而不是自己猜帧形状',
       executor.includes('createStreamFold') && executor.includes("entriesFromFrame") === false,
       '仍在用 entriesFromFrame 直接猜')
+    check('订阅优先挂在 agent 自己的上下文上',
+      /subscribe\(agent\.ctx, 'agent\/assistant-stream'/.test(executor))
     check('工具行按 agent 过滤，不会记到别的任务上',
-      /exec\.agent !== agent[\s\S]{0,80}return/.test(executor))
+      /exec\?\.agent !== undefined && exec\.agent !== agent[\s\S]{0,40}return/.test(executor))
+    check('订阅失败会写进流而不是静默',
+      executor.includes('无法订阅') && executor.includes('订阅'))
     check('结束时注销订阅，避免泄漏', executor.includes('for (const off of detach)'))
     check('结束时冲出缓冲的文本', executor.includes('streamFoldFlush'))
   }
@@ -293,6 +288,30 @@ try {
     check('滚动状态只在变化时更新', text.includes('if (nearBottom !== pinned) setPinned(nearBottom)'))
   }
 
+  // --- 8b. the run feed must actually be wired ------------------------
+  //
+  // The real defect behind "two rows that never change": `service` did not pass `onFeed` to
+  // the executor at all, so the executor's whole subscription block was skipped in silence.
+  // Nothing in the product, the logs or the feed said so. A wiring assertion is cheap; two
+  // rounds of "it still shows two rows" were not.
+  {
+    const service = readFileSync(new URL('../lib/service.js', import.meta.url), 'utf8')
+    const executor = readFileSync(new URL('../lib/executor.js', import.meta.url), 'utf8')
+
+    check('service 把 onFeed 传给了执行器',
+      /runExecutor\(\{[\s\S]{0,600}onFeed: entry => this\.feed\(/.test(service),
+      'runExecutor 调用里没有 onFeed')
+    check('执行器的 onFeed 是可选参数',
+      /async function runStageExecutor\(\{[\s\S]{0,400}onFeed = null/.test(executor),
+      'runStageExecutor 没有声明 onFeed')
+    check('没有 onFeed 时执行器会告警而不是静默',
+      executor.includes('run feed not wired') || executor.includes('onFeed missing'))
+    check('助手流订阅挂在 agent 自己的上下文上',
+      /subscribe\(agent\.ctx, 'agent\/assistant-stream'/.test(executor))
+    check('订阅失败会写进流',
+      executor.includes('无法订阅') || executor.includes('订阅'))
+  }
+
   // --- 7. the Client actually uses them -------------------------------
   {
     const text = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
@@ -307,8 +326,8 @@ try {
     check('自动跳转用的是同一个规则函数',
       text.includes('function pickRunStage(') && text.includes('pickRunStage(detail.stages)'))
     check('自动跳转只在有目标时生效', /if \(autoStageIndex === null\) return/.test(text))
-    check('折叠：详情默认收起（初始为空集合，按需展开）',
-      text.includes('const [expanded, setExpanded] = useState(() => new Set())'))
+    check('行内直接显示内容，不再折叠',
+      text.includes("className: 'rw-feed-detail'") && text.includes('setExpanded') === false)
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })

@@ -42,7 +42,9 @@ export const FEED_KINDS = {
 }
 
 /** Cap per task: a long run must not grow the buffer without bound. */
-const MAX_ENTRIES = 600
+// Raw streaming means roughly 1,500 rows per minute, so the cap has to be generous; the UI
+// keeps a smaller window than this and says how much it dropped.
+const MAX_ENTRIES = 5000
 const MAX_DETAIL = 4000
 /** Two identical rows this close together are the same event recorded twice. */
 const DEDUPE_MS = 3000
@@ -181,11 +183,106 @@ export function feedBufferCount() {
 // ---------------------------------------------------------------- frames
 
 /**
- * Which feed kind a tool's arguments imply.
+ * One frame in, zero or more rows out — no accumulation.
  *
- * The tool NAME says what family it belongs to; the arguments supply the line's subject.
- * Split out so the classification is testable without an agent.
+ * The first version folded the deltas (one row per paragraph) on the theory that a token per
+ * row is noise. Two things were wrong with that: it hid the streaming, and it made an empty
+ * feed indistinguishable from a stalled one. The user asked to see the stream, so every
+ * delta becomes its own row, verbatim.
  */
+export function rawEntriesFromFrame(frame, { at = null } = {}) {
+  const stamp = at ?? nowIso()
+  if (frame === null || typeof frame !== 'object') return []
+  const type = String(frame.type ?? '')
+
+  if (type === 'start') {
+    return [{ at: stamp, kind: 'other', level: 'muted', title: '模型开始生成', detail: '' }]
+  }
+  if (type === 'end') {
+    return [{ at: stamp, kind: 'other', level: 'muted', title: '模型结束本次生成', detail: '' }]
+  }
+  if (type !== 'chunk') {
+    // Recorded, not dropped: an unfamiliar shape must look different from "nothing happened".
+    return [{
+      at: stamp,
+      kind: 'other',
+      level: 'muted',
+      title: `未识别的帧：${type || '(无类型)'}`,
+      detail: safeJson(frame),
+    }]
+  }
+
+  const chunk = frame.chunk ?? {}
+  const chunkType = String(chunk.type ?? '')
+  if (chunkType === 'text-delta') {
+    const text = String(chunk.text ?? '')
+    return [{ at: stamp, kind: 'analysis', level: 'info', title: text === '' ? '(空文本增量)' : text, detail: text }]
+  }
+  if (chunkType === 'reasoning-delta') {
+    const text = String(chunk.text ?? '')
+    return [{ at: stamp, kind: 'thought', level: 'muted', title: text === '' ? '(空思考增量)' : text, detail: text }]
+  }
+  if (chunkType === 'tool-call-delta') {
+    const name = String(chunk.name ?? '')
+    const partial = String(chunk.argumentsDelta ?? '')
+    return [{
+      at: stamp,
+      kind: 'tool',
+      level: 'info',
+      title: `工具参数流入：${name === '' ? String(chunk.id ?? '工具') : name} ${partial.slice(0, 120)}`,
+      detail: partial,
+    }]
+  }
+  if (chunkType === 'block-start') {
+    return [{ at: stamp, kind: 'other', level: 'muted', title: `内容块开始：${String(chunk.blockType ?? '')}`, detail: '' }]
+  }
+  if (chunkType === 'block-end') {
+    const block = chunk.block ?? {}
+    const blockType = String(block.type ?? '')
+    const text = typeof block.text === 'string' ? block.text : ''
+    return [{
+      at: stamp,
+      kind: blockType === 'text' && text !== '' ? 'analysis' : 'other',
+      level: 'muted',
+      title: `内容块结束：${blockType}${text === '' ? '' : ` · ${text.slice(0, 160)}`}`,
+      detail: text === '' ? safeJson(block) : text,
+    }]
+  }
+  if (chunkType === 'usage') {
+    return [{ at: stamp, kind: 'other', level: 'muted', title: '用量', detail: safeJson(chunk.usage ?? {}) }]
+  }
+  if (chunkType === 'finish') {
+    const reason = chunk.reason?.kind ?? chunk.reason ?? ''
+    return [{ at: stamp, kind: 'other', level: 'muted', title: `生成结束：${String(reason)}`, detail: safeJson(chunk.reason ?? {}) }]
+  }
+  return [{ at: stamp, kind: 'other', level: 'muted', title: `未识别的增量：${chunkType || '(无类型)'}`, detail: safeJson(chunk) }]
+}
+
+function safeJson(value) {
+  try {
+    return JSON.stringify(value, null, 2).slice(0, MAX_DETAIL)
+  } catch {
+    return String(value).slice(0, MAX_DETAIL)
+  }
+}
+
+/**
+ * Keep the old entry point, but with the new behaviour: each frame is forwarded immediately.
+ *
+ * `createStreamFold` is still the name the executor uses, so the call site does not have to
+ * know whether the feed folds or streams — and a future change of mind happens in one place.
+ */
+export function createStreamFold({ onEntry } = {}) {
+  return {
+    push(frame) {
+      if (typeof onEntry !== 'function') return
+      for (const entry of rawEntriesFromFrame(frame)) onEntry(entry)
+    },
+    flush() { /* nothing is buffered, so there is nothing to release */ },
+  }
+}
+
+/** Which feed kind a tool's arguments imply. */
 export function classifyTool(name) {
   const key = String(name ?? '').toLowerCase()
   if (key === 'pwsh' || key === 'bash' || key === 'shell' || key === 'terminal') return 'command'
@@ -213,10 +310,10 @@ function toolSubject(name, args) {
 }
 
 /**
- * One tool call, as a feed entry.
+ * One finished tool call, as a feed entry.
  *
- * `ok` is deliberately tri-state: `undefined` means the caller does not know the outcome,
- * and the row then says nothing rather than claiming success.
+ * `ok` is tri-state: `undefined` means the caller does not know the outcome, and the row
+ * then says nothing rather than claiming success.
  */
 export function entryFromTool({ name, arguments: args, ok } = {}) {
   const kind = classifyTool(name)
@@ -228,119 +325,16 @@ export function entryFromTool({ name, arguments: args, ok } = {}) {
   else if (kind === 'search') title = `检索：${subject || String(name)}`
   else title = `工具：${String(name ?? '')}${subject === '' ? '' : ` ${subject}`}`
 
-  let detail = ''
-  try {
-    detail = args === undefined ? '' : JSON.stringify(args, null, 2).slice(0, MAX_DETAIL)
-  } catch {
-    detail = String(args).slice(0, MAX_DETAIL)
-  }
   return {
     kind,
     title,
-    detail,
+    detail: args === undefined ? '' : safeJson(args),
     level: ok === false ? 'error' : FEED_KINDS[kind],
   }
 }
 
-/**
- * Fold assistant-stream frames into feed entries.
- *
- * The frame DSH publishes is `{ type: 'start' | 'chunk' | 'end', chunk }`, and the deltas
- * live in `chunk` (`text-delta`, `reasoning-delta`, `tool-call-delta`, `block-end`, …).
- * The first version of this file guessed at `frame.type === 'text-delta'`, which never
- * matched — so the feed showed the runner's bookkeeping and none of the agent's work.
- *
- * Text and reasoning arrive one token at a time, so they are accumulated and emitted on
- * `block-end`, or once the buffer is long enough that waiting would look frozen.
- */
-export function createStreamFold({ onEntry, now = () => nowIso(), flushAt = 400 } = {}) {
-  let text = ''
-  let reasoning = ''
-  // Whether the current block delivered its text as deltas. If it did, `block-end` must not
-  // emit the assembled text again — the same paragraph would appear twice.
-  let sawTextDelta = false
-  const emit = entry => {
-    if (typeof onEntry === 'function' && entry !== null) onEntry({ at: now(), ...entry })
-  }
-  const flushText = () => {
-    const value = text.trim()
-    text = ''
-    if (value === '') return
-    emit({ kind: 'analysis', title: value.split('\n')[0].slice(0, 160), detail: value })
-  }
-  const flushReasoning = () => {
-    const value = reasoning.trim()
-    reasoning = ''
-    if (value === '') return
-    emit({ kind: 'thought', title: '思考', detail: value })
-  }
-  return {
-    /** Feed one published frame. Unknown shapes are recorded, never dropped. */
-    push(frame) {
-      if (frame === null || typeof frame !== 'object') return
-      const type = String(frame.type ?? '')
-      if (type === 'start') { emit({ kind: 'other', title: '模型开始生成', level: 'muted' }); return }
-      if (type === 'end') { flushText(); flushReasoning(); return }
-      if (type !== 'chunk') {
-        emit({ kind: 'other', title: `未识别的帧：${type || '(无类型)'}`, level: 'muted' })
-        return
-      }
-      const chunk = frame.chunk ?? {}
-      const chunkType = String(chunk.type ?? '')
-      if (chunkType === 'text-delta') {
-        sawTextDelta = true
-        text += String(chunk.text ?? '')
-        if (text.length >= flushAt) flushText()
-        return
-      }
-      if (chunkType === 'reasoning-delta') {
-        reasoning += String(chunk.text ?? '')
-        if (reasoning.length >= flushAt) flushReasoning()
-        return
-      }
-      if (chunkType === 'tool-call-delta') {
-        // The arguments are still streaming; `tools/result` reports the finished call.
-        return
-      }
-      if (chunkType === 'block-end') {
-        flushText()
-        flushReasoning()
-        const block = chunk.block ?? {}
-        const blockType = String(block.type ?? '')
-        const delivered = sawTextDelta
-        sawTextDelta = false
-        if (blockType === 'text' && delivered !== true && typeof block.text === 'string' && block.text.trim() !== '') {
-          // A text block whose deltas were not delivered still has its final text.
-          const value = block.text.trim()
-          if (value !== '') emit({ kind: 'analysis', title: value.split('\n')[0].slice(0, 160), detail: value })
-        } else if (blockType !== '' && blockType !== 'text') {
-          emit({ kind: 'other', title: `内容块：${blockType}`, level: 'muted' })
-        }
-        return
-      }
-      if (chunkType === 'finish') {
-        flushText()
-        flushReasoning()
-        const reason = chunk.reason?.kind ?? chunk.reason ?? ''
-        emit({ kind: 'other', title: `模型结束：${String(reason)}`, level: 'muted' })
-        return
-      }
-      if (chunkType === 'block-start' || chunkType === 'usage') return
-      emit({ kind: 'other', title: `未识别的增量：${chunkType || '(无类型)'}`, level: 'muted' })
-    },
-    /** Called when the turn ends, so a trailing buffer is not lost. */
-    flush() {
-      flushText()
-      flushReasoning()
-    },
-  }
+/** Every frame yields at least one row, so an empty feed really means no frames. */
+export function entriesFromFrame(frame, options = {}) {
+  return rawEntriesFromFrame(frame, options)
 }
 
-/** Backwards-compatible single-frame helper, kept for callers that only need one entry. */
-export function entriesFromFrame(frame, options = {}) {
-  const out = []
-  const fold = createStreamFold({ onEntry: entry => out.push(entry), now: () => options.at ?? nowIso() })
-  fold.push(frame)
-  fold.flush()
-  return out
-}

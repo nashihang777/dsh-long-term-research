@@ -189,42 +189,71 @@ export async function runStageExecutor({
 
   // Stream the agent's own work into the run feed while it runs.
   //
-  // Two sources, because one is not enough: `agent/assistant-stream` carries the model's
-  // text and reasoning, and `tools/result` carries each finished tool call with its
-  // arguments — which is where the commands, file writes and searches come from.
+  // Subscribed on the AGENT's own context, not the plugin's. The previous version listened on
+  // the plugin context with `{ global: true }` and received nothing at all: the feed showed the
+  // runner's bookkeeping and none of the model's output, which is exactly what "two rows that
+  // never change" looks like. A listener inside the agent's scope is the one that certainly
+  // sees its own events.
   //
-  // Passive by construction: both are emit/waterfall events, every listener body is wrapped,
-  // and nothing here is awaited. The run must not slow down because a browser is watching.
+  // The plugin context is kept as a second attempt for `tools/result`, which is emitted by the
+  // tools service rather than by the agent. Every attempt records its own outcome, so a
+  // subscription failure shows up as a line instead of as an empty feed.
   const detach = []
   let streamFoldFlush = null
-  if (typeof onFeed === 'function') {
+  const subscribe = (target, event, handler, label) => {
     try {
-      if (typeof ctx.on === 'function') {
-        const fold = createStreamFold({ onEntry: entry => onFeed(entry) })
-        streamFoldFlush = () => fold.flush()
-        const onFrame = payload => {
-          try {
-            if (payload?.agent !== agent) return
-            fold.push(payload.frame)
-          } catch { /* a malformed frame must never disturb the run */ }
-        }
-        ctx.on('agent/assistant-stream', onFrame, { global: true })
-        detach.push(() => { try { ctx.off?.('agent/assistant-stream', onFrame) } catch { /* gone */ } })
-
-        const onTool = exec => {
-          try {
-            // `exec.agent` is set by the agent loop; without it the row would be attributed
-            // to a different task's run.
-            if (exec?.agent !== undefined && exec.agent !== agent) return
-            if (exec?.agent === undefined) return
-            onFeed(entryFromTool({ name: exec.name, arguments: exec.arguments }))
-          } catch { /* one bad call must not disturb the run */ }
-        }
-        ctx.on('tools/result', onTool, { global: true })
-        detach.push(() => { try { ctx.off?.('tools/result', onTool) } catch { /* gone */ } })
+      if (target === null || target === undefined || typeof target.on !== 'function') {
+        onFeed?.({ kind: 'stop', level: 'warn', title: `无法订阅${label}：${event}（该上下文没有 on）`, detail: '' })
+        return false
       }
-    } catch { /* observability is optional */ }
+      target.on(event, handler)
+      detach.push(() => { try { target.off?.(event, handler) } catch { /* already gone */ } })
+      return true
+    } catch (error) {
+      onFeed?.({ kind: 'stop', level: 'warn', title: `订阅${label}失败：${event}`, detail: String(error?.message ?? error) })
+      return false
+    }
   }
+
+  if (typeof onFeed !== 'function') {
+    // Silence here cost two rounds of debugging: the run looked healthy and the feed looked
+    // stalled. Say it loudly instead.
+    logger?.warn?.('research workbench: run feed not wired (onFeed missing)')
+  }
+
+  if (typeof onFeed === 'function') {
+    const stream = createStreamFold({ onEntry: entry => onFeed(entry) })
+    streamFoldFlush = () => stream.flush()
+
+    // The frame carries `agent` (injected by the loop's dispatcher); match it when present,
+    // and accept when absent, because a namespace mismatch is worse than a stray row.
+    const onFrame = payload => {
+      try {
+        const subject = payload?.agent
+        if (subject !== undefined && subject !== agent) return
+        stream.push(payload?.frame)
+      } catch { /* a malformed frame must never disturb the run */ }
+    }
+    const onFrameBound = payload => onFrame(payload)
+
+    // Try the agent's own scope first; fall back to the plugin context.
+    const viaAgent = subscribe(agent.ctx, 'agent/assistant-stream', onFrameBound, '助手流')
+    if (viaAgent !== true) subscribe(ctx, 'agent/assistant-stream', onFrameBound, '助手流（插件作用域）')
+
+    const onTool = (exec) => {
+      try {
+        // Attribute by agent when the dispatch carries one; otherwise accept, because a tool
+        // row with no attribution is better than a run that shows no tools at all.
+        if (exec?.agent !== undefined && exec.agent !== agent) return
+        onFeed(entryFromTool({ name: exec?.name, arguments: exec?.arguments }))
+      } catch { /* one bad call must not disturb the run */ }
+    }
+    const viaAgentTools = subscribe(agent.ctx, 'tools/result', onTool, '工具结果')
+    if (viaAgentTools !== true) subscribe(ctx, 'tools/result', onTool, '工具结果（插件作用域）')
+
+    onFeed({ kind: 'stage', level: 'muted', title: '已开始接收 Agent 输出', detail: '' })
+  }
+
 
   let stopped = 'timeout'
   try {
