@@ -96,6 +96,9 @@ export function normalizeMark(raw, { blocks, now }) {
   return {
     id: text(raw?.id, 64) || markId(`${blockId}|${kind}|${quote}|${at}|${Math.random()}`),
     blockId,
+    // Which deliverable the block belongs to. Without it, switching the previewed file
+    // would leave existing marks pointing at ids in a document they were never about.
+    file: text(raw?.file, 500),
     blockType: String(block.type ?? ''),
     kind,
     quote,

@@ -1,45 +1,46 @@
 /**
- * Render a .docx into blocks a browser can show and a user can mark.
+ * Render a deliverable into blocks a browser can show and a user can mark.
  *
- * The plugin's deliverable is a Word file, so the debugging pass has to show the Word
+ * The deliverable is a Word file by default, so the debugging pass has to show the Word
  * file as it reads — not a text dump. Rather than port a full OOXML parser, this asks
  * python-docx (already a probed capability, since the export stage writes .docx with it)
- * for the body in document order and turns it into a flat block list:
+ * for the body in document order.
  *
- *   { id, type: 'heading' | 'paragraph' | 'list' | 'table' | 'image' | 'empty', text, cells? }
+ * Formats, because a folder holds more than one:
+ *   docx  — headings, paragraphs, lists, tables with cell ids, image placeholders;
+ *   xlsx  — sheets as tables, one block per cell;
+ *   pdf   — extracted text, one block per paragraph (layout is not markable);
+ *   md/tex/txt — plain text, one block per paragraph;
+ *   doc   — refused with a reason: the old binary format needs a converter this plugin
+ *           does not ship, and guessing would be worse than saying so.
  *
- * Ids are derived from the position in the body (`p12`, `t3`, `t3r0c2`), so they are
- * stable across renders of the same file — a mark that says "paragraph 12" keeps meaning
- * the same paragraph after a reload, and a moved paragraph is detected rather than
- * silently re-pointed.
+ * Ids are derived from the position in the document (`p12`, `t3r0c2`, `s0r1c2`), so they
+ * are stable across renders of the same file — a mark that says "paragraph 12" keeps
+ * meaning the same paragraph after a reload.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { extname } from 'node:path'
 
 /** Parse output cap: a 300-page manual is not a debugging target and would freeze the pane. */
 export const MAX_BLOCKS = 2000
 export const MAX_TEXT = 400_000
+/** Plain text is read directly, so it gets a byte cap instead of a block cap. */
+const MAX_TEXT_BYTES = 8 * 1024 * 1024
 
 const PYTHONS = ['python', 'python3']
 
-/**
- * python-docx walk.
- *
- * `iter_inner_content()` yields paragraphs and tables in document order, which is what
- * makes the rendered page match the file. Each paragraph is classified by its style id:
- * headings carry a level so the pane can show structure, list styles become list items,
- * and a paragraph holding a drawing becomes an image placeholder (the bytes are not
- * needed for marking — only a visible anchor and its caption).
- */
-const PY_SCRIPT = `
+/** Shared preamble: Windows consoles default to GBK, and Chinese text makes print() raise. */
+const PY_HEAD = `
 import json, sys
-# Windows consoles default to GBK here, and a report full of Chinese text makes the
-# final print() raise UnicodeEncodeError. Force UTF-8 on both directions.
 try:
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
 except Exception:
     pass
+`
+
+const PY_DOCX = PY_HEAD + `
 import docx
 from docx.table import Table
 from docx.text.paragraph import Paragraph
@@ -90,30 +91,133 @@ for item in doc.iter_inner_content():
     if not isinstance(item, Paragraph):
         continue
     style = style_of(item)
-    text = (item.text or '').strip()
+    text_value = (item.text or '').strip()
     level = heading_level(style)
     if has_drawing(item):
-        # Keep the caption text if the paragraph mixes an image with a caption.
-        blocks.append({'id': 'p%d' % p_index, 'type': 'image', 'text': text[:400]})
-    elif level > 0 and text:
-        blocks.append({'id': 'p%d' % p_index, 'type': 'heading', 'level': min(level, 6), 'text': text[:2000]})
-    elif text == '':
+        blocks.append({'id': 'p%d' % p_index, 'type': 'image', 'text': text_value[:400]})
+    elif level > 0 and text_value:
+        blocks.append({'id': 'p%d' % p_index, 'type': 'heading', 'level': min(level, 6), 'text': text_value[:2000]})
+    elif text_value == '':
         blocks.append({'id': 'p%d' % p_index, 'type': 'empty', 'text': ''})
     elif is_list(style):
-        blocks.append({'id': 'p%d' % p_index, 'type': 'list', 'text': text[:2000]})
+        blocks.append({'id': 'p%d' % p_index, 'type': 'list', 'text': text_value[:2000]})
     else:
-        blocks.append({'id': 'p%d' % p_index, 'type': 'paragraph', 'text': text[:4000]})
+        blocks.append({'id': 'p%d' % p_index, 'type': 'paragraph', 'text': text_value[:4000]})
     p_index += 1
 
 print(json.dumps({'blocks': blocks}, ensure_ascii=False))
 `
 
-function runPython(script, args) {
+const PY_XLSX = PY_HEAD + `
+import zipfile
+import xml.etree.ElementTree as ET
+
+NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+
+path = sys.argv[1]
+max_cells = int(sys.argv[2])
+
+with zipfile.ZipFile(path) as archive:
+    names = set(archive.namelist())
+
+    shared = []
+    if 'xl/sharedStrings.xml' in names:
+        root = ET.fromstring(archive.read('xl/sharedStrings.xml'))
+        for entry in root.findall(NS + 'si'):
+            text = ''.join(node.text or '' for node in entry.iter(NS + 't'))
+            shared.append(text)
+
+    # Sheet order and display names come from the workbook, not from file numbering.
+    sheets_meta = []
+    if 'xl/workbook.xml' in names:
+        book = ET.fromstring(archive.read('xl/workbook.xml'))
+        rels = {}
+        if 'xl/_rels/workbook.xml.rels' in names:
+            rel_root = ET.fromstring(archive.read('xl/_rels/workbook.xml.rels'))
+            for rel in rel_root:
+                rels[rel.get('Id')] = rel.get('Target') or ''
+        container = book.find(NS + 'sheets')
+        if container is not None:
+            for sheet in container:
+                target = rels.get(sheet.get(REL + 'id'), '')
+                target = target.lstrip('/')
+                if target.startswith('xl/'):
+                    target = target[3:]
+                sheets_meta.append((sheet.get('name') or '', target))
+
+    sheets = []
+    total = 0
+    for index, (name, target) in enumerate(sheets_meta):
+        entry = 'xl/' + target if target else ''
+        if entry not in names:
+            continue
+        root = ET.fromstring(archive.read(entry))
+        rows = []
+        data = root.find(NS + 'sheetData')
+        if data is None:
+            continue
+        for row_index, row in enumerate(data):
+            cells = []
+            for cell in row:
+                reference = cell.get('r') or ''
+                kind = cell.get('t') or ''
+                value = ''
+                if kind == 'inlineStr':
+                    value = ''.join(node.text or '' for node in cell.iter(NS + 't'))
+                else:
+                    raw = cell.find(NS + 'v')
+                    if raw is not None and raw.text is not None:
+                        value = raw.text
+                        if kind == 's':
+                            try:
+                                value = shared[int(value)]
+                            except Exception:
+                                value = ''
+                cells.append({'id': 's%dr%dc%d' % (index, row_index, len(cells)), 'ref': reference, 'text': str(value)[:2000]})
+                total += 1
+            if any(item['text'] != '' for item in cells):
+                rows.append(cells)
+            if total >= max_cells:
+                break
+        if rows:
+            sheets.append({'index': index, 'name': name or ('sheet %d' % (index + 1)), 'rows': rows})
+        if total >= max_cells:
+            break
+
+print(json.dumps({'sheets': sheets}, ensure_ascii=False))
+`
+
+const PY_PDF = PY_HEAD + `
+try:
+    from PyPDF2 import PdfReader
+except Exception as error:
+    print(json.dumps({'error': 'PyPDF2 unavailable: ' + str(error)}))
+    sys.exit(0)
+
+path = sys.argv[1]
+reader = PdfReader(path)
+paragraphs = []
+for page_index, page in enumerate(reader.pages):
+    text = page.extract_text() or ''
+    for chunk in text.split('\\n\\n'):
+        cleaned = ' '.join(chunk.split())
+        if cleaned == '':
+            continue
+        paragraphs.append(cleaned[:4000])
+        if len(paragraphs) >= 2000:
+            break
+    if len(paragraphs) >= 2000:
+        break
+print(json.dumps({'pages': len(reader.pages), 'paragraphs': paragraphs}, ensure_ascii=False))
+`
+
+function runPython(script, args, timeout = 120_000) {
   let lastError = ''
   for (const command of PYTHONS) {
     const result = spawnSync(command, ['-c', script, ...args], {
       encoding: 'utf8',
-      timeout: 120_000,
+      timeout,
       windowsHide: true,
       maxBuffer: 64 * 1024 * 1024,
       // Belt and braces beside the in-script reconfigure: a child that inherits a GBK
@@ -151,47 +255,136 @@ export function blockIndex(blocks) {
   return map
 }
 
-/**
- * Render one file. Returns `{ ok, kind, blocks, text, warning }`.
- *
- * A missing file, an unreadable archive or a missing python-docx all come back as a
- * warning with an empty block list, never as a thrown error: the debugging pane must
- * still open so the user can see why and pick another file.
- */
-export function renderDocx(path, { maxBlocks = MAX_BLOCKS } = {}) {
-  if (typeof path !== 'string' || path.trim() === '') {
-    return { ok: false, kind: 'none', blocks: [], text: '', warning: 'no file given' }
-  }
-  if (!existsSync(path)) {
-    return { ok: false, kind: 'none', blocks: [], text: '', warning: `file not found: ${path}` }
-  }
-  let size = 0
-  try { size = statSync(path).size } catch { size = 0 }
-  if (size === 0) return { ok: false, kind: 'none', blocks: [], text: '', warning: 'empty file' }
-
-  const probed = runPython(PY_SCRIPT, [path, String(maxBlocks)])
-  if (probed.ok !== true) {
-    return {
-      ok: false,
-      kind: 'none',
-      blocks: [],
-      text: '',
-      warning: `cannot render: ${probed.error}`,
+/** Every cell id across sheets, so a spreadsheet mark can be validated too. */
+export function sheetIndex(sheets) {
+  const map = new Map()
+  for (const sheet of Array.isArray(sheets) ? sheets : []) {
+    for (const row of Array.isArray(sheet.rows) ? sheet.rows : []) {
+      for (const cell of Array.isArray(row) ? row : []) {
+        if (cell !== null && typeof cell === 'object') map.set(String(cell.id ?? ''), { ...cell, type: 'cell' })
+      }
     }
   }
-  const blocks = Array.isArray(probed.data?.blocks) ? probed.data.blocks : []
+  return map
+}
+
+/** Split plain text into paragraph blocks, keeping ids positional. */
+function textBlocks(text) {
+  const blocks = []
+  for (const chunk of String(text).split(/\r?\n\s*\r?\n/)) {
+    const cleaned = chunk.replace(/\r/g, '').trim()
+    if (cleaned === '') continue
+    blocks.push({ id: `p${blocks.length}`, type: 'paragraph', text: cleaned.slice(0, 4000) })
+    if (blocks.length >= MAX_BLOCKS) break
+  }
+  return blocks
+}
+
+const failure = (path, warning) => ({ ok: false, kind: 'none', blocks: [], sheets: [], text: '', warning, path })
+
+/**
+ * Render one file. Returns `{ ok, kind, blocks, sheets, text, warning }`.
+ *
+ * A missing file, an unreadable archive or a missing python module all come back as a
+ * warning with an empty result, never as a thrown error: the pane must still open so the
+ * user can see why and pick another file.
+ */
+export function renderDocument(path, { maxBlocks = MAX_BLOCKS } = {}) {
+  if (typeof path !== 'string' || path.trim() === '') return failure(path, 'no file given')
+  if (!existsSync(path)) return failure(path, `file not found: ${path}`)
+  let size = 0
+  try { size = statSync(path).size } catch { size = 0 }
+  if (size === 0) return failure(path, 'empty file')
+
+  const ext = extname(path).slice(1).toLowerCase()
+
+  if (ext === 'docx') {
+    const probed = runPython(PY_DOCX, [path, String(maxBlocks)])
+    if (probed.ok !== true) return failure(path, `cannot render: ${probed.error}`)
+    const blocks = Array.isArray(probed.data?.blocks) ? probed.data.blocks : []
+    return {
+      ok: true,
+      kind: 'docx',
+      blocks,
+      sheets: [],
+      text: textOfBlocks(blocks),
+      blocksTruncated: blocks.length >= maxBlocks,
+      warning: null,
+      path,
+    }
+  }
+
+  if (ext === 'xlsx' || ext === 'xlsm') {
+    const probed = runPython(PY_XLSX, [path, String(maxBlocks)])
+    if (probed.ok !== true) return failure(path, `cannot render: ${probed.error}`)
+    const sheets = Array.isArray(probed.data?.sheets) ? probed.data.sheets : []
+    return {
+      ok: true,
+      kind: 'xlsx',
+      blocks: [],
+      sheets,
+      text: sheets.map(sheet => sheet.rows.map(row => row.map(cell => cell.text).join(' | ')).join('\n')).join('\n\n'),
+      warning: null,
+      path,
+    }
+  }
+
+  if (ext === 'pdf') {
+    const probed = runPython(PY_PDF, [path])
+    if (probed.ok !== true) return failure(path, `cannot render: ${probed.error}`)
+    if (typeof probed.data?.error === 'string') return failure(path, probed.data.error)
+    const paragraphs = Array.isArray(probed.data?.paragraphs) ? probed.data.paragraphs : []
+    const blocks = paragraphs.map((text, index) => ({ id: `p${index}`, type: 'paragraph', text }))
+    return {
+      ok: blocks.length > 0,
+      kind: 'pdf',
+      blocks,
+      sheets: [],
+      text: paragraphs.join('\n\n'),
+      // Layout cannot survive text extraction, so a mark on a PDF points at a paragraph
+      // rather than a position on a page. Saying so avoids a surprise.
+      warning: blocks.length === 0
+        ? 'this PDF has no extractable text (a scan needs OCR, which this pane does not do)'
+        : null,
+      path,
+    }
+  }
+
+  if (['md', 'markdown', 'tex', 'txt', 'log', 'csv', 'json'].includes(ext)) {
+    if (size > MAX_TEXT_BYTES) return failure(path, `text file too large: ${Math.round(size / 1024 / 1024)} MB`)
+    let text = ''
+    try { text = readFileSync(path, 'utf8') } catch (error) { return failure(path, String(error?.message ?? error)) }
+    const blocks = textBlocks(text)
+    return {
+      ok: blocks.length > 0,
+      kind: 'text',
+      blocks,
+      sheets: [],
+      text: text.slice(0, MAX_TEXT),
+      warning: blocks.length === 0 ? 'the file is empty' : null,
+      path,
+    }
+  }
+
+  if (ext === 'doc') {
+    // Said plainly rather than shown as an empty pane: the old binary Word format needs a
+    // converter (LibreOffice, pandoc) that this plugin does not ship.
+    return failure(path, 'the legacy .doc format cannot be rendered here; export or save it as .docx first')
+  }
+
+  return failure(path, `no renderer for .${ext}`)
+}
+
+function textOfBlocks(blocks) {
   const text = blocks
     .map(block => (block.type === 'table'
       ? (block.rows ?? []).map(row => row.map(cell => cell.text).join(' | ')).join('\n')
       : String(block.text ?? '')))
     .join('\n')
-  return {
-    ok: true,
-    kind: 'docx',
-    blocks,
-    text: text.slice(0, MAX_TEXT),
-    textTruncated: text.length > MAX_TEXT,
-    blocksTruncated: blocks.length >= maxBlocks,
-    warning: null,
-  }
+  return text.slice(0, MAX_TEXT)
+}
+
+/** Kept for callers that only handle Word documents. */
+export function renderDocx(path, options = {}) {
+  return renderDocument(path, options)
 }

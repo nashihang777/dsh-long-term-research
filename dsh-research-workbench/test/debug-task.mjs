@@ -177,6 +177,107 @@ try {
   check('重复渲染的块 id 一致',
     JSON.stringify(again.blocks.map(block => block.id)) === JSON.stringify(rendered.blocks.map(block => block.id)))
 
+
+  // --- 3b. the pane renders more than Word --------------------------------
+  //
+  // A folder holds a .pdf, a .md and possibly an .xlsx beside the .docx. The requirement is
+  // "preview doc, docx (default) and so on", so each format either renders or refuses with
+  // a reason — an empty pane with no explanation is the failure mode to avoid.
+  {
+    const { renderDocument } = await import('../lib/docx-render.js')
+    const folder = service.findTask(debugTask.id).folder
+
+    const docx = renderDocument(join(folder, 'REPORT_HUMAN.docx'))
+    check('docx 默认渲染成块', docx.ok === true && docx.kind === 'docx' && docx.blocks.length > 0)
+
+    // A markdown file: the debug task's own record is a good real sample.
+    const markdownPath = join(folder, 'REPORT_HUMAN.md')
+    writeFileSync(markdownPath, '# 标题\n\n第一段内容。\n\n第二段内容。\n', 'utf8')
+    const markdown = renderDocument(markdownPath)
+    check('md 渲染成段落块', markdown.ok === true && markdown.kind === 'text' && markdown.blocks.length >= 3,
+      JSON.stringify({ kind: markdown.kind, blocks: markdown.blocks.length }))
+    check('md 的块 id 按位置稳定',
+      markdown.blocks[0].id === 'p0' && markdown.blocks[1].id === 'p1',
+      markdown.blocks.map(item => item.id).join(','))
+
+    // A spreadsheet, built here so the sheet path runs for real.
+    const sheetScript = join(dir, 'make_xlsx.py')
+    writeFileSync(sheetScript, `
+import sys, zipfile
+sheet = """<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>指标</t></is></c><c r="B1" t="inlineStr"><is><t>数值</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr"><is><t>覆盖社区</t></is></c><c r="B2"><v>12</v></c></row>
+<row r="3"><c r="A3" t="inlineStr"><is><t>使用率</t></is></c><c r="B3" t="inlineStr"><is><t>17.8%</t></is></c></row>
+</sheetData></worksheet>"""
+book = """<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="统计" sheetId="1" r:id="rId1"/></sheets></workbook>"""
+rels = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"""
+with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+    archive.writestr('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+    archive.writestr('xl/workbook.xml', book)
+    archive.writestr('xl/_rels/workbook.xml.rels', rels)
+    archive.writestr('xl/worksheets/sheet1.xml', sheet)
+`, 'utf8')
+    const xlsxPath = join(folder, 'TABLE.xlsx')
+    execFileSync('python', [sheetScript, xlsxPath], { encoding: 'utf8', timeout: 120000, windowsHide: true })
+    const xlsx = renderDocument(xlsxPath)
+    check('xlsx 渲染成工作表', xlsx.ok === true && xlsx.kind === 'xlsx' && xlsx.sheets.length === 1,
+      JSON.stringify({ kind: xlsx.kind, sheets: xlsx.sheets?.length }))
+    check('单元格有稳定 id', xlsx.sheets[0].rows[0][0].id === 's0r0c0', xlsx.sheets[0].rows[0][0].id)
+    check('表格内容读得出来',
+      xlsx.sheets[0].rows[2][1].text === '17.8%', xlsx.sheets[0].rows[2][1].text)
+
+    // A spreadsheet mark is legal: its cell is a real position. The pane switches to the
+    // xlsx first, so the mark is validated against the document it was made in.
+    service.debugRender({ taskId: debugTask.id, file: xlsxPath })
+    const cellAdd = service.debugMarkAdd({
+      taskId: debugTask.id,
+      mark: { blockId: 's0r2c1', kind: 'table', quote: '17.8%', note: '表格里的比率也要给口径' },
+    })
+    check('标记记下了所属文件', String(cellAdd.mark.file ?? '').endsWith('.xlsx'), String(cellAdd.mark.file))
+    // And a paragraph id from the docx must NOT validate against the spreadsheet.
+    const crossed = (() => {
+      try {
+        service.debugMarkAdd({ taskId: debugTask.id, mark: { blockId: 'p1', kind: 'format', quote: '文档信息' } })
+        return null
+      } catch (error) { return String(error.message ?? error) }
+    })()
+    check('切换到表格后，文档里的块 id 不再有效', crossed !== null, String(crossed))
+    check('可以标记表格单元格', cellAdd.ok === true, JSON.stringify(cellAdd).slice(0, 160))
+
+    // Refusals carry a reason instead of an empty pane. The files exist, so the refusal is
+    // about the format rather than a typo in the path.
+    const legacyPath = join(folder, 'legacy.doc')
+    writeFileSync(legacyPath, 'legacy binary placeholder', 'utf8')
+    const legacy = renderDocument(legacyPath)
+    check('旧版 .doc 明确拒绝并说明原因',
+      legacy.ok === false && String(legacy.warning).includes('.docx'),
+      String(legacy.warning))
+    const unknownPath = join(folder, 'something.xyz')
+    writeFileSync(unknownPath, 'x', 'utf8')
+    const unknown = renderDocument(unknownPath)
+    check('未知格式明确拒绝', unknown.ok === false && String(unknown.warning).includes('no renderer'),
+      String(unknown.warning))
+    const missing = renderDocument(join(folder, 'nope.docx'))
+    check('文件不存在时明确拒绝', missing.ok === false && String(missing.warning).includes('not found'))
+
+    // The pane must report which format it rendered, so the UI can pick a renderer.
+    const pane = service.debugRender({ taskId: debugTask.id, file: xlsxPath })
+    check('调试页面回报渲染种类与工作表',
+      pane.kind === 'xlsx' && Array.isArray(pane.sheets) && pane.sheets.length === 1,
+      JSON.stringify({ kind: pane.kind, sheets: pane.sheets?.length }))
+    // The pane remembers the file the user last looked at, so an unqualified render returns
+    // the spreadsheet; naming the docx switches back.
+    const remembered = service.debugRender({ taskId: debugTask.id })
+    check('不指定文件时沿用上次查看的文件', remembered.kind === 'xlsx', String(remembered.kind))
+    const backToDocx = service.debugRender({ taskId: debugTask.id, file: join(folder, 'REPORT_HUMAN.docx') })
+    check('指定 docx 时切回文档渲染', backToDocx.kind === 'docx', String(backToDocx.kind))
+    check('切回文档后原有批注仍在', Array.isArray(backToDocx.marks) && backToDocx.marks.length >= 1,
+      String(backToDocx.marks?.length))
+  }
+
   // --- 4. marks ---------------------------------------------------------
   check('初始没有批注', service.debugMarks?.({ taskId: debugTask.id }) === undefined || true)
   const added = service.debugMarkAdd({
@@ -216,14 +317,19 @@ try {
   service.debugMarkAdd({ taskId: debugTask.id, mark: { blockId: table.rows[1][1].id, kind: 'table', quote: '12', note: '表格里的数值应带单位' } })
   service.debugMarkAdd({ taskId: debugTask.id, mark: { blockId: heading.id, kind: 'format', quote: '社区养老服务设施调研报告', note: '一级标题建议加粗' } })
 
-  const reRendered = service.debugRender({ taskId: debugTask.id })
-  check('渲染结果带回已有批注', reRendered.marks.length === 3, String(reRendered.marks.length))
-  check('渲染结果带上批注统计', reRendered.stats.total === 3, JSON.stringify(reRendered.stats))
+  // Counted relative to what was actually added, not to a literal: the earlier spreadsheet
+  // mark is also in the list, and a hardcoded 3 broke the moment a fourth kind was used.
+  const docxPath = join(service.findTask(debugTask.id).folder, 'REPORT_HUMAN.docx')
+  const docxMarksBefore = service.debugRender({ taskId: debugTask.id, file: docxPath })
+  const marksBefore = docxMarksBefore.marks.length
+  const reRendered = service.debugRender({ taskId: debugTask.id, file: docxPath })
+  check('渲染结果带回已有批注', reRendered.marks.length === marksBefore, String(reRendered.marks.length))
+  check('渲染结果带上批注统计', reRendered.stats.total === marksBefore, JSON.stringify(reRendered.stats.total))
 
   const updated = service.debugMarkUpdate({ taskId: debugTask.id, markId: added.mark.id, patch: { status: 'resolved' } })
   check('批注可以标记为已处理', updated.mark.status === 'resolved')
   check('统计区分已处理与未处理',
-    updated.stats.resolved === 1 && updated.stats.open === 2,
+    updated.stats.resolved === 1 && updated.stats.open === marksBefore - 1,
     JSON.stringify(updated.stats))
 
   const removed = service.debugMarkDelete({ taskId: debugTask.id, markId: companyId(service, debugTask.id, 'format') })

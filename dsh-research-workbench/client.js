@@ -352,6 +352,8 @@ window.__ModuleLoader__.load({
       .rw-mark-row { border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; padding: 8px 10px; cursor: pointer; }
       .rw-mark-row[data-active="1"] { border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 1px var(--dsw-alias-brand-primary) inset; }
       .rw-mark-row[data-status="resolved"] { opacity: 0.62; }
+      /* A block revealed from the review column keeps an outline long enough to find. */
+      .rw-doc-block[data-revealed="1"] { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; border-radius: 4px; }
       .rw-kv { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 10px 14px; align-items: start; }
       .rw-kv > .rw-label { padding-top: 3px; }
       @media (max-width: 1020px) { .rw-split { grid-template-columns: minmax(0, 1fr); } .rw-kv { grid-template-columns: minmax(0, 1fr); } }
@@ -2183,6 +2185,7 @@ window.__ModuleLoader__.load({
       const renderCell = (cell, isHeader) => h('td', { key: cell.id },
         h('span', {
           className: 'rw-doc-block',
+          'data-block-id': cell.id,
           'data-marked': marksFor(cell.id).length > 0 ? '1' : '0',
           onMouseUp: () => capture({ id: cell.id, text: cell.text, type: 'table' }),
         }, renderMarkedText(cell.text, marksFor(cell.id), selectedMarkId, onSelectMark)))
@@ -2202,6 +2205,7 @@ window.__ModuleLoader__.load({
           return h('div', {
             key: block.id,
             className: 'rw-doc-img rw-doc-block',
+            'data-block-id': block.id,
             'data-marked': marksFor(block.id).length > 0 ? '1' : '0',
             onMouseUp: () => capture(block),
           }, `[图片] ${block.text === '' ? T('mark.imageNoCaption') : block.text}`)
@@ -2209,12 +2213,27 @@ window.__ModuleLoader__.load({
         return h('div', {
           key: block.id,
           className: `${className} rw-doc-block`,
+          'data-block-id': block.id,
           'data-marked': marksFor(block.id).length > 0 ? '1' : '0',
           onMouseUp: () => capture(block),
         }, renderMarkedText(block.text, marksFor(block.id), selectedMarkId, onSelectMark))
       }
 
+      // A spreadsheet has no paragraphs: its content lives in sheets, one table each.
+      const renderSheet = sheet => h('div', { key: `s${sheet.index}`, style: { marginBottom: 12 } },
+        h('div', { className: 'rw-label' }, sheet.name),
+        h('table', { className: 'rw-doc-table' },
+          h('tbody', null, (sheet.rows ?? []).map((row, rowIndex) => h('tr', { key: `s${sheet.index}-r${rowIndex}` },
+            row.map((cell, cellIndex) => h('td', { key: cell.id },
+              h('span', {
+                className: 'rw-doc-block',
+                'data-block-id': cell.id,
+                'data-marked': marksFor(cell.id).length > 0 ? '1' : '0',
+                onMouseUp: () => capture({ id: cell.id, text: cell.text, type: 'cell' }),
+              }, renderMarkedText(cell.text, marksFor(cell.id), selectedMarkId, onSelectMark)))))))))
+
       const files = Array.isArray(state?.files) ? state.files : []
+      const sheets = Array.isArray(state?.sheets) ? state.sheets : []
       return h('div', { className: 'rw-card' },
         h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
           h('span', { className: 'rw-name', style: { fontWeight: 600 } }, T('debug.docTitle')),
@@ -2248,9 +2267,9 @@ window.__ModuleLoader__.load({
         state?.warning === null || state?.warning === undefined
           ? null
           : h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginBottom: 8 } }, state.warning),
-        h('div', { className: 'rw-doc' }, blocks.length === 0
+        h('div', { className: 'rw-doc' }, blocks.length === 0 && sheets.length === 0
           ? h('div', { className: 'rw-hint' }, T('debug.nothingToRender'))
-          : blocks.map(renderBlock)),
+          : (sheets.length > 0 ? sheets.map(renderSheet) : blocks.map(renderBlock))),
         state?.truncated === true
           ? h('div', { className: 'rw-hint', style: { marginTop: 6 } }, T('debug.truncated'))
           : null)
@@ -2263,9 +2282,32 @@ window.__ModuleLoader__.load({
      * handed over; only the second press creates the self-improvement task, so no model is
      * called before the user has read their own complaints as rules.
      */
+    /** Bring a block into view and flash it, so a mark is findable in a long document. */
+    function revealBlock(blockId) {
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return
+      let node = null
+      try {
+        node = document.querySelector('[data-block-id="' + String(blockId).replace(/"/g, '') + '"]')
+      } catch {
+        node = null
+      }
+      if (node === null || typeof node.scrollIntoView !== 'function') return
+      node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      // A brief outline is the only signal that survives a long scroll: the highlight on
+      // the text itself is easy to miss when the paragraph is dense.
+      node.setAttribute('data-revealed', '1')
+      setTimeout(() => { try { node.removeAttribute('data-revealed') } catch { /* detached */ } }, 1600)
+    }
+
     function DebugReviewPane({ taskId, marks, lessons, selectedMarkId, onSelectMark, onChange, onLaunch, busy, toast }) {
       const [phase, setPhase] = useState('idle')
       const [preview, setPreview] = useState(null)
+      // Editing the suggestion of the selected mark, in place.
+      const selected = marks.find(mark => mark.id === selectedMarkId) ?? null
+      const [draftNote, setDraftNote] = useState('')
+      useEffect(() => {
+        setDraftNote(selected === null ? '' : String(selected.note ?? ''))
+      }, [selectedMarkId, selected?.note])
 
       const request = async () => {
         try {
@@ -2287,7 +2329,10 @@ window.__ModuleLoader__.load({
           h('span', { className: 'rw-name', style: { fontWeight: 600 } }, T('debug.reviewTitle')),
           h(Tag, { tone: marks.length === 0 ? 'idle' : 'brand' }, T('debug.markCount', { count: marks.length })),
           h('div', { className: 'rw-spacer' }),
-          h(Btn, { size: 'sm', disabled: busy, onClick: request }, T('debug.prepareImprove'))),
+          // The requirement names this action: it starts the workflow and tool self-improvement
+          // agent, which drives the WM meta-optimize workflow.
+          h(Btn, { size: 'sm', disabled: busy || marks.length === 0, onClick: request }, T('debug.prepareImprove'))),
+        h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('debug.agentHint')),
         marks.length === 0
           ? h('div', { className: 'rw-hint' }, T('debug.noMarks'))
           : h('div', { className: 'rw-col', style: { gap: 6, maxHeight: '46vh', overflow: 'auto' } },
@@ -2296,7 +2341,7 @@ window.__ModuleLoader__.load({
               className: 'rw-mark-row',
               'data-active': mark.id === selectedMarkId ? '1' : '0',
               'data-status': mark.status,
-              onClick: () => onSelectMark(mark.id),
+              onClick: () => { onSelectMark(mark.id); revealBlock(mark.blockId) },
             },
             h('div', { className: 'rw-row', style: { gap: 6, flexWrap: 'wrap' } },
               h(Tag, { tone: mark.kind === 'format' || mark.kind === 'other' ? undefined : (mark.kind === 'needs-work' || mark.kind === 'missing' ? 'warn' : 'error') },
@@ -2316,6 +2361,24 @@ window.__ModuleLoader__.load({
               }, T('mark.remove'))),
             mark.quote === '' ? null : h('div', { className: 'rw-mono rw-hint', style: { marginTop: 4 } }, `「${mark.quote}」`),
             mark.note === '' ? null : h('div', { className: 'rw-hint', style: { marginTop: 2 } }, `${T('mark.suggestion')}：${mark.note}`)))),
+        selected === null
+          ? h('div', { className: 'rw-hint', style: { marginTop: 8 } }, T('debug.revealHint'))
+          : h('div', { style: { marginTop: 8 } },
+            h('div', { className: 'rw-label' }, T('debug.editSuggestion')),
+            h('textarea', {
+              className: 'rw-textarea',
+              style: { minHeight: 62 },
+              value: draftNote,
+              placeholder: T('mark.notePlaceholder'),
+              onChange: event => setDraftNote(event.target.value),
+            }),
+            h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', marginTop: 6 } },
+              h(Btn, {
+                size: 'sm',
+                kind: 'primary',
+                disabled: busy || draftNote.trim() === String(selected.note ?? '').trim(),
+                onClick: () => onChange(selected.id, { note: draftNote.trim() }),
+              }, T('debug.saveSuggestion')))),
         lessons === null || lessons === undefined
           ? null
           : h('div', { style: { marginTop: 10 } },
@@ -2757,7 +2820,7 @@ window.__ModuleLoader__.load({
               toast,
               onAddMark: async mark => {
                 try {
-                  await apiPost('debug.mark.add', { taskId, mark })
+                  await apiPost('debug.mark.add', { taskId, mark, file: debugState?.file ?? null })
                   await loadDebug(debugState?.file ?? null)
                   return true
                 } catch (error) {

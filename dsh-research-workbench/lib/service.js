@@ -28,7 +28,7 @@ import {
 } from './toggles.js'
 import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
 import { findReusableProtocol } from './search-protocol.js'
-import { blockIndex, renderDocx } from './docx-render.js'
+import { blockIndex, renderDocument, sheetIndex } from './docx-render.js'
 import { MARK_KINDS, compileLessons, lessonsToEntry, markStats, normalizeMark } from './debug-marks.js'
 import {
   SKILL_REVISION_FIELDS,
@@ -3961,7 +3961,7 @@ export class ResearchService {
         warning: this.t('h.debug.noDeliverable'),
       }
     }
-    const rendered = renderDocx(chosen)
+    const rendered = renderDocument(chosen)
     if (record.deliverable !== chosen) {
       this.writeDebugMarks(task, { ...record, deliverable: chosen })
     }
@@ -3970,9 +3970,12 @@ export class ResearchService {
       taskId: task.id,
       files,
       file: chosen,
+      kind: rendered.kind,
       marks: record.marks,
       stats: markStats(record.marks),
       blocks: rendered.blocks,
+      // Spreadsheets carry their cells in sheets rather than blocks.
+      sheets: rendered.sheets ?? [],
       text: rendered.text,
       warning: rendered.warning,
       truncated: rendered.blocksTruncated === true,
@@ -3980,14 +3983,20 @@ export class ResearchService {
   }
 
   /** Add a mark. The quote must exist in the block, so a mark cannot invent its target. */
-  debugMarkAdd({ taskId, mark }) {
+  debugMarkAdd({ taskId, mark, file = null }) {
     const task = this.requireDebugTask(taskId)
     const record = this.readDebugMarks(task)
-    const rendered = renderDocx(record.deliverable)
+    // Validate against the file the mark was made in, so switching the previewed document
+    // cannot make an old id accidentally valid in a new one.
+    const target = String(file ?? '').trim() || record.deliverable
+    const rendered = renderDocument(target)
     if (rendered.ok !== true) throw new Error(this.t('h.err.debugRender', { reason: String(rendered.warning ?? '') }))
+    // A mark may point at a paragraph block or at a spreadsheet cell; both are real
+    // positions in the rendered file, so both are acceptable.
+    const positions = new Map([...blockIndex(rendered.blocks), ...sheetIndex(rendered.sheets)])
     let normalized
     try {
-      normalized = normalizeMark(mark, { blocks: blockIndex(rendered.blocks), now: nowIso() })
+      normalized = normalizeMark({ ...mark, file: target }, { blocks: positions, now: nowIso() })
     } catch (error) {
       // `normalizeMark` reports by symbolic name so it can stay free of translations.
       // Map each one explicitly: building a key by concatenation hides it from the
