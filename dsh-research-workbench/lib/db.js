@@ -148,6 +148,8 @@ function seedWorkflow(seed) {
       maxAttempts: Number(seed.stagePolicy?.maxAttempts) > 0 ? Number(seed.stagePolicy.maxAttempts) : 3,
       backEdges: asArray(seed.stagePolicy?.backEdges),
       signers: asArray(seed.stagePolicy?.signers),
+      // 'counts' lets a skipped stage count as done; 'escalates' forbids the skip action.
+      skipPolicy: seed.stagePolicy?.skipPolicy === 'escalates' ? 'escalates' : 'counts',
     },
     // Same revision model as skills: base definition above, improvements beside it.
     revisions: [],
@@ -233,6 +235,7 @@ function applySeeds(db, seed) {
       maxAttempts: Number(entry.stagePolicy?.maxAttempts) > 0 ? Number(entry.stagePolicy.maxAttempts) : 3,
       backEdges: asArray(entry.stagePolicy?.backEdges),
       signers: asArray(entry.stagePolicy?.signers),
+      skipPolicy: entry.stagePolicy?.skipPolicy === 'escalates' ? 'escalates' : 'counts',
     }
     existing.updatedAt = nowIso()
   }

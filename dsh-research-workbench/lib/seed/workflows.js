@@ -228,6 +228,10 @@ const BASE_WORKFLOWS = [
     stagePolicy: {
       maxRounds: 2,
       maxAttempts: 3,
+      // Skipping is not a documented suggestion here: the plugin rejects the action, so no
+      // stage of W10 can be skipped. That also makes the earlier "skipped counts as done"
+      // rule inapplicable to this workflow by construction.
+      skipPolicy: 'escalates',
       signers: ['audit', 'audit', 'review', 'review', 'audit', 'audit', 'review', 'review', 'review', 'audit'],
       backEdges: [
         { from: 3, to: 2, when: '归纳时发现某维度文献不足，需要补检索' },
@@ -256,7 +260,7 @@ const BASE_WORKFLOWS = [
         '第 9 环「润色与人格化」判据（输入是第 8 环通过后的定稿；W10 没有独立的数字对账环节，数字与引文的可核对性由第 2 环证据表、第 3 环 ARGUMENT_MAP.json 与第 6 环 CITATION_AUDIT 共同承担，本环只做前后一致性比对）：两份正文都落在项目根目录（路径不含 .research）；REPORT_STIFF.md 的 sha256 与动手前一致；两版 Markdown 的数字多重集合与引文编号集合完全相同；章节标题与顺序一致、表格与图注数量一致；HUMANIZE_PARITY.json 的 verdict 为 ok 并记录两版 sha256；每千字模板连接词不超过八处（词表固定为：首先/其次/再次/最后/综上所述/总而言之/值得注意的是/不难发现/众所周知/换言之/与此同时/此外/因此/从而/进而）、平均句长 18 到 36 字（按中文标点切句）、短句占比不低于一成五；评价词残留数为零（词表固定为：首创/首次/填补空白/国际领先/国内领先/重大突破/具有里程碑意义/毫无疑问/显著优于）。两张词表按工作流契约固定，不由本环节自定义，计数因此可复现；HUMANIZE_PARITY.json 需记下所用词表版本。全过才 accepted。签收人：异族评审（reviewer=异族评审:<模型名>，verdictId=review-<时间戳>），润色稿是内容产物；记录落 verdicts/09-rh-report-humanize.json。',
         '第 10 环「双版本成品导出」判据：两版各出 tex / pdf / docx 共六份都存在且字节数大于零、且都落在项目根目录（路径不含 .research，.research 只放工作记录），缺任一份即不通过；参考文献条目总数等于带链接数加显式标注无链接数，带链接比例不低于六成；LaTeX 的接班命令个数、docx 的外部超链接关系数、PDF 的 URI 动作数三者都等于带链接条目数；两版数字与引文集合一致；每版 docx 能被重新打开且标题数与表格数一致。全过才 accepted。签收人：确定性审计（reviewer=audit，verdictId=audit-10），导出是机械产物不消耗评审轮次；记录落 verdicts/10-rh-report-export.json。',
       ].join(''),
-      exit: '十个环节全部 accepted 才结束（完成态只有这一个定义）。本工作流**不允许 skipped**；确需跳过时必须由用户在界面上显式授权，并在 SKIP_LOG.md 写明授权人、时间与理由，且第 6 环引文核对与第 10 环成品导出**永不跳过**（跳这两环视同未完成）。第 8 环改稿后必须重跑第 6 环，第 10 环以重跑后的 CITATION_AUDIT 为准；第 5 环按论证量配比出图与正文表（下限两图两表，不许造数据也不许加结论凑数）、第 9 环只改表达不改事实、第 10 环把润色稿与原稿各导出为 tex / pdf / docx 共六份，任一份缺失、两版对不上、或任一参考文献链接退化成纯文本，都算未完成。出现任一项即停止：检索未达到饱和、检索式未冻结或与上一版不一致而未说明理由、纳排标准不可判定、去重后文献少于下限、正文没有任何图或表、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、第 8 环仍有未闭环 blocking、或存在编造文献与数据的迹象。三类签收人里，确定性审计与异族评审用于常规签收；用户签收（类别③）只在 escalate 后人工解锁时使用，正常十环不使用它——这样它既不形同虚设，也不会挡住自动运行。三类回退分别对应三类问题：文献不够用 reopen 退回第 2 环补检索；缺归纳依据退回第 3 环；blocking 涉及章节结构或论证顺序时退回第 4 环重写（都计入 attempts）。轮次记账只有一种口径：每个环节各自计数。第 7 环每被评审一次，本环 reviewRounds 加一（上限 2）；第 8 环每被退回重做一次，本环 attempts 加一（上限 3）。第 8 环改完后再进第 7 环复评，算第 7 环的第二轮，而不是第 8 环的轮次。任一处到上限仍有 blocking 必须 escalate，不许自行开第三轮。引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
+      exit: '十个环节全部 accepted 才结束（完成态只有这一个定义）。本工作流 stagePolicy.skipPolicy 为 escalates：**skip 动作会被插件直接拒绝**（硬约束，不依赖文档约定），所以不存在「授权后跳过」这条路径，第 6 环引文核对与第 10 环成品导出因此不可能被跳过；确实做不下去只能 escalate，由人 resolve。第 8 环改稿后必须重跑第 6 环，第 10 环以重跑后的 CITATION_AUDIT 为准；第 5 环按论证量配比出图与正文表（下限两图两表，不许造数据也不许加结论凑数）、第 9 环只改表达不改事实、第 10 环把润色稿与原稿各导出为 tex / pdf / docx 共六份，任一份缺失、两版对不上、或任一参考文献链接退化成纯文本，都算未完成。出现任一项即停止：检索未达到饱和、检索式未冻结或与上一版不一致而未说明理由、纳排标准不可判定、去重后文献少于下限、正文没有任何图或表、引言出现自我评价或客套话、存在未挂引文的结论句、引用核对有未裁决项、第 8 环仍有未闭环 blocking、或存在编造文献与数据的迹象。三类签收人里，确定性审计与异族评审用于常规签收；用户签收（类别③）只在 escalate 后人工解锁时使用，正常十环不使用它——这样它既不形同虚设，也不会挡住自动运行。三类回退分别对应三类问题：文献不够用 reopen 退回第 2 环补检索；缺归纳依据退回第 3 环；blocking 涉及章节结构或论证顺序时退回第 4 环重写（都计入 attempts）。轮次记账只有一种口径：每个环节各自计数。第 7 环每被评审一次，本环 reviewRounds 加一（上限 2）；第 8 环每被退回重做一次，本环 attempts 加一（上限 3）。第 8 环改完后再进第 7 环复评，算第 7 环的第二轮，而不是第 8 环的轮次。任一处到上限仍有 blocking 必须 escalate，不许自行开第三轮。引用真实性不允许用回退或改写绕过——任何不确定的引用一律 fail-closed 并 escalate 交人工。',
     },
   },
   {
@@ -431,7 +435,10 @@ const STAGE_PROTOCOL = {
     '环节若因评审不过被重做，重做次数记在 attempts（上限 maxAttempts，默认 3），并写入 gate.log.jsonl 的 reopen 记录。',
   ].join(''),
   exit: [
-    '结束条件按环节状态机械判定：全部环节 status 均为 accepted 或 skipped 才算完成；存在 done 未 accepted、escalated、failed 或 pending 任一状态时，工作流不得声明完成。',
+    // One definition of done, with skipping decided by a machine-readable policy rather than
+    // by prose that can contradict itself: 'counts' (default) lets a skipped stage count as
+    // done; 'escalates' makes the skip action itself fail, so a skipped stage cannot exist.
+    '结束条件按环节状态机械判定：完成态只有一种——全部环节 status 均为 accepted。skipped 是否计入完成由 stagePolicy.skipPolicy 决定：取 counts（默认）时 skipped 视同通过；取 escalates 时插件会直接拒绝 skip 动作（见 accept_stage 的 skip 分支），因此该工作流不可能出现 skipped 环节。除此之外，存在 done 未 accepted、escalated、failed、pending，或在 counts 策略之外的任何 skipped，都不得声明完成。',
     // 「最多 N 轮」要落地成可执行序列，否则只是句子。
     '评审→修订→复评这两轮怎么跑：内容产物环节完成后调用 review 得到第一轮意见（reviewRounds=1）；若存在 blocking，用 reopen 把该环节退回重做并写明要改什么（attempts+1），改完再次 review（reviewRounds=2）；若仍有 blocking，此时 reviewRounds 已达上限，继续调用 review 会被插件拒绝，必须 escalate。每一次 reopen 与 review 都写进 gate.log.jsonl，轮次与重做次数以插件记录为准，不采信执行者自述。',
     '回退是显式动作：要退回上一环节重做，调用 reopen 并写明理由（计入 attempts）；口头「退回」不算，超过 maxAttempts 必须升级人工。',

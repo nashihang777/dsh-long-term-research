@@ -408,6 +408,7 @@
   "h.err.skillNameRequired": "请填写技能名称",
   "h.err.skillNotFound": "技能不存在",
   "h.err.skillRunning": "有正在执行的任务在使用这个技能：{list}",
+  "h.err.skipNotAllowed": "这个工作流不允许跳过环节（skipPolicy=escalates）：skip 动作已被拒绝。做不下去请用 escalate 交人工处理。",
   "h.err.skipReasonRequired": "跳过环节必须写至少 10 个字的理由",
   "h.err.snapshotLocked": "任务已开始执行，不能改动工作流；请从某个环节分叉后在新任务里改",
   "h.err.stageEscalated": "该环节已升级人工，处于暂停状态；先处理升级（解决或明确继续）才能推进。",

@@ -38,11 +38,14 @@ const skill = key => BUILTIN_SKILLS.find(item => item.key === key) ?? { content:
 check('完成态只有一个定义（十个环节全部 accepted）',
   exit.startsWith('十个环节全部 accepted 才结束') && exit.includes('完成态只有这一个定义'),
   exit.slice(0, 80))
-check('skip 不被当作完成的后门',
-  exit.includes('不允许 skipped') && exit.includes('SKIP_LOG.md'),
-  'exit 里没有 skip 政策')
-check('第 6 环与第 10 环永不跳过',
-  exit.includes('第 6 环') && exit.includes('第 10 环') && exit.includes('永不跳过'))
+check('skip 由机器可判的策略约束，不靠文档约定',
+  exit.includes('skipPolicy 为 escalates') && exit.includes('skip 动作会被插件直接拒绝'),
+  'exit 仍靠 SKILL_LOG 之类的人工约定')
+check('通用协议只在 counts 策略下才把 skipped 算完成',
+  exit.includes('取 counts（默认）时 skipped 视同通过'),
+  '通用协议仍无条件把 skipped 当完成')
+check('第 6 环与第 10 环因策略而不可能被跳过',
+  exit.includes('第 6 环') && exit.includes('第 10 环') && exit.includes('不可能被跳过'))
 
 // --- 2. review rule: one statement, right numbers, per-stage rounds ---
 check('评审用第 7 环、修订用第 8 环的编号',

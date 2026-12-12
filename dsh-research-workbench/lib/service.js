@@ -3331,6 +3331,17 @@ export class ResearchService {
     const skip = payload.skip === true
 
     if (skip) {
+      // A workflow can forbid skipping outright. Saying so in a contract is not enough: the
+      // action must fail, otherwise "不允许 skipped" and "skipped counts as done" both hold
+      // and the completion gate cannot decide anything.
+      // `taskWorkflow` carries contracts, not stage policy: the policy is taken from the
+      // task snapshot (what this run pinned), falling back to the built-in workflow.
+      const policy = task.workflowSnapshot?.stagePolicy
+        ?? (this.db.workflows ?? []).find(item => item.key === task.workflowKey)?.stagePolicy
+        ?? {}
+      if (String(policy.skipPolicy ?? 'counts') === 'escalates') {
+        throw new Error(this.t('h.err.skipNotAllowed'))
+      }
       const reason = asString(payload.reason, 1000).trim()
       if (reason.length < 10) throw new Error(this.t('h.err.skipReasonRequired'))
       if (reviewer === '' || verdictId === '') throw new Error(this.t('h.err.acceptNeedsHandle'))

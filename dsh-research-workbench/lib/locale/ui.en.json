@@ -408,6 +408,7 @@
   "h.err.skillNameRequired": "Enter a skill name",
   "h.err.skillNotFound": "Skill not found",
   "h.err.skillRunning": "Running tasks use this skill: {list}",
+  "h.err.skipNotAllowed": "This workflow does not allow skipping stages (skipPolicy=escalates): the skip action was refused. Use escalate for a human decision instead.",
   "h.err.skipReasonRequired": "Skipping a stage needs a reason of at least 10 characters",
   "h.err.snapshotLocked": "The task already started, so its workflow cannot change; fork it into a new task instead",
   "h.err.stageEscalated": "This stage is parked for a human. Resolve the escalation before continuing.",
