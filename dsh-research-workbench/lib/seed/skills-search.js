@@ -26,6 +26,15 @@ export const SKILLS = [
 7. 冲突字段（年份、题名、作者、venue）并列记差异，不静默取其一；
 8. 收尾登记知识库：若存在 research-wiki/，把纳入的论文按 papers 条目登记，同源条目只追加版本；知识库不存在时 warn-and-skip，不影响证据表产出。
 
+## 专利与标准检索（按 BRIEF 的 patentScan 决定）
+先读 .research/BRIEF.md 里的 patentScan：
+
+- **填「需要」**：本环节必须额外做专利与标准检索，并产出 PATENTS.md。至少覆盖：专利公开/授权数据库、标准发布机构、以及企业公告里可公开核实的技术布局。每条记：公开号或标准号、标题、申请人/发布机构、公开日、与本题的关系（同技术路线 / 相邻路线 / 已商品化）、来源 URL、取回时间。查不到某类时在 PATENTS.md 写明查了哪些库、用了哪些检索式、为什么没有结果——**不许把「没接入专利库」写成结论**，那属于 GAPS.md 的记录项。
+- **填「不需要」或未填**：不做专利检索，但必须在 GAPS.md 记一条：「本次未检索专利（patentScan=不需要）」，并写明若后续需要补查，应查哪些库与检索式。
+
+## 缺口归位
+证据缺口、未验证的判断、本次没做的事，**一律写进 GAPS.md**，一条一段、带编号 G1、G2…，每条写清：缺什么、卡在哪、已试过什么、下一步怎么补。正文（报告/综述）只允许写「见 G1」这样的编号引用，**不得在正文里出现「待验证问题」「不作结论」「本次未接入」「缺口补核」这类过程性自述**——确定性审计会扫正文并判 fail。
+
 ## 产物
 RETRIEVAL_PROTOCOL.json、SEARCH_LOG.jsonl、DEDUPE.json、EVIDENCE.json（去重后的证据表）、冲突差异表、证据缺口说明。
 
@@ -35,7 +44,7 @@ RETRIEVAL_PROTOCOL.json、SEARCH_LOG.jsonl、DEDUPE.json、EVIDENCE.json（去�
 - 运行模式与 BRIEF 里用户所选一致且记了 userChoice:true；reuse 时保留已有语料并记 reusedFrom 与 base，去重后总量不小于 base.uniqueCount；fresh 时旧方案被 supersedes 记录并写明理由；
 - 已证明饱和，两个条件同时成立：最后三条检索式各自的 uniqueNew 都低于最终去重总量的 5%，且经改写后留下的检索式合并跑题率不高于 15%；每条日志都有 reviewed>0 与 offTopic，单条跑题率超过 50% 的都改写了并用 revisedBy 指向新式；
 - 去重算式自洽：rawCount − uniqueCount = Σ(每组成员数 − 1)，每组有规则与理由、同一成员不跨组；
-- 去重后条目不少于 15 条，缺额有书面说明；每条含来源 URL 或 DOI 与检索时间；同一 DOI 或 arXiv id 在证据表中只出现一次，冲突字段在差异表中有两值并列记录。
+- 去重后条目不少于 15 条，缺额有书面说明；每条含来源 URL 或 DOI 与检索时间；同一 DOI 或 arXiv id 在证据表中只出现一次，冲突字段在差异表中有两值并列记录。；patentScan=需要时另有 PATENTS.md（逐条含公开号、公开日、与综述主题的关系），填「不需要」时 GAPS.md 记明「本次未检索专利」；GAPS.md 每条缺口带编号，正文里不出现过程性自述
 
 ## 可选配套
 - 要按主题、作者或分类批量拉预印本并出可比摘要表：调 rh-arxiv。

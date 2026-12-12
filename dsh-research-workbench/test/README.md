@@ -77,6 +77,10 @@ node test/debug-task.mjs
 #     agent 帧的折叠映射、环节自动跟随规则（执行中 > 等待验收 > 第一个未完成）
 node test/run-feed.mjs
 
+# 5k. 两条新审计规则：patent-coverage（BRIEF 要专利就得交 PATENTS.md）
+#     与 body-clean（正文不得出现过程性自述，缺口写 GAPS.md）
+node test/audit-rules.mjs
+
 # 6a. 工作流入口入参：每个工作流声明 entryInputs、缺必填不能建任务、
 #     BRIEF.md 落盘内容正确、旧任务能被识别出缺必填
 node test/entry-inputs.mjs

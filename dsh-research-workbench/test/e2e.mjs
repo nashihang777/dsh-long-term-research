@@ -67,9 +67,18 @@ function check(label, condition, detail) {
 }
 
 const cleanup = { tasks: [], workflows: [], skills: [] }
+// The settings that existed before this run. Restoring them is the difference between a test
+// and an incident: an earlier version hardcoded ['core'] and left real profiles unable to
+// start W9/W10, whose skills live in the writing/search/audit groups.
+let settingsSnapshot = null
 
 try {
   const state = await get('/state')
+  settingsSnapshot = {
+    uiLanguage: state.settings.uiLanguage,
+    outputLanguage: state.settings.outputLanguage,
+    enabledGroups: Array.isArray(state.settings.enabledGroups) ? [...state.settings.enabledGroups] : null,
+  }
   const skills = state.skills
   // Only core-group skills are enabled by default, so the generic chains this
   // suite builds must stay inside that group.
@@ -492,8 +501,14 @@ try {
     if (wf.workflow && wf.workflow.builtin !== true && wf.ok !== false) await post('workflow.delete', { workflowId })
   }
   rmSync(folder, { recursive: true, force: true })
-  // Always leave the profile with the documented defaults.
-  await post('settings.update', { uiLanguage: 'zh', outputLanguage: 'zh', enabledGroups: ['core'] })
+  // Put the profile back exactly as it was found. Falling back to ['core'] only when there
+  // was nothing to restore, so a first run on a fresh profile still ends in a known state.
+  const restore = settingsSnapshot ?? { uiLanguage: 'zh', outputLanguage: 'zh', enabledGroups: ['core'] }
+  await post('settings.update', {
+    uiLanguage: restore.uiLanguage ?? 'zh',
+    outputLanguage: restore.outputLanguage ?? 'zh',
+    enabledGroups: restore.enabledGroups ?? ['core'],
+  })
   const final = await get('/state')
   console.log(`\ncleanup: tasks=${final.tasks.length} workflows=${final.workflows.filter(workflow => workflow.builtin).length} builtin workflows, skills=${final.skills.length}, groups=${final.settings.enabledGroups.join(',')}`)
 }

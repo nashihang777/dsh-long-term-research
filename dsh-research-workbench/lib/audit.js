@@ -21,6 +21,10 @@
  *   - export-links      when the stage ships EXPORT_MANIFEST.json: both variants exist
  *                       in all three formats and every reference link survived in
  *                       LaTeX, PDF and docx (see lib/export-verify.js)
+ *   - patent-coverage   when the brief asked for a patent scan, PATENTS.md exists and
+ *                       carries numbers, dates and a relationship verdict per row
+ *   - body-clean        the delivered body must not carry process notes ("待验证问题",
+ *                       "不作结论", …); those live in GAPS.md and are referenced by id
  */
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -32,6 +36,14 @@ import { verifyRetrievalProtocol } from './search-protocol.js'
 const TEXT_EXTENSIONS = new Set(['.md', '.txt', '.json', '.csv', '.tsv', '.tex', '.bib', '.yml', '.yaml', '.log', '.html'])
 const MAX_READ_BYTES = 2 * 1024 * 1024
 const MIN_SUMMARY_CHARS = 20
+/** Skills whose stage must produce a patent scan when the brief asked for one. */
+const PATENT_SCAN_SKILLS = new Set(['rh-survey-collect', 'rh-research-lit'])
+/** Skills whose deliverable is prose a reader receives, so process notes must not appear. */
+const PROCESS_FREE_SKILLS = new Set(['rh-survey-write', 'rh-review-write', 'rh-report-humanize', 'rh-doc-revise'])
+/** Files that count as the delivered body (never the gap ledger or logs). */
+const BODY_FILE = /(REPORT|SURVEY|LITREVIEW|MANUSCRIPT|DRAFT|正文|报告|综述).*\.(md|tex|docx|txt)$/i
+/** Phrases that are self-talk about verification, never subject matter. */
+const PROCESS_PHRASES = ['待验证问题', '不作结论', '本次未接入', '缺口补核', '本次未检索']
 
 export function sha256File(path) {
   try {
@@ -73,7 +85,7 @@ function check(id, label, status, detail) {
  * Audit one stage. Mutates `stage.artifacts[].sha256` only through the returned
  * `hashes` map, so the caller decides when to persist.
  */
-export function auditStage({ stage, skill, t, previous }) {
+export function auditStage({ stage, skill, t, previous, entry = null }) {
   const checks = []
   const warnings = []
   const stale = []
@@ -283,6 +295,71 @@ export function auditStage({ stage, skill, t, previous }) {
         : t('h.audit.exportLinksFail', { list: report.problems.slice(0, 6).join('; ') }),
     ))
     if (report.ok !== true) warnings.push(t('h.audit.exportLinksFail', { list: report.problems.slice(0, 6).join('; ') }))
+  }
+
+  // --- patent scan, when the brief asked for one ------------------------
+  //
+  // The entry input is a yes/no the user filled in. Without this check, "需要" was a wish:
+  // the stage could pass while producing no patent evidence at all.
+  const wantsPatents = String(entry?.patentScan ?? '').trim() === '需要'
+  if (wantsPatents && PATENT_SCAN_SKILLS.has(String(skill?.key ?? ''))) {
+    const patents = artifacts.find(artifact => /(^|[\\/])PATENTS\.md$/i.test(String(artifact?.path ?? '')))
+    if (patents === undefined) {
+      checks.push(check(
+        'patent-coverage',
+        t('h.audit.patentCoverage'),
+        'fail',
+        t('h.audit.patentMissing'),
+      ))
+    } else {
+      const text = readTextArtifact(String(patents.path)) ?? ''
+      const rows = text.split(/\r?\n/).filter(line => /\|/.test(line) && /(CN|US|EP|WO|JP|KR)\s*\d/i.test(line))
+      const dated = /20\d{2}[-年/]\d{1,2}/.test(text)
+      const relation = /同技术路线|相邻路线|已商品化|无关/.test(text)
+      const problems = []
+      if (rows.length === 0) problems.push(t('h.audit.patentNoRows'))
+      if (!dated) problems.push(t('h.audit.patentNoDate'))
+      if (!relation) problems.push(t('h.audit.patentNoRelation'))
+      checks.push(check(
+        'patent-coverage',
+        t('h.audit.patentCoverage'),
+        problems.length === 0 ? 'pass' : 'fail',
+        problems.length === 0
+          ? t('h.audit.patentOk', { count: rows.length })
+          : problems.join('; '),
+      ))
+      if (problems.length > 0) warnings.push(problems.join('; '))
+    }
+  }
+
+  // --- the delivered body carries conclusions, not process notes ---------
+  //
+  // These phrases are the model talking to itself about what it could not verify. They
+  // belong in GAPS.md, with ids the body can reference. Only substantive documents are
+  // scanned, and only for phrases that cannot be subject matter: "人才缺口" is content,
+  // "缺口补核" is process.
+  if (PROCESS_FREE_SKILLS.has(String(skill?.key ?? ''))) {
+    const scanned = []
+    const hits = []
+    for (const artifact of artifacts) {
+      const path = String(artifact?.path ?? '')
+      if (!BODY_FILE.test(path) || !TEXT_EXTENSIONS.has(extname(path).toLowerCase())) continue
+      const text = readTextArtifact(path)
+      if (text === null) continue
+      scanned.push(path)
+      for (const phrase of PROCESS_PHRASES) {
+        if (text.includes(phrase)) hits.push(`${path}:「${phrase}」`)
+      }
+    }
+    checks.push(check(
+      'body-clean',
+      t('h.audit.bodyClean'),
+      hits.length === 0 ? 'pass' : 'fail',
+      hits.length === 0
+        ? t('h.audit.bodyCleanOk', { count: scanned.length })
+        : t('h.audit.bodyCleanFail', { list: [...new Set(hits)].slice(0, 4).join('; ') }),
+    ))
+    if (hits.length > 0) warnings.push(t('h.audit.bodyCleanFail', { list: [...new Set(hits)].slice(0, 4).join('; ') }))
   }
 
   const fail = checks.filter(item => item.status === 'fail')

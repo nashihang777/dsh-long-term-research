@@ -3228,6 +3228,8 @@ export class ResearchService {
       skill: skillsByKey.get(stage.skillKey),
       t: makeT(this.uiLanguage()),
       previous: stage.audit ?? null,
+      // The brief decides whether this stage owed a patent scan, so the audit has to see it.
+      entry: task.entry ?? null,
     })
     // Persist the hashes only when the audit runs, so a later change is visible
     // as STALE instead of being silently accepted.
