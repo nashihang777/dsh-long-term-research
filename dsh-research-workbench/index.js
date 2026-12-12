@@ -16,7 +16,7 @@ import { openStore } from './lib/db.js'
 import { ResearchService } from './lib/service.js'
 import { dictionary, normalizeLang } from './lib/i18n.js'
 import * as seed from './lib/seed/index.js'
-import { listPresets, readBrief, runStageExecutor, stagePrompt, executorAvailability } from './lib/executor.js'
+import { listPresets, readBrief, runAgentTurn, runStageExecutor, stagePrompt, executorAvailability } from './lib/executor.js'
 
 export const inject = ['tools']
 
@@ -151,15 +151,16 @@ function actionHandler(service, ctx) {
       // so it must stay cheap — it reads a ring buffer and returns only what is new.
       case 'task.feed': return service.runFeed(payload)
       case 'executor.spike': {
-        // B 方案验证：裸 Agent → 挂 preset → followup → 等空闲，逐步报告。
-        const report = await probePresetRoute({
+        // Diagnostics: one bare agent turn, reporting the preset it actually mounted.
+        const report = await runAgentTurn({
           ctx,
           cwd: payload.folder ?? process.cwd(),
-          presetId: payload.presetId ?? null,
-          prompt: payload.prompt ?? undefined,
+          presetId: payload.presetId ?? undefined,
+          prompt: payload.prompt ?? '只回复两个字：就绪',
           timeoutMs: Number(payload.timeoutMs) > 0 ? Number(payload.timeoutMs) : 120_000,
+          label: 'spike',
         })
-        return { ok: true, spike: report }
+        return { ok: report.ok === true, spike: { ...report, text: String(report.text ?? '').slice(0, 2000) } }
       }
       case 'channel.probe': {
         const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
@@ -737,6 +738,8 @@ export function apply(ctx, config = {}) {
     // plus the executor module; both are injected so tests can skip them.
     ctx,
     runExecutor: runStageExecutor,
+    // Reviewers and judges run as agents too, on the same preset and route rules.
+    runAgent: runAgentTurn,
     buildStagePrompt: stagePrompt,
     readBrief,
     getAgentServices: () => ({

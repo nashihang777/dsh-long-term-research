@@ -106,6 +106,14 @@ const service = new ResearchService({
   getLlm: () => stubLlm,
   getDefaultSelection: () => ({ provider: 'stub', model: 'stub-reviewer' }),
   getCredentials: () => undefined,
+  // Reviews now run as agent turns; this stub answers once with a parseable verdict.
+  runAgent: async ({ route, presetId }) => ({
+    ok: true,
+    text: '{"score":7,"verdict":"almost","weaknesses":[],"notes":[]}',
+    provider: route.provider,
+    model: route.model,
+    preset: presetId ?? 'ptc',
+  }),
 })
 
 function entryFor(workflow) {

@@ -229,7 +229,7 @@ function workflowSignature(workflow) {
 export const MODEL_ROLE_KEYS = ['default', 'reviewer', 'judge']
 
 export class ResearchService {
-  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials, getAgentServices, resolveExecutorModel, logger, ctx, runExecutor, buildStagePrompt, readBrief }) {
+  constructor({ store, config, getLlm, getDefaultSelection, version, registrationChanged, getCredentials, getAgentServices, resolveExecutorModel, logger, ctx, runExecutor, runAgent, buildStagePrompt, readBrief }) {
     this.store = store
     this.config = config ?? {}
     this.version = version ?? '0.0.0'
@@ -242,6 +242,8 @@ export class ResearchService {
     // optional so a test can construct the service without an agent runtime.
     this.ctx = ctx
     this.runExecutor = runExecutor
+    // Reviewers and judges run as agents too, so they share one runner with the executor.
+    this.runAgent = runAgent
     this.buildStagePrompt = buildStagePrompt
     this.readBrief = readBrief
     // One agent per task at a time: two drivers on one folder would race.
@@ -774,7 +776,7 @@ export class ResearchService {
     let parsed = null
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
-        answer = await this.callModel({
+        answer = await this.callModelViaAgent({
           system: prompt.system,
           user: attempt === 0
             ? prompt.user
@@ -1455,6 +1457,54 @@ export class ResearchService {
     return llm !== undefined && llm !== null && typeof llm.stream === 'function'
   }
 
+  /**
+   * Ask a model by running an agent, instead of a bare completion.
+   *
+   * Reviewers and judges were plain completions: no tools, no preset, nothing an agent could
+   * do. They now run as agents on PTC, with one hard rule in the prompt — a reviewer that
+   * edits the deliverable invalidates its own verdict.
+   *
+   * Gate actions are refused while this runs (executorActing), so an agent cannot accept its
+   * own review or advance the task it is judging.
+   */
+  async callModelViaAgent({ system, user, role = 'default', purpose = 'research-workbench', presetId = null, timeoutMs = 0 }) {
+    if (typeof this.runAgent !== 'function') throw new Error(this.t('h.err.agentRunnerUnavailable'))
+    const route = this.resolveRoute(role)
+    if (route === null) throw new Error(this.t('h.err.noRoute'))
+    const guard = [
+      '你这次是以只读身份参与：不要修改、移动或删除任何文件，不要新建交付物。',
+      '不要调用 research_workbench 里会改变任务状态的任何动作（accept_stage、complete_stage、audit_stage、review_stage、skip_stage 等）。',
+      '只输出要求的结论本身。',
+    ].join('\n')
+    const previous = this.executorActing
+    this.executorActing = true
+    try {
+      const report = await this.runAgent({
+        ctx: this.ctx,
+        route,
+        presetId: presetId ?? undefined,
+        system: guard + '\n\n' + String(system ?? ''),
+        prompt: user,
+        timeoutMs: timeoutMs > 0 ? timeoutMs : undefined,
+        // Carried through so the runner's own diagnostics name the caller, not just 'agent'.
+        purpose: String(purpose ?? ''),
+        label: String(purpose ?? 'agent').replace(/[^a-z0-9-]/gi, ''),
+      })
+      if (report?.ok !== true) {
+        throw new Error(this.t('h.err.agentTurnFailed', { reason: String(report?.reason ?? 'unknown') }))
+      }
+      return {
+        text: String(report.text ?? ''),
+        provider: report.provider ?? route.provider,
+        model: report.model ?? route.model,
+        viaAgent: true,
+        preset: report.preset ?? null,
+      }
+    } finally {
+      this.executorActing = previous
+    }
+  }
+
   async callModel({ system, user, maxTokens = 3000, temperature = 0.1, purpose = 'research-workbench', role = 'default' }) {
     const llm = this.getLlm?.()
     if (!this.llmAvailable()) throw new Error(this.t('h.err.noLlm'))
@@ -1525,7 +1575,7 @@ export class ResearchService {
         const strict = attempt === 0
           ? user
           : `${user}\n\n${t('h.judge.retryHint')}`
-        const answer = await this.callModel({ system, user: strict, purpose, role })
+        const answer = await this.callModelViaAgent({ system, user: strict, purpose, role })
         const parsed = parseJudge(answer.text, t)
         return { used: true, model: answer.model, error: null, ...parsed }
       } catch (error) {

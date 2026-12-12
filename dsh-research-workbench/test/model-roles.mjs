@@ -54,6 +54,21 @@ function makeService({ defaultSelection = { provider: 'provider-a', model: 'deep
     getLlm: () => llm,
     getDefaultSelection: () => defaultSelection,
     getCredentials: () => undefined,
+    // Reviewers and judges run as agents now, so the agent runner is what a role reaches.
+    // It is stubbed the same way the model stream is: record the route, answer once.
+    runAgent: async ({ route, presetId, system, prompt, purpose }) => {
+      calls.push({
+        provider: route.provider,
+        model: route.model,
+        purpose: String(purpose ?? ''),
+        preset: presetId ?? 'ptc',
+        viaAgent: true,
+      })
+      const reply = String(system ?? '').includes('评审')
+        ? '{"score":8,"verdict":"ready","weaknesses":[]}'
+        : '{"ok":true,"risks":[],"notes":[]}'
+      return { ok: true, text: reply, provider: route.provider, model: route.model, preset: presetId ?? 'ptc' }
+    },
   })
   service.updateSettings({ enabledGroups: ['core', 'search', 'writing', 'audit'] })
   service.calls = calls
@@ -166,6 +181,8 @@ try {
     check('评审调用走 reviewer 角色',
       reviewCall?.provider === 'provider-b' && reviewCall?.model === 'claude-sonnet',
       JSON.stringify(reviewCall))
+    check('评审通过 Agent 发生，而不是裸补全', reviewCall?.viaAgent === true, JSON.stringify(reviewCall))
+    check('评审 Agent 用 ptc 模式', reviewCall?.preset === 'ptc', String(reviewCall?.preset))
     rmSync(folder, { recursive: true, force: true })
   }
 

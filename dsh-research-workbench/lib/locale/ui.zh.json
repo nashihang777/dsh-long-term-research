@@ -306,6 +306,8 @@
   "h.err.acceptNeedsHandle": "验收必须带审阅人与裁决编号（reviewer + verdictId），自评不算",
   "h.err.ackBeforeConfirm": "校验子智能体提出了阻断级风险，需要先勾选接受这些风险才能确认通过。",
   "h.err.agentChannelUnavailable": "agent 通道当前不可用：{reason}",
+  "h.err.agentRunnerUnavailable": "没有可用的 Agent 运行器，评审与裁判无法启动。",
+  "h.err.agentTurnFailed": "Agent 回合没有产出结论：{reason}",
   "h.err.alreadyDriving": "这个任务已有 agent 在跑，等它结束再启动新的。",
   "h.err.alreadyRunning": "这个任务正在自动执行中，等它结束或先停止。",
   "h.err.auditFailed": "审计未通过，不能验收：{list}",

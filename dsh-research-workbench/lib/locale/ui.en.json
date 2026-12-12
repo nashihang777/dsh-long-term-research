@@ -306,6 +306,8 @@
   "h.err.acceptNeedsHandle": "Acceptance needs a reviewer and a verdict id (reviewer + verdictId); self-assessment does not count",
   "h.err.ackBeforeConfirm": "The validator raised blocking risks; accept them before confirming.",
   "h.err.agentChannelUnavailable": "The agent channel is unavailable here: {reason}",
+  "h.err.agentRunnerUnavailable": "No agent runner is available, so review and judging cannot start.",
+  "h.err.agentTurnFailed": "The agent turn produced no conclusion: {reason}",
   "h.err.alreadyDriving": "An agent is already driving this task; wait for it to finish.",
   "h.err.alreadyRunning": "This task is already running autonomously; wait or stop it.",
   "h.err.auditFailed": "Audit failed, so the stage cannot be accepted: {list}",

@@ -6,10 +6,10 @@
  *   1. `agentLoop.create(id, route, { cwd })` — needs no parent Agent, so a plugin
  *      can call it. Without `provider`/`model` the turn dies immediately with
  *      "has no provider/model", so the profile's default selection is passed in.
- *   2. `agentPresets.mount(agent.ctx, 'standard')` — a preset is meant to be mounted
+ *   2. `agentPresets.mount(agent.ctx, 'ptc')` — a preset is meant to be mounted
  *      onto a blank Agent ("Rebind a blank Agent; the caller owns the blank-session
  *      check"). This is what supplies tools and the system prompt, so this module
- *      never copies them.
+ *      never copies them. PTC, because every agent here is doing batch tool work.
  *   3. `agent.followup(message)` — the only call that actually wakes the driver.
  *      Seeded events and `session.append` do not; both were measured to produce no
  *      turn at all.
@@ -22,7 +22,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createStreamFold, entryFromTool } from './run-feed.js'
 
-const DEFAULT_PRESET = 'standard'
+const DEFAULT_PRESET = 'ptc'
 const POLL_MS = 500
 
 /** Read the entry brief, if the project has one. */
@@ -129,6 +129,153 @@ export function executorAvailability(ctx) {
   }
   if (route === null) problems.push('no-model-route')
   return { ready: problems.length === 0, problems, route, preset: DEFAULT_PRESET }
+}
+
+/**
+ * Run one agent turn and return its text.
+ *
+ * Reviewers and judges used to call the model directly, which meant no tools, no preset and
+ * nothing an agent could do. They now run as agents like everything else — same route
+ * resolution (so a reviewer can still be a different family), same preset, same transcript
+ * collection.
+ *
+ * `readOnly` is a prompt-level instruction, and it is deliberately blunt: the caller is a
+ * reviewer, and a reviewer that edits a deliverable invalidates its own verdict.
+ */
+export async function runAgentTurn({
+  ctx,
+  route = null,
+  presetId = DEFAULT_PRESET,
+  prompt,
+  system = '',
+  cwd = undefined,
+  timeoutMs = 300_000,
+  logger,
+  onFeed = null,
+  label = 'agent',
+}) {
+  const get = name => (typeof ctx.get === 'function' ? ctx.get(name) : undefined)
+  const agentLoop = get('agentLoop')
+  const presets = get('agentPresets')
+  const resolved = route ?? resolveExecutorRoute(ctx)
+  if (agentLoop === undefined || agentLoop === null || typeof agentLoop.create !== 'function') {
+    return { ok: false, reason: 'no-agent-loop', detail: 'agentLoop.create is unavailable' }
+  }
+  if (presets === undefined || presets === null || typeof presets.mount !== 'function') {
+    return { ok: false, reason: 'no-agent-presets', detail: 'agentPresets.mount is unavailable' }
+  }
+  if (resolved === null || resolved === undefined) {
+    return { ok: false, reason: 'no-model-route', detail: 'no provider/model resolved for this role' }
+  }
+
+  const started = Date.now()
+  const sessionId = `rw-${String(label).replace(/[^a-z0-9-]/gi, '')}-${Date.now().toString(36)}`
+  let agent = null
+  try {
+    agent = await agentLoop.create(sessionId, resolved, cwd === undefined ? {} : { cwd })
+  } catch (error) {
+    return { ok: false, reason: 'create-failed', detail: String(error?.message ?? error) }
+  }
+  try {
+    await presets.mount(agent.ctx, presetId)
+  } catch (error) {
+    try { agent.cancel?.({ kind: 'legacy' }) } catch { /* best effort */ }
+    return { ok: false, reason: 'mount-failed', detail: String(error?.message ?? error) }
+  }
+
+  const detach = []
+  let streamFoldFlush = null
+  if (typeof onFeed === 'function' && typeof agent.ctx?.on === 'function') {
+    try {
+      const stream = createStreamFold({ onEntry: entry => onFeed(entry) })
+      streamFoldFlush = () => stream.flush()
+      const onFrame = payload => {
+        try {
+          const subject = payload?.agent
+          if (subject !== undefined && subject !== agent) return
+          stream.push(payload?.frame)
+        } catch { /* never disturb the turn */ }
+      }
+      agent.ctx.on('agent/assistant-stream', onFrame)
+      detach.push(() => { try { agent.ctx.off?.('agent/assistant-stream', onFrame) } catch { /* gone */ } })
+      const onTool = exec => {
+        try {
+          if (exec?.agent !== undefined && exec.agent !== agent) return
+          onFeed(entryFromTool({ name: exec?.name, arguments: exec?.arguments }))
+        } catch { /* never disturb the turn */ }
+      }
+      agent.ctx.on('tools/result', onTool)
+      detach.push(() => { try { agent.ctx.off?.('tools/result', onTool) } catch { /* gone */ } })
+    } catch { /* observability is optional */ }
+  }
+
+  const composed = system === '' ? String(prompt ?? '') : `${system}\n\n${String(prompt ?? '')}`
+  try {
+    agent.followup(userMessage(composed))
+  } catch (error) {
+    try { agent.cancel?.({ kind: 'legacy' }) } catch { /* best effort */ }
+    for (const off of detach) { try { off() } catch { /* gone */ } }
+    return { ok: false, reason: 'followup-failed', detail: String(error?.message ?? error) }
+  }
+
+  let stopped = 'timeout'
+  try {
+    await Promise.race([
+      agent.whenIdle().then(() => { stopped = 'idle' }),
+      new Promise(resolve => setTimeout(resolve, timeoutMs)),
+    ])
+  } catch {
+    stopped = 'error'
+  } finally {
+    try { streamFoldFlush?.() } catch { /* nothing left to say */ }
+    for (const off of detach) { try { off() } catch { /* already gone */ } }
+  }
+
+  let text = ''
+  let turnEnd = null
+  try {
+    const events = agent.session?.snapshotEvents ? agent.session.snapshotEvents() : []
+    for (const event of events) {
+      if (event.type === 'assistant/message') {
+        for (const block of event.data?.message?.content ?? []) {
+          if (block?.type === 'text') text += String(block.text ?? '')
+        }
+      } else if (event.type === 'turn/end') {
+        turnEnd = event.data ?? null
+      }
+    }
+  } catch { /* the report still carries what is known */ }
+
+  try {
+    if (stopped === 'timeout') agent.cancel?.({ kind: 'legacy' })
+  } catch { /* best effort */ }
+
+  if (stopped === 'timeout' || (text.trim() === '' && stopped !== 'idle')) {
+    const reason = stopped === 'timeout' ? 'timeout' : 'empty-answer'
+    logger?.warn?.( `research workbench: ${label} agent produced no text (${reason})`)
+    return {
+      ok: false,
+      reason,
+      detail: turnEnd === null ? String(reason) : JSON.stringify(turnEnd).slice(0, 400),
+      tookMs: Date.now() - started,
+      preset: presetId,
+      model: resolved.model,
+      provider: resolved.provider,
+      text,
+    }
+  }
+
+  return {
+    ok: true,
+    text,
+    stopped,
+    tookMs: Date.now() - started,
+    preset: presetId,
+    model: resolved.model,
+    provider: resolved.provider,
+    rateLimited: isRateLimited(turnEnd),
+    turnEnd,
+  }
 }
 
 /** True when a turn ended because the provider refused for quota reasons. */
