@@ -41,6 +41,7 @@ except Exception:
 `
 
 const PY_DOCX = PY_HEAD + `
+import base64
 import docx
 from docx.table import Table
 from docx.text.paragraph import Paragraph
@@ -48,6 +49,9 @@ from docx.oxml.ns import qn
 
 path = sys.argv[1]
 max_blocks = int(sys.argv[2])
+# A preview pane is not a download manager: inline a reasonable amount, then say why not.
+MAX_IMAGE_BYTES = 2_000_000
+MAX_TOTAL_IMAGE_BYTES = 12_000_000
 doc = docx.Document(path)
 
 def has_drawing(paragraph):
@@ -72,9 +76,40 @@ def is_list(style):
     lowered = style.lower()
     return lowered.startswith('list') or 'list' in lowered or lowered.startswith('bullet')
 
+def image_parts(paragraph):
+    """Every embedded image in this paragraph, as (bytes, mime, part name).
+
+    The relationship id on each blip points at the media part, which python-docx has
+    already loaded — so the bytes come straight out of the package without unzipping by
+    hand.
+    """
+    found = []
+    for blip in paragraph._p.findall('.//' + qn('a:blip')):
+        rid = blip.get(qn('r:embed')) or blip.get(qn('r:link'))
+        if not rid:
+            continue
+        part = None
+        try:
+            part = paragraph.part.related_parts[rid]
+        except Exception:
+            try:
+                part = paragraph.part.package.part_related_by(rid)
+            except Exception:
+                part = None
+        if part is None:
+            continue
+        blob = getattr(part, 'blob', None)
+        if not blob:
+            continue
+        mime = getattr(part, 'content_type', '') or 'image/png'
+        name = str(getattr(part, 'partname', '') or '')
+        found.append((blob, mime, name))
+    return found
+
 blocks = []
 p_index = 0
 t_index = 0
+total_image_bytes = 0
 for item in doc.iter_inner_content():
     if len(blocks) >= max_blocks:
         break
@@ -94,16 +129,46 @@ for item in doc.iter_inner_content():
     text_value = (item.text or '').strip()
     level = heading_level(style)
     if has_drawing(item):
-        blocks.append({'id': 'p%d' % p_index, 'type': 'image', 'text': text_value[:400]})
+        images = image_parts(item)
+        if not images:
+            blocks.append({'id': 'p%d' % p_index, 'type': 'image', 'text': text_value[:400],
+                           'note': 'unreadable'})
+            p_index += 1
+            continue
+        for blob, mime, name in images:
+            if len(blob) > MAX_IMAGE_BYTES:
+                blocks.append({'id': 'p%d' % p_index, 'type': 'image', 'text': text_value[:400],
+                               'note': 'too-large', 'bytes': len(blob), 'name': name[-80:]})
+                p_index += 1
+                continue
+            if total_image_bytes + len(blob) > MAX_TOTAL_IMAGE_BYTES:
+                blocks.append({'id': 'p%d' % p_index, 'type': 'image', 'text': text_value[:400],
+                               'note': 'budget-spent', 'bytes': len(blob), 'name': name[-80:]})
+                p_index += 1
+                continue
+            total_image_bytes += len(blob)
+            blocks.append({
+                'id': 'p%d' % p_index,
+                'type': 'image',
+                'text': text_value[:400],
+                'mime': mime,
+                'bytes': len(blob),
+                'name': name[-80:],
+                'data': base64.b64encode(blob).decode('ascii'),
+            })
+            p_index += 1
     elif level > 0 and text_value:
         blocks.append({'id': 'p%d' % p_index, 'type': 'heading', 'level': min(level, 6), 'text': text_value[:2000]})
+        p_index += 1
     elif text_value == '':
         blocks.append({'id': 'p%d' % p_index, 'type': 'empty', 'text': ''})
+        p_index += 1
     elif is_list(style):
         blocks.append({'id': 'p%d' % p_index, 'type': 'list', 'text': text_value[:2000]})
+        p_index += 1
     else:
         blocks.append({'id': 'p%d' % p_index, 'type': 'paragraph', 'text': text_value[:4000]})
-    p_index += 1
+        p_index += 1
 
 print(json.dumps({'blocks': blocks}, ensure_ascii=False))
 `

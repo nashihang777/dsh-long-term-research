@@ -278,6 +278,67 @@ with zipfile.ZipFile(sys.argv[1], 'w') as archive:
       String(backToDocx.marks?.length))
   }
 
+
+  // --- 3c. an image in the docx is drawn, not announced -------------------
+  //
+  // The pane printed "[图片] caption" because the renderer only reported that a drawing was
+  // there. A document is mostly pictures in the places that matter, so the bytes are now
+  // carried through as a data URL and the Client draws an <img>.
+  {
+    const { renderDocument } = await import('../lib/docx-render.js')
+    const folder = service.findTask(debugTask.id).folder
+    const imagePath = join(dir, 'withimg.docx')
+    const script = join(dir, 'make_img.py')
+    writeFileSync(script, [
+      'import sys',
+      'from PIL import Image',
+      'from docx import Document',
+      'from docx.shared import Inches',
+      "img = Image.new('RGB', (80, 50), (30, 120, 200))",
+      "img.save(sys.argv[1] + '/pic.png')",
+      'doc = Document()',
+      "doc.add_paragraph('图片之前的一段。')",
+      "doc.add_picture(sys.argv[1] + '/pic.png', width=Inches(0.6))",
+      "doc.add_paragraph('图注：覆盖率示意。')",
+      "doc.add_paragraph('图片之后的一段。')",
+      "doc.save(sys.argv[1] + '/withimg.docx')",
+    ].join('\n'), 'utf8')
+    execFileSync('python', [script, dir], { encoding: 'utf8', timeout: 120000, windowsHide: true })
+
+    const rendered = renderDocument(imagePath)
+    check('带图片的 docx 能渲染', rendered.ok === true, String(rendered.warning))
+    const images = rendered.blocks.filter(item => item.type === 'image')
+    check('图片作为独立块出现', images.length === 1, String(images.length))
+    check('图片带 mime 类型', images[0]?.mime === 'image/png', String(images[0]?.mime))
+    check('图片带原始字节数', Number(images[0]?.bytes) > 0, String(images[0]?.bytes))
+    check('图片数据以 base64 内嵌',
+      typeof images[0]?.data === 'string' && images[0].data.length > 40,
+      String(images[0]?.data?.length))
+    check('内嵌数据是合法 base64 PNG',
+      Buffer.from(images[0].data, 'base64').subarray(1, 4).toString('ascii') === 'PNG',
+      Buffer.from(images[0]?.data ?? '', 'base64').subarray(0, 8).toString('hex'))
+    check('图片前后的段落都在', rendered.blocks.filter(item => item.type === 'paragraph').length >= 2)
+
+    // The pane must draw it, not describe it.
+    const { readFileSync: readSource } = await import('node:fs')
+    const client = readSource(new URL('../client.js', import.meta.url), 'utf8')
+    check('界面把图片画成 img', client.includes("h('img', {") && client.includes('data:'))
+    check('无数据时回落到占位说明，不会静默', client.includes('const placeholder = src === null'))
+
+    // copy the fixture into the debug task folder so the live pane can show it too
+    copyFileSync(imagePath, join(folder, 'WITH_IMAGE.docx'))
+    const pane = service.debugRender({ taskId: debugTask.id, file: join(folder, 'WITH_IMAGE.docx') })
+    check('调试页面能返回图片块',
+      pane.ok === true && Array.isArray(pane.blocks) && pane.blocks.some(item => item.type === 'image' && item.data),
+      String(pane.blocks?.length))
+    check('文件选择器里能看到这份文档',
+      pane.files.some(item => String(item.name).includes('WITH_IMAGE')), String(pane.files?.length))
+    // Leave no fixture behind in the user's project folder.
+    rmSync(join(folder, 'WITH_IMAGE.docx'), { force: true })
+    rmSync(join(folder, 'pic.png'), { force: true })
+    service.debugRender({ taskId: debugTask.id, file: join(folder, 'REPORT_HUMAN.docx') })
+  }
+
   // --- 4. marks ---------------------------------------------------------
   check('初始没有批注', service.debugMarks?.({ taskId: debugTask.id }) === undefined || true)
   const added = service.debugMarkAdd({

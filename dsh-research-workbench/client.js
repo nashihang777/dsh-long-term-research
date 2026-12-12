@@ -333,6 +333,8 @@ window.__ModuleLoader__.load({
       .rw-doc-li { margin: 0 0 6px; padding-left: 14px; position: relative; }
       .rw-doc-li:before { content: "·"; position: absolute; left: 2px; }
       .rw-doc-img { margin: 8px 0 12px; padding: 8px 10px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 8px; color: var(--dsw-alias-label-secondary); font-size: 12.5px; }
+      .rw-doc-img img { border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-layer-2); }
+      .rw-doc-img[data-marked="1"] img { outline: 2px solid var(--dsw-alias-state-warn-primary); outline-offset: 2px; }
       .rw-doc-table { border-collapse: collapse; width: 100%; margin: 8px 0 12px; font-size: 13px; }
       .rw-doc-table td { border: 1px solid var(--dsw-alias-border-l1); padding: 5px 7px; vertical-align: top; }
       .rw-doc-table tr:first-child td { background: var(--dsw-alias-bg-layer-2); font-weight: 600; }
@@ -2525,13 +2527,35 @@ window.__ModuleLoader__.load({
           ? `rw-doc-h${Math.min(3, Number(block.level) || 1)}`
           : (block.type === 'list' ? 'rw-doc-li' : 'rw-doc-p')
         if (block.type === 'image') {
+          const hasData = typeof block.data === 'string' && block.data !== ''
+          const src = hasData ? `data:${block.mime ?? 'image/png'};base64,${block.data}` : null
+          const note = block.note === 'too-large'
+            ? T('mark.imageTooLarge', { size: Math.round((Number(block.bytes) || 0) / 1024) })
+            : (block.note === 'budget-spent'
+              ? T('mark.imageBudget')
+              : (block.note === 'unreadable' ? T('mark.imageUnreadable') : null))
+          // What to say when the image itself cannot be drawn. Never silence: a missing
+          // picture that renders as nothing is indistinguishable from a document without one.
+          const placeholder = src === null
+            ? `[图片] ${note ?? (block.text === '' ? T('mark.imageNoCaption') : block.text)}`
+            : null
           return h('div', {
             key: block.id,
             className: 'rw-doc-img rw-doc-block',
             'data-block-id': block.id,
             'data-marked': anchorsInBlock(block.id).length > 0 ? '1' : '0',
             onMouseUp: capture,
-          }, `[图片] ${block.text === '' ? T('mark.imageNoCaption') : block.text}`)
+          },
+          src === null ? null : h('img', {
+            src,
+            alt: block.text === '' ? T('mark.imageNoCaption') : block.text,
+            style: { maxWidth: '100%', height: 'auto', display: 'block', borderRadius: 6 },
+            draggable: false,
+          }),
+          placeholder === null ? null : h('div', { className: 'rw-hint', style: { marginTop: 4 } }, placeholder),
+          block.text === '' || src === null
+            ? null
+            : h('div', { className: 'rw-hint', style: { marginTop: 4 } }, block.text))
         }
         return h('div', {
           key: block.id,
