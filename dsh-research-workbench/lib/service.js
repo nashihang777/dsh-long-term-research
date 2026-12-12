@@ -2292,6 +2292,45 @@ export class ResearchService {
     }
   }
 
+  /**
+   * Bring a draft task's snapshot up to the current built-in workflow.
+   *
+   * Only for tasks that have never run, and never when the user edited the contracts for
+   * this task: their edits are a decision, not a stale cache. Returns true when something
+   * changed, and records it as an event so the change is visible in the task's history.
+   */
+  syncDraftSnapshot(task) {
+    if (task?.contractsEdited === true) return false
+    if (String(task?.status ?? '') !== 'draft') return false
+    if (task?.startedAt !== null && task?.startedAt !== undefined) return false
+    const live = (this.db.workflows ?? []).find(item => item.key === task.workflowKey && item.builtin === true)
+    if (live === undefined) return false
+    const current = {
+      skillKeys: Array.isArray(live.skillKeys) ? [...live.skillKeys] : [],
+      contracts: {
+        review: String(live.contracts?.review ?? ''),
+        acceptance: String(live.contracts?.acceptance ?? ''),
+        exit: String(live.contracts?.exit ?? ''),
+      },
+      signature: workflowSignature(live),
+      stagePolicy: JSON.parse(JSON.stringify(live.stagePolicy ?? {})),
+      entryInputs: JSON.parse(JSON.stringify(live.entryInputs ?? [])),
+    }
+    const snapshot = task.workflowSnapshot ?? {}
+    const sameSignature = String(snapshot.signature ?? '') === current.signature
+    const sameKeys = JSON.stringify(snapshot.skillKeys ?? []) === JSON.stringify(current.skillKeys)
+    if (sameSignature && sameKeys) return false
+    task.workflowSnapshot = { ...snapshot, ...current }
+    task.events = Array.isArray(task.events) ? task.events : []
+    task.events.push({
+      at: nowIso(),
+      kind: 'snapshot',
+      text: this.t('h.event.snapshotSynced', { name: String(live.name ?? '') }),
+    })
+    task.updatedAt = nowIso()
+    return true
+  }
+
   taskWorkflow(task) {
     const skillsByKey = this.skillsByKey()
     const skillKeys = task.workflowSnapshot?.skillKeys ?? []
@@ -2306,6 +2345,9 @@ export class ResearchService {
   }
 
   async validateTaskPreflight(task, { runJudge = true } = {}) {
+    // A never-started task should be judged by today's contracts, not by whatever was in the
+    // library the day it was created.
+    if (this.syncDraftSnapshot(task) === true) this.save()
     const workflow = this.taskWorkflow(task)
     const skillsByKey = this.skillsByKey()
     const caps = this.capabilities()
@@ -2531,6 +2573,8 @@ export class ResearchService {
     if (preflight.confirmed !== true) {
       throw new Error(this.t('h.err.confirmFirst'))
     }
+    // Same rule as pre-flight: an unstarted task starts under today's contracts.
+    if (this.syncDraftSnapshot(task) === true) this.save()
     const currentSignature = workflowSignature(this.taskWorkflow(task))
     if (preflight.signature !== currentSignature) throw new Error(this.t('h.err.signatureChanged'))
     // A task can predate the entry-input feature, or arrive through import. Before

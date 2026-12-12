@@ -36,7 +36,10 @@ export const SKILLS = [
 证据缺口、未验证的判断、本次没做的事，**一律写进 GAPS.md**，一条一段、带编号 G1、G2…，每条写清：缺什么、卡在哪、已试过什么、下一步怎么补。正文（报告/综述）只允许写「见 G1」这样的编号引用，**不得在正文里出现「待验证问题」「不作结论」「本次未接入」「缺口补核」这类过程性自述**——确定性审计会扫正文并判 fail。
 
 ## 产物
-RETRIEVAL_PROTOCOL.json、SEARCH_LOG.jsonl、DEDUPE.json、EVIDENCE.json（去重后的证据表）、冲突差异表、证据缺口说明。
+RETRIEVAL_PROTOCOL.json、SEARCH_LOG.jsonl、DEDUPE.json、EVIDENCE.json（去重后的证据表）、冲突差异表、references.bib（由证据表机械导出：每条的 citation key、题名、作者、年份、DOI 或 arXiv id、URL；第 6 环双盲核对与第 10 环导出都以它为唯一来源，不许在别处另建 bib）、证据缺口说明。
+
+## 导出参考文献
+从 EVIDENCE.json 机械生成 references.bib：一条证据一条 entry，key 用「第一作者姓+年份+序号」，字段至少含 title/author/year/doi 或 eprint/url；生成后自身 sha256 记进 SEARCH_LOG 的末尾。正文只能引用这个 bib 里存在的 key——第 6 环与第 10 环都按它核对，bib 之外出现的引用一律算未核对。
 
 ## 验收断言
 - 检索方案不少于 6 条检索式、不少于 4 类策略、不少于 2 个通道，方案有时间窗与 sha256；沿用旧方案时记了 reusedFrom；

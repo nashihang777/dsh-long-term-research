@@ -477,6 +477,7 @@
   "h.event.runStarted": "Autonomous run started: every stage is driven, audited, reviewed and accepted until the workflow ends.",
   "h.event.runStopped": "Autonomous run stopped: {reason}",
   "h.event.snapshot": "Task workflow contracts/skill chain changed; re-validate",
+  "h.event.snapshotSynced": "Draft snapshot synced to the current \"{name}\" contracts (not started yet, so safe to update)",
   "h.event.stageAccepted": "Stage {index} “{title}” accepted by {reviewer}",
   "h.event.stageDone": "{title}: done{summary}",
   "h.event.stageEscalated": "Stage {index} “{title}” escalated: {reason}",

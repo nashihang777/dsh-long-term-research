@@ -477,6 +477,7 @@
   "h.event.runStarted": "开始自动执行：插件将逐环驱动、审计、评审与验收，直到工作流结束。",
   "h.event.runStopped": "自动执行已停止，原因：{reason}",
   "h.event.snapshot": "修改了任务的工作流契约/技能链，需要重新校验",
+  "h.event.snapshotSynced": "草稿任务的快照已同步到当前版本「{name}」的契约（尚未启动，可安全更新）",
   "h.event.stageAccepted": "第 {index} 环节「{title}」已由 {reviewer} 验收",
   "h.event.stageDone": "{title}：完成{summary}",
   "h.event.stageEscalated": "第 {index} 环节「{title}」升级人工：{reason}",
