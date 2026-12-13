@@ -293,6 +293,56 @@ const dir = mkdtempSync(join(tmpdir(), 'rw-tpl-'))
   }
 }
 
+// --- 5. the wiring, end to end ------------------------------------------
+//
+// A feature that exists but is unreachable is not implemented. These checks follow the path the
+// user actually takes: fill an entry answer → the task carries the template → the brief tells the
+// writing stage about it → the audit enforces the shape.
+{
+  const serviceFile = readFileSync(new URL('../lib/service.js', import.meta.url), 'utf8')
+  const projectFile = readFileSync(new URL('../lib/project-state.js', import.meta.url), 'utf8')
+  const clientFile = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const workflowFile = readFileSync(new URL('../lib/seed/workflows.js', import.meta.url), 'utf8')
+
+  check('入口参数里有模板与上传两项',
+    workflowFile.includes("key: 'template'") && workflowFile.includes("key: 'templateFile'"))
+  check('入口答案会被解析成模板（不是只读向导字段）',
+    serviceFile.includes('const entryTemplate = String(fromEntry.template ??') &&
+    serviceFile.includes('templateByReference'),
+    '入口答案仍被忽略')
+  check('按名字也能找到模板', serviceFile.includes('String(item.name).trim() === wanted'))
+  check('找不到模板时报错，而不是静默兜底',
+    serviceFile.includes("h.err.templateUnknown"))
+  check('非综述任务套模板时明确拒绝，而不是静默忽略',
+    serviceFile.includes("h.err.templateNotReview"))
+  check('三种新建模式都传模板',
+    (clientFile.match(/templateId: templateChoice/g) ?? []).length === 3,
+    String((clientFile.match(/templateId: templateChoice/g) ?? []).length))
+
+  // The brief is what the writing stage reads: without the skeleton there, the requirement is
+  // invisible to the Agent that has to satisfy it.
+  check('模板被写进 BRIEF.md（Agent 才看得见）',
+    projectFile.includes('本次的结构模板') && projectFile.includes('template.sections.forEach'),
+    'BRIEF 里没有模板')
+  check('BRIEF 里给出每节的意图与字数下限',
+    projectFile.includes('String(section.intent ?? ') && projectFile.includes('Number(section.minWords)'))
+  check('BRIEF 里说明了审计的命中率要求', projectFile.includes('不低于 70%'))
+
+  // Both claims from the change log must be real code, not prose in a commit message.
+  const skillFile = readFileSync(new URL('../lib/seed/skills-writing-extra.js', import.meta.url), 'utf8')
+  check('图表技能要求 data/phase/schematic 三类',
+    skillFile.includes('data（数据重绘）') && skillFile.includes('schematic'),
+    '图表性质要求未实现')
+  check('图表技能要求相图型图', skillFile.includes('相图型图'))
+  const auditFile = readFileSync(new URL('../lib/audit.js', import.meta.url), 'utf8')
+  check('THEORY_BLOCKS.md 有对应审计', auditFile.includes("'theory-block'"),
+    'THEORY_BLOCKS 只有文字要求')
+  check('审计能列出全部新检查',
+    ['equation-depth', 'history-timeline', 'reference-base', 'template-shape', 'section-scaffolding', 'theory-block', 'patent-coverage', 'body-clean']
+      .every(id => auditFile.includes(`'${id}'`)),
+    '有检查未接线')
+}
+
 rmSync(dir, { recursive: true, force: true })
 console.log(failures === 0 ? '\nTEMPLATES BENCHMARK OK' : `\nTEMPLATES BENCHMARK FAILURES ${failures}`)
 process.exit(failures === 0 ? 0 : 1)

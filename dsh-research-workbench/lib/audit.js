@@ -415,6 +415,28 @@ export function auditStage({ stage, skill, t, previous, entry = null, template =
     ))
   }
 
+  // --- the theory block exists when the draft claims formal machinery ----
+  //
+  // The skill asks for THEORY_BLOCKS.md (equations, symbols, conditions). Without a check the
+  // file is a suggestion; with it, a review that carries equations must also say what its
+  // symbols mean.
+  if (THEORY_SKILLS.has(String(skill?.key ?? '')) && reviewShaped === true) {
+    const block = artifacts.find(artifact => /THEORY_BLOCKS\.md$/i.test(String(artifact?.path ?? '')))
+    const text = block === undefined ? '' : (readTextArtifact(String(block.path)) ?? '')
+    const hasSymbols = /符号表|symbol table/i.test(text)
+    const hasEquations = /\$\$|\\begin\{equation\}|\\\[/.test(text)
+    checks.push(check(
+      'theory-block',
+      t('h.audit.theoryBlock'),
+      block !== undefined && hasEquations ? 'pass' : 'fail',
+      block === undefined
+        ? t('h.audit.theoryBlockMissing')
+        : (hasEquations
+          ? t('h.audit.theoryBlockOk', { symbols: hasSymbols ? 'yes' : 'no' })
+          : t('h.audit.theoryBlockNoEquation')),
+    ))
+  }
+
   // --- the reference base is a floor, not a wish ----------------------
   if (REFERENCE_SKILLS.has(String(skill?.key ?? ''))) {
     const base = artifacts

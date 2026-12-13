@@ -192,6 +192,27 @@ export function writeBrief(task, dir) {
       lines.push('', '方案里记 `mode: "fresh"`、`userChoice: true`。', '')
     }
   }
+  const template = task?.template
+  if (template !== null && template !== undefined && Array.isArray(template.sections) && template.sections.length > 0) {
+    lines.push(
+      '## 本次的结构模板',
+      '',
+      `模板：**${String(template.name ?? '')}**（来源：${String(template.source ?? 'builtin')}）`,
+      '',
+    )
+    if (String(template.notes ?? '') !== '') lines.push(String(template.notes), '')
+    lines.push('| # | 章节 | 这一节要做什么 | 最少字数 | 必需 |', '|---|---|---|---|---|')
+    template.sections.forEach((section, index) => {
+      lines.push(`| ${index + 1} | ${String(section.title ?? '')} | ${String(section.intent ?? '')} | ${Number(section.minWords) > 0 ? Number(section.minWords) : '—'} | ${section.required === false ? '可选' : '必需'} |`)
+    })
+    lines.push(
+      '',
+      '成文要求：**模板里必需的每一节都要有对应内容**；章节名可以与模板不同，但模板要求的主题不能缺席。',
+      '确有必要省略某节时，在 GAPS.md 记明缺哪一节、为什么；审计会核对模板命中率（不低于 70%）。',
+      '',
+    )
+  }
+
   lines.push(
     '## 给第一个环节的要求',
     '',

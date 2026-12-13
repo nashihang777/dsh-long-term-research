@@ -3617,13 +3617,50 @@ export class ResearchService {
     return keys.includes('rh-review-write')
   }
 
+  /**
+   * Resolve a template reference by id or by name.
+   *
+   * The entry question is free text, so "超导 BCS–BEC 跨越式综述" has to find the same record as
+   * its id does. Returns null when nothing matches, and the caller says so rather than silently
+   * falling back to a guess.
+   */
+  templateByReference(reference) {
+    const wanted = String(reference ?? '').trim()
+    if (wanted === '') return null
+    const records = this.templateRecords()
+    return records.find(item => String(item.id) === wanted)
+      ?? records.find(item => String(item.name).trim() === wanted)
+      ?? records.find(item => String(item.name).toLowerCase().includes(wanted.toLowerCase()))
+      ?? null
+  }
+
   /** Pin a template onto a task, recording where the choice came from. */
   attachTemplate(task, { templateId = null, templateFile = null } = {}) {
+    // The entry answers are the documented interface; the wizard's own fields are a shortcut on
+    // top of them. Reading only the shortcut left the two entry questions dead.
+    const fromEntry = task?.entry ?? {}
+    const entryTemplate = String(fromEntry.template ?? '').trim()
+    const entryFile = String(fromEntry.templateFile ?? '').trim()
+    const file = String(templateFile ?? '').trim() !== '' ? String(templateFile).trim() : entryFile
+    let chosenId = templateId === null || templateId === undefined || String(templateId).trim() === ''
+      ? null
+      : String(templateId).trim()
+    if (chosenId === null && entryTemplate !== '') {
+      const matched = this.templateByReference(entryTemplate)
+      // A reference that matches nothing must not be ignored: the user named a template.
+      if (matched === null) throw new Error(this.t('h.err.templateUnknown', { name: entryTemplate }))
+      chosenId = String(matched.id)
+    }
+
     // A structure template describes a review. Attaching one to a pipeline that writes a report
-    // or a paper would apply review-shaped floors to work that is not a review.
-    if (this.isReviewTask(task) !== true) return null
-    if (templateFile !== null && String(templateFile).trim() !== '') {
-      const imported = this.importTemplate({ path: templateFile })
+    // or a paper would apply review-shaped floors to work that is not a review — but saying so
+    // is required, because the user may have asked for one explicitly.
+    if (this.isReviewTask(task) !== true) {
+      if (chosenId !== null || file !== '') throw new Error(this.t('h.err.templateNotReview'))
+      return null
+    }
+    if (file !== '') {
+      const imported = this.importTemplate({ path: file })
       const chosen = this.templateRecords().find(item => String(item.id) === String(imported.template.id))
       task.template = { ...JSON.parse(JSON.stringify(chosen)), source: 'imported' }
       task.templateId = chosen.id
@@ -3634,7 +3671,7 @@ export class ResearchService {
     const picked = selectTemplate({
       templates: this.templateRecords(),
       topicText,
-      preferredId: templateId,
+      preferredId: chosenId,
     })
     if (picked.template === null) return null
     task.template = JSON.parse(JSON.stringify(picked.template))

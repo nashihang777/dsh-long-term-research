@@ -61,18 +61,7 @@ export function countEquations(text) {
   return { display, inline }
 }
 
-/** Figure kinds from a manifest, if the stage produced one. */
-export function figureMix(chartBudget) {
-  const charts = Array.isArray(chartBudget?.charts) ? chartBudget.charts : []
-  let data = 0
-  let schematic = 0
-  for (const chart of charts) {
-    const kind = String(chart?.kind ?? '').toLowerCase()
-    if (kind === 'data' || kind === 'phase') data += 1
-    else schematic += 1
-  }
-  return { data, schematic, total: charts.length }
-}
+
 
 /**
  * Build the comparison report.
