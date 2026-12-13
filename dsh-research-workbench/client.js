@@ -3467,8 +3467,63 @@ window.__ModuleLoader__.load({
                           }
                         },
                       }, T('taskDetail.reopen')),
+                    // Retry in place. This is also the way out of the stalled state (a task
+                    // marked running with no worker), which is why it does not require an
+                    // escalation to exist.
+                    h(Btn, {
+                      key: 'retry-no-reopen',
+                      size: 'sm',
+                      kind: 'primary',
+                      disabled: busy,
+                      onClick: async () => {
+                        const reason = window.prompt(T('taskDetail.retryPrompt'))
+                        if (reason === null) return
+                        setBusy(true)
+                        try {
+                          const result = await apiPost('task.escalation.retry', {
+                            taskId,
+                            index: stage.index,
+                            reason,
+                            reopen: false,
+                          })
+                          await load()
+                          onRefresh()
+                          toast(result?.resumed === true ? T('toast.retried') : T('toast.nothingToResume'))
+                        } catch (error) {
+                          toast(String(error.message ?? error), 'error')
+                        } finally {
+                          setBusy(false)
+                        }
+                      },
+                    }, T('taskDetail.retryNoReopen')),
+                    h(Btn, {
+                      key: 'retry-reopen',
+                      size: 'sm',
+                      disabled: busy,
+                      onClick: async () => {
+                        const reason = window.prompt(T('taskDetail.retryPrompt'))
+                        if (reason === null) return
+                        setBusy(true)
+                        try {
+                          const result = await apiPost('task.escalation.retry', {
+                            taskId,
+                            index: stage.index,
+                            reason,
+                            reopen: true,
+                          })
+                          await load()
+                          onRefresh()
+                          toast(result?.resumed === true ? T('toast.retried') : T('toast.nothingToResume'))
+                        } catch (error) {
+                          toast(String(error.message ?? error), 'error')
+                        } finally {
+                          setBusy(false)
+                        }
+                      },
+                    }, T('taskDetail.retryReopen')),
                     stage.escalation === null || stage.escalation === undefined
                       ? h(Btn, {
+                        key: 'escalate',
                         size: 'sm',
                         disabled: busy,
                         onClick: async () => {
@@ -3487,24 +3542,25 @@ window.__ModuleLoader__.load({
                         },
                       }, T('taskDetail.escalate'))
                       : h(Btn, {
+                        key: 'handle-manual',
                         size: 'sm',
-                        kind: 'primary',
                         disabled: busy,
                         onClick: async () => {
                           const reason = window.prompt(T('taskDetail.resolvePrompt'))
                           if (reason === null) return
                           setBusy(true)
                           try {
-                            await apiPost('task.stage.resolve', { taskId, index: stage.index, reason })
+                            await apiPost('task.escalation.manual', { taskId, index: stage.index, reason })
                             await load()
-                            toast(T('toast.resolved'))
+                            onRefresh()
+                            toast(T('toast.handedManual'))
                           } catch (error) {
                             toast(String(error.message ?? error), 'error')
                           } finally {
                             setBusy(false)
                           }
                         },
-                      }, T('taskDetail.resolve'))),
+                      }, T('taskDetail.handleManual'))),
                   stage.escalation === null || stage.escalation === undefined
                     ? null
                     : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 6 } },

@@ -3523,6 +3523,121 @@ export class ResearchService {
 
   /** Clear an escalation after a human dealt with it, returning the stage to a
    * workable state (running) without spending an attempt. */
+  /**
+   * Clear an open escalation and put the stage back to work — then decide who works.
+   *
+   * `reopen: false` retries the same stage without spending an attempt: the agent stopped for
+   * an environmental reason (a timeout, a rate limit), not because the work was wrong.
+   * `reopen: true` counts this as another attempt and records why, which is what "退回本环节
+   * 重做" means. Both then restart the automatic run, because clearing a flag without a worker
+   * is what left the task frozen.
+   */
+  retryAfterEscalation(taskId, payload = {}) {
+    this.assertNotExecutor('retry_after_escalation')
+    const t = makeT(this.uiLanguage())
+    const task = this.findTask(taskId)
+    const stage = this.stageOf(task, payload.index)
+    // An escalation is the usual reason to be here, but not the only one: a task can also sit
+    // at `running` with no worker (a crashed loop, a stopped run, an older recovery attempt).
+    // Both cases need the same button, so both are accepted and the differences are recorded.
+    const hadEscalation = stage.escalation !== null && stage.escalation !== undefined
+    const reason = asString(payload.reason, 1000).trim()
+    if (reason.length < 10) throw new Error(this.t('h.err.retryReasonRequired'))
+    const reopen = payload.reopen === true
+    const policy = this.stagePolicyOf(task)
+    const from = stage.status
+
+    stage.escalation = null
+    // `running`, not `pending`: the runner's drive step calls startTask() for a pending stage,
+    // and startTask refuses a task that is already `running` — which this task is. Marking the
+    // stage as already running sends the loop straight to driving it.
+    stage.status = 'running'
+    stage.endedAt = null
+    if (reopen) {
+      stage.attempts = Number(stage.attempts ?? 0) + 1
+    }
+    stage.history = Array.isArray(stage.history) ? stage.history : []
+    stage.history.push({
+      at: nowIso(),
+      from,
+      reason,
+      verdict: stage.verdict ?? null,
+      retry: true,
+      reopen,
+      hadEscalation,
+      // Recorded rather than hidden: this button can exceed maxAttempts on purpose, and the
+      // ledger should say so.
+      override: reopen === true && Number(stage.attempts ?? 0) > policy.maxAttempts,
+    })
+    task.status = 'running'
+    this.event(task, 'retry', this.t(reopen ? 'h.event.escalationRetriedReopen' : 'h.event.escalationRetried', {
+      index: stage.index,
+      title: stage.title,
+      reason,
+    }))
+    this.gateLog(task, {
+      action: reopen ? 'retry-reopen' : 'retry',
+      taskId: task.id,
+      stageIndex: stage.index,
+      reason,
+      attempts: stage.attempts ?? 0,
+    })
+
+    // A task that already produced accepted work has been confirmed once; asking again here
+    // would be the second dead end. A never-started task still needs its confirmation.
+    if (task.preflight?.confirmed !== true && this.canResumeWithoutConfirm(task) === true) {
+      task.preflight = {
+        ...(task.preflight ?? {}),
+        confirmed: true,
+        confirmedAt: nowIso(),
+        confirmedBy: 'reused-after-escalation',
+      }
+    }
+    this.save()
+
+    const run = this.startRun(taskId, {})
+    return {
+      ok: run.ok !== false,
+      resumed: run.ok === true,
+      summary: run.ok === true ? t('h.tool.runStarted') : String(run.summary ?? ''),
+      run,
+      task: this.fullTask(this.findTask(taskId)),
+    }
+  }
+
+  /** A task that has real accepted progress was confirmed before, so it may resume. */
+  canResumeWithoutConfirm(task) {
+    const started = task?.startedAt !== null && task?.startedAt !== undefined
+    const progress = (task?.stages ?? []).some(stage => stage.status === 'accepted' || stage.status === 'skipped')
+    return started === true && progress === true
+  }
+
+  /**
+   * Hand the escalated stage to the user: clear the escalation, leave the stage open, and do
+   * NOT start a worker. The point is to make manual work possible — drive one stage by hand,
+   * edit the files yourself, then complete and accept as usual.
+   */
+  handleEscalationManually(taskId, payload = {}) {
+    this.assertNotExecutor('handle_escalation_manually')
+    const task = this.findTask(taskId)
+    const stage = this.stageOf(task, payload.index)
+    if (stage.escalation === null || stage.escalation === undefined) {
+      throw new Error(this.t('h.err.stageNotEscalated'))
+    }
+    const note = asString(payload.reason, 1000).trim()
+    if (note.length < 10) throw new Error(this.t('h.err.resolveReasonRequired'))
+    stage.escalation = null
+    stage.status = 'running'
+    stage.endedAt = null
+    stage.history = Array.isArray(stage.history) ? stage.history : []
+    stage.history.push({ at: nowIso(), from: 'escalated', reason: note, verdict: stage.verdict ?? null, manual: true })
+    task.status = 'running'
+    this.event(task, 'resolve', this.t('h.event.escalationManual', { index: stage.index, title: stage.title, note }))
+    this.gateLog(task, { action: 'resolve-manual', taskId: task.id, stageIndex: stage.index, note })
+    this.save()
+    return { ok: true, task: this.fullTask(task) }
+  }
+
   resolveEscalation(taskId, payload = {}) {
     this.assertNotExecutor('resolve_escalation')
     const task = this.findTask(taskId)

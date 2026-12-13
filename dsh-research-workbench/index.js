@@ -90,6 +90,10 @@ function actionHandler(service, ctx) {
       case 'task.rebase': return service.rebaseTask(payload.taskId)
       case 'task.stage.reopen': return service.reopenStage(payload.taskId, payload)
       case 'task.stage.escalate': return service.escalateStage(payload.taskId, payload)
+      // Recovery from an escalated stage: retry the run, retry with a reopen, or hand it to
+      // the user. Without these three the task had no way forward at all.
+      case 'task.escalation.retry': return service.retryAfterEscalation(payload.taskId, payload)
+      case 'task.escalation.manual': return service.handleEscalationManually(payload.taskId, payload)
       case 'task.stage.resolve': return service.resolveEscalation(payload.taskId, payload)
       case 'task.stage.accept': return service.acceptStage(payload.taskId, payload)
       case 'task.acknowledge': return service.acknowledgeRisks(payload.taskId)
