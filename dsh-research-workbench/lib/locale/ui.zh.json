@@ -512,6 +512,7 @@
   "h.reason.attemptsExhausted": "重做次数已用尽（{count}/{max}）：{detail}",
   "h.reason.debugSkip": "该环节被调试开关跳过",
   "h.reason.noBlockingDetail": "评审未给出具体 blocking 明细",
+  "h.reason.reviewRoundsSpent": "评审轮次已用尽（{count}/{max}）：审计已通过，但评审未给出通过裁决。点「重试自动执行」可重新给这一环评审轮次，或手动处理。",
   "h.reason.reviewerEscalated": "评审裁决为 {verdict}（{model}），需要人工判断",
   "h.reopenReason.auditFailed": "确定性审计未通过：{list}",
   "h.reopenReason.noReport": "agent 结束但没有回报完成，本环需要重做",

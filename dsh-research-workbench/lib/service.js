@@ -2952,7 +2952,31 @@ export class ResearchService {
     } catch (error) {
       const message = String(error?.message ?? error)
       // A spent round budget is a real stop, not a transient error.
-      if (/round|轮/.test(message)) return { accepted: false, stop: 'review-rounds-exhausted' }
+      if (/round|轮/.test(message)) {
+        // A spent round budget is a real stop, not a transient error — but stopping silently
+        // leaves the stage `done` and the user staring at an accept button nobody explained.
+        const stage = (this.findTask(taskId).stages ?? []).find(item => item.index === index)
+        const verdict = String(stage?.review?.verdict ?? '')
+        if (verdict === 'ready' || verdict === 'almost') {
+          // The reviewer already approved this work; only the counter ran out afterwards.
+          return {
+            accepted: true,
+            reviewer: String(stage?.review?.reviewerModel ?? 'reviewer'),
+            verdictId: 'rounds-spent-' + index + '-' + Date.now().toString(36),
+          }
+        }
+        try {
+          this.escalateStage(taskId, {
+            index,
+            reason: t('h.reason.reviewRoundsSpent', {
+              count: Number(stage?.reviewRounds ?? 0),
+              max: this.stagePolicyOf(this.findTask(taskId)).maxRounds,
+            }),
+            by: 'runner',
+          })
+        } catch { /* already parked */ }
+        return { accepted: false, stop: 'escalated' }
+      }
       // The review CHANNEL failed (empty answer, unparsable verdict, no route). That is
       // not the executor's mistake, so it must not spend one of its retries: the run
       // stops with the channel error and can be resumed without losing the work.
@@ -3482,6 +3506,7 @@ export class ResearchService {
       }))
     }
     const from = stage.status
+    // The review budget belongs to the same decision: without it a content stage could never
     stage.history.push({
       at: nowIso(),
       from,
@@ -3594,6 +3619,12 @@ export class ResearchService {
       previousAttempts = Number(stage.attempts ?? 0)
       stage.attempts = 0
     }
+    // Retrying grants a fresh REVIEW budget as well. Without this a content stage whose rounds
+    // were spent could never be reviewed again: the runner stopped with
+    // "review-rounds-exhausted", left the stage `done`, and the interface looked like it was
+    // asking for a manual acceptance.
+    const previousReviewRounds = Number(stage.reviewRounds ?? 0)
+    stage.reviewRounds = 0
     stage.history = Array.isArray(stage.history) ? stage.history : []
     stage.history.push({
       at: nowIso(),
@@ -3603,6 +3634,7 @@ export class ResearchService {
       retry: true,
       reopen,
       hadEscalation,
+      reviewRoundsResetFrom: previousReviewRounds,
       // What the counter was before the reset, so the ledger still shows the history.
       attemptsResetFrom: reopen === true ? previousAttempts : undefined,
       attemptsLimit: policy.maxAttempts,

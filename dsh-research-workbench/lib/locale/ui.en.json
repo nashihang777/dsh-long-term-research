@@ -512,6 +512,7 @@
   "h.reason.attemptsExhausted": "Retries exhausted ({count}/{max}): {detail}",
   "h.reason.debugSkip": "This stage was skipped by the debug switch",
   "h.reason.noBlockingDetail": "the review named no specific blocking item",
+  "h.reason.reviewRoundsSpent": "Review rounds are spent ({count}/{max}): the audit passed but the reviewer never approved. Retry the run to grant fresh rounds, or handle it manually.",
   "h.reason.reviewerEscalated": "The reviewer returned {verdict} ({model}); a human has to decide",
   "h.reopenReason.auditFailed": "Deterministic audit failed: {list}",
   "h.reopenReason.noReport": "The agent stopped without reporting completion; this stage must be redone",
