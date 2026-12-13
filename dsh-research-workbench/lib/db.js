@@ -38,6 +38,9 @@ function emptyDb() {
       // output language is what workflows write their tables and reports in.
       uiLanguage: 'zh',
       outputLanguage: 'zh',
+      // Default retry budget per stage. A task can override it at creation; this is the
+      // value new tasks inherit and existing tasks fall back to when they never set one.
+      stageMaxAttempts: 3,
       // Skills are registered in groups; only these groups are offered unless
       // the user turns more on (design doc §5.7: core only by default).
       enabledGroups: ['core'],

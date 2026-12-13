@@ -106,8 +106,10 @@ try {
     const result = service.retryAfterEscalation(task.id, { index: 2, reason: '这次换个思路重做本环节', reopen: true })
     const after = service.findTask(task.id)
     check('重试退回：升级被清除', after.stages[1].escalation === null)
-    check('重试退回：计一次重做', after.stages[1].attempts === 4, String(after.stages[1].attempts))
-    check('重试退回：超上限被如实标记', (after.stages[1].history ?? []).some(item => item.override === true))
+    check('重试退回：重做次数清零重新计数', after.stages[1].attempts === 0, String(after.stages[1].attempts))
+    check('重试退回：历史记下清零前用了几次',
+      (after.stages[1].history ?? []).some(item => item.reopen === true && item.attemptsResetFrom === 3),
+      JSON.stringify((after.stages[1].history ?? []).slice(-1)))
     check('重试退回：真的启动了自动执行', result.resumed === true || service.runs.has(task.id))
     await settle(task.id)
   }

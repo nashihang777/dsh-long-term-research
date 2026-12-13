@@ -1512,9 +1512,8 @@ window.__ModuleLoader__.load({
      * Rendered on the workflow-selection step, next to the choice and the gate that
      * requires the answers: putting it on a later step made this step unreachable.
      */
-    function EntryInputForm({ chosen, entry, entryMissing, onChange }) {
+    function EntryInputForm({ chosen, entry, entryMissing, onChange, maxAttempts, onChangeAttempts, maxAttemptsFallback }) {
       const definitions = chosen?.entryInputs ?? []
-      if (definitions.length === 0) return null
       return h('div', { className: 'rw-card' },
         h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('wizard.entryTitle')),
         h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('wizard.entryHint')),
@@ -1534,6 +1533,21 @@ window.__ModuleLoader__.load({
             placeholder: definition.placeholder ?? '',
             onChange: event => onChange(definition.key, event.target.value),
           })))),
+        h('div', { style: { marginTop: 8 } },
+          h(Field, {
+            label: T('wizard.maxAttempts'),
+            hint: T('wizard.maxAttemptsHint', { fallback: maxAttemptsFallback }),
+            id: 'rw-entry-max-attempts',
+          },
+          h('input', {
+            className: 'rw-input',
+            type: 'number',
+            min: 1,
+            max: 10,
+            value: maxAttempts,
+            placeholder: String(maxAttemptsFallback),
+            onChange: event => onChangeAttempts(event.target.value),
+          }))),
         entryMissing.length === 0
           ? null
           : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 8 } },
@@ -1561,6 +1575,8 @@ window.__ModuleLoader__.load({
       const [workflowId, setWorkflowId] = useState(start.workflowId ?? (data.workflows.find(workflow => workflow.builtin)?.id ?? data.workflows[0]?.id ?? ''))
       // Answers to the chosen workflow's entry questions, keyed by input key.
       const [entry, setEntry] = useState(start.entry ?? {})
+      // Retry budget for every stage of THIS task. Blank means "use the profile setting".
+      const [maxAttempts, setMaxAttempts] = useState('')
       // Workflows declared by files in the chosen folder, loaded on demand.
       const [projectWorkflows, setProjectWorkflows] = useState([])
       const [projectLoading, setProjectLoading] = useState(false)
@@ -1651,8 +1667,9 @@ window.__ModuleLoader__.load({
           const retrievalChoice = protocol !== null && protocol.exists === true
             ? { mode: retrieval }
             : { mode: 'fresh' }
+          const attemptsChoice = maxAttempts === '' ? undefined : Number(maxAttempts)
           const payload = mode === 'builtin'
-            ? { name: name.trim(), folder: folder.trim(), workflowId, entry, retrieval: retrievalChoice }
+            ? { name: name.trim(), folder: folder.trim(), workflowId, entry, maxAttempts: attemptsChoice, retrieval: retrievalChoice }
             : (mode === 'file'
               // A project workflow also accepts the user's contract edits: its DSL
               // supplies the chain, the user may tighten the three contracts.
@@ -1661,6 +1678,7 @@ window.__ModuleLoader__.load({
                 folder: folder.trim(),
                 workflowFile: projectFile.path,
                 entry,
+                maxAttempts: attemptsChoice,
                 contracts,
                 retrieval: retrievalChoice,
               }
@@ -1670,6 +1688,7 @@ window.__ModuleLoader__.load({
                 skillKeys,
                 workflowName: wlName.trim() || T('wizard.defaultComboName', { name: name.trim() }),
                 entry,
+                maxAttempts: attemptsChoice,
                 contracts,
                 saveWorkflow: saveAs,
                 retrieval: retrievalChoice,
@@ -1682,7 +1701,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [name, folder, mode, workflowId, projectFile, entry, skillKeys, wlName, contracts, saveAs, toast, onCreated, protocol, retrieval])
+      }, [name, folder, mode, workflowId, projectFile, entry, skillKeys, wlName, contracts, saveAs, maxAttempts, toast, onCreated, protocol, retrieval])
 
       return h(Modal, {
         title: T('wizard.title'),
@@ -1817,6 +1836,9 @@ window.__ModuleLoader__.load({
         entry,
         entryMissing,
         onChange: (key, value) => setEntry(previous => ({ ...previous, [key]: value })),
+        maxAttempts,
+        onChangeAttempts: setMaxAttempts,
+        maxAttemptsFallback: data.settings.stageMaxAttempts ?? 3,
       })) : null,
       step === 2 ? h('div', { 'data-tour': 'wizard-summary', className: 'rw-col' },
         entryDefs.length === 0 ? null : h('div', { className: 'rw-card' },
@@ -1998,7 +2020,10 @@ window.__ModuleLoader__.load({
       const save = async () => {
         setSaving(true)
         try {
-          await apiPost('settings.update', { enabledGroups: groups })
+          await apiPost('settings.update', {
+            enabledGroups: groups,
+            stageMaxAttempts: Number(maxAttempts),
+          })
           toast(T('groups.saved'))
           await onSave()
         } catch (error) {
@@ -3615,7 +3640,7 @@ window.__ModuleLoader__.load({
                           setBusy(false)
                         }
                       },
-                    }, T('taskDetail.retryNoReopen')),
+                    }, T('taskDetail.retryNoReopen') + ' · ' + T('taskDetail.retryNoReopenHint')),
                     h(Btn, {
                       key: 'retry-reopen',
                       size: 'sm',
@@ -3644,7 +3669,7 @@ window.__ModuleLoader__.load({
                           setBusy(false)
                         }
                       },
-                    }, T('taskDetail.retryReopen')),
+                    }, T('taskDetail.retryReopen') + ' · ' + T('taskDetail.retryReopenHint')),
                     stage.escalation === null || stage.escalation === undefined
                       ? h(Btn, {
                         key: 'escalate',
@@ -4884,6 +4909,8 @@ window.__ModuleLoader__.load({
       // capability cards, whose rows are otherwise fetched after mount.
       const [toggleRows, setToggleRows] = useState(Array.isArray(initialToggleRows) ? initialToggleRows : [])
       const [groups, setGroups] = useState(data.settings.enabledGroups ?? ['core'])
+      // Profile default for the per-stage retry budget; a task can override it at creation.
+      const [maxAttempts, setMaxAttempts] = useState(String(data.settings.stageMaxAttempts ?? 3))
       // Which toggle row has its credential field open, and what is typed in it.
       const [credentialFor, setCredentialFor] = useState(null)
       const [credentialValue, setCredentialValue] = useState('')
@@ -4905,7 +4932,11 @@ window.__ModuleLoader__.load({
       const saveLanguage = useCallback(async () => {
         setBusy(true)
         try {
-          const result = await apiPost('settings.update', { uiLanguage, outputLanguage })
+          const result = await apiPost('settings.update', {
+            uiLanguage,
+            outputLanguage,
+            stageMaxAttempts: Number(maxAttempts),
+          })
           SETTINGS_DRAFT = groupsDirty ? { uiLanguage, outputLanguage, groups } : null
           if (dirtyRef !== undefined) dirtyRef.current = groupsDirty
           toast(T('toast.settingsSaved'))
@@ -4916,7 +4947,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [uiLanguage, outputLanguage, groups, groupsDirty, toast, onSaved, dirtyRef])
+      }, [uiLanguage, outputLanguage, groups, groupsDirty, maxAttempts, toast, onSaved, dirtyRef])
 
       // `groups` is a dependency here on purpose: leaving it out kept a stale
       // array in the closure, so ticking a group and saving wrote the old list.
@@ -5046,6 +5077,27 @@ window.__ModuleLoader__.load({
               : (uiLanguage !== settings.uiLanguage
                 ? T('settings.saveAndSwitch', { lang: (data.languages.find(item => item.code === uiLanguage) ?? {}).label ?? uiLanguage })
                 : T('settings.languageSave'))))),
+        h('div', { className: 'rw-card' },
+          h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.stageMaxAttempts')),
+          h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('settings.stageMaxAttemptsHint')),
+          h('div', { className: 'rw-row', style: { gap: 8, alignItems: 'center' } },
+            h('input', {
+              className: 'rw-input',
+              type: 'number',
+              min: 1,
+              max: 10,
+              style: { maxWidth: 120 },
+              value: maxAttempts,
+              onChange: event => setMaxAttempts(event.target.value),
+            }),
+            h('span', { className: 'rw-hint' }, T('settings.stageMaxAttemptsUnit'))),
+          h('div', { className: 'rw-row', style: { justifyContent: 'flex-end', marginTop: 8 } },
+            h(Btn, {
+              size: 'sm',
+              kind: 'primary',
+              disabled: busy || Number(maxAttempts) === Number(settings.stageMaxAttempts ?? 3),
+              onClick: saveGroups,
+            }, busy ? T('common.saving') : T('settings.stageMaxAttemptsSave')))),
         h('div', { className: 'rw-card' },
           h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('settings.groupsTitle')),
           h('div', { className: 'rw-hint', style: { marginBottom: 8 } }, T('settings.groupsHint')),

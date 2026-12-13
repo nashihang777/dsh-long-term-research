@@ -531,6 +531,15 @@ export class ResearchService {
       if (next.length === 0) throw new Error(this.t('h.err.noGroupsSelected'))
       this.db.settings.enabledGroups = next
     }
+    if (payload.stageMaxAttempts !== undefined) {
+      // One to ten: zero would make every stage fail its first reopen, and a hundred is not
+      // a budget, it is an excuse to loop.
+      const value = Number(payload.stageMaxAttempts)
+      if (!Number.isFinite(value) || Math.floor(value) < 1 || Math.floor(value) > 10) {
+        throw new Error(this.t('h.err.stageMaxAttemptsRange'))
+      }
+      this.db.settings.stageMaxAttempts = Math.floor(value)
+    }
     this.save()
     this.onRegistrationChanged()
     return { ok: true, settings: this.settingsView(), groups: this.groupView() }
@@ -543,6 +552,7 @@ export class ResearchService {
       uiLanguageLabel: LANG_LABELS[this.uiLanguage()],
       outputLanguageLabel: OUTPUT_LANGUAGES[this.outputLanguage()] ?? this.outputLanguage(),
       enabledGroups: this.enabledGroups(),
+      stageMaxAttempts: Number(this.db.settings?.stageMaxAttempts) > 0 ? Math.floor(Number(this.db.settings.stageMaxAttempts)) : 3,
       toggles: this.toggles(),
       modelRoute: this.db.settings.modelRoute ?? { provider: '', model: '' },
       resolvedRoute: this.resolveRoute(),
@@ -2006,6 +2016,17 @@ export class ResearchService {
     const name = asString(payload.name, 120).trim()
     if (name === '') throw new Error(this.t('h.err.taskNameRequired'))
     const folder = this.ensureFolder(payload.folder)
+    // Per-task retry budget. Absent means "use the profile setting"; it deliberately does not
+    // get baked into the snapshot, so changing the profile default later still applies to tasks
+    // that never asked for their own.
+    let stagePolicyOverride
+    if (payload.maxAttempts !== undefined && payload.maxAttempts !== null && String(payload.maxAttempts) !== '') {
+      const value = Number(payload.maxAttempts)
+      if (!Number.isFinite(value) || Math.floor(value) < 1 || Math.floor(value) > 10) {
+        throw new Error(this.t('h.err.stageMaxAttemptsRange'))
+      }
+      stagePolicyOverride = { maxAttempts: Math.floor(value) }
+    }
     let workflow = null
     let customWorkflow = null
     if (typeof payload.workflowFile === 'string' && payload.workflowFile !== '') {
@@ -2155,6 +2176,9 @@ export class ResearchService {
         })),
       },
       entry,
+      // Per-task retry budget chosen at creation; stagePolicyOf prefers it over the profile
+      // setting and the workflow default, and it is deliberately outside the snapshot.
+      stagePolicyOverride,
       status: 'draft',
       parentId: null,
       rootId: null,
@@ -3396,8 +3420,17 @@ export class ResearchService {
   stagePolicyOf(task) {
     const policy = task?.workflowSnapshot?.stagePolicy ?? {}
     const debug = task?.debug ?? {}
+    const settings = this.db.settings ?? {}
     const maxRounds = Number(policy.maxRounds) > 0 ? Math.floor(Number(policy.maxRounds)) : 2
-    const maxAttempts = Number(policy.maxAttempts) > 0 ? Math.floor(Number(policy.maxAttempts)) : 3
+    // Attempt budget, most specific wins: the task's own choice, then the profile setting,
+    // then what the workflow declares, then 3. A per-task value is what makes "this task gets
+    // five tries" possible without changing everyone else's runs.
+    const taskAttempts = Number(task?.stagePolicyOverride?.maxAttempts)
+    const settingsAttempts = Number(settings.stageMaxAttempts)
+    const declaredAttempts = Number(policy.maxAttempts)
+    const maxAttempts = taskAttempts > 0
+      ? Math.floor(taskAttempts)
+      : (settingsAttempts > 0 ? Math.floor(settingsAttempts) : (declaredAttempts > 0 ? Math.floor(declaredAttempts) : 3))
     // Every stage defaults to the deterministic audit: autonomous acceptance must
     // never invent a review that nobody paid for.
     const count = (task?.stages ?? []).length
@@ -3546,6 +3579,7 @@ export class ResearchService {
     const reopen = payload.reopen === true
     const policy = this.stagePolicyOf(task)
     const from = stage.status
+    let previousAttempts = 0
 
     stage.escalation = null
     // `running`, not `pending`: the runner's drive step calls startTask() for a pending stage,
@@ -3554,7 +3588,11 @@ export class ResearchService {
     stage.status = 'running'
     stage.endedAt = null
     if (reopen) {
-      stage.attempts = Number(stage.attempts ?? 0) + 1
+      // Reopening through this button grants a fresh budget: the count is cleared rather
+      // than incremented, which is the difference between "one more attempt" (refused at the
+      // limit) and "start counting again" (a deliberate decision the user just made).
+      previousAttempts = Number(stage.attempts ?? 0)
+      stage.attempts = 0
     }
     stage.history = Array.isArray(stage.history) ? stage.history : []
     stage.history.push({
@@ -3565,9 +3603,9 @@ export class ResearchService {
       retry: true,
       reopen,
       hadEscalation,
-      // Recorded rather than hidden: this button can exceed maxAttempts on purpose, and the
-      // ledger should say so.
-      override: reopen === true && Number(stage.attempts ?? 0) > policy.maxAttempts,
+      // What the counter was before the reset, so the ledger still shows the history.
+      attemptsResetFrom: reopen === true ? previousAttempts : undefined,
+      attemptsLimit: policy.maxAttempts,
     })
     task.status = 'running'
     this.event(task, 'retry', this.t(reopen ? 'h.event.escalationRetriedReopen' : 'h.event.escalationRetried', {
@@ -3821,6 +3859,10 @@ export class ResearchService {
       workflowSnapshot: JSON.parse(JSON.stringify(parent.workflowSnapshot ?? {})),
       // The brief, verbatim: that is what "same entry parameters" means.
       entry: JSON.parse(JSON.stringify(parent.entry ?? {})),
+      // Forked work should not silently inherit a different budget than its parent.
+      stagePolicyOverride: parent.stagePolicyOverride === undefined || parent.stagePolicyOverride === null
+        ? undefined
+        : JSON.parse(JSON.stringify(parent.stagePolicyOverride)),
       status: 'draft',
       // A peer, not a fork.
       parentId: null,
