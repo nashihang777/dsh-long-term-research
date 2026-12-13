@@ -104,6 +104,12 @@ function actionHandler(service, ctx) {
       }
       case 'task.fork': return service.forkTask(payload.taskId, payload)
       case 'task.duplicate': return service.duplicateTask(payload.taskId, payload)
+      // Benchmark against a human-written review: read-only, one report file.
+      case 'task.benchmark': return service.benchmarkTask(payload)
+      case 'template.list': return { ok: true, templates: service.templates() }
+      case 'template.save': return service.saveTemplate(payload)
+      case 'template.import': return service.importTemplate(payload)
+      case 'template.delete': return service.deleteTemplate(payload.templateId)
       case 'revision.list': return service.listRevisions(payload)
       case 'revision.activate': return service.setActiveRevision(payload)
       case 'revision.add': return service.addRevision(payload)

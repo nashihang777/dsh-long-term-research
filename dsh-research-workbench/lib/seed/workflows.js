@@ -245,7 +245,7 @@ const BASE_WORKFLOWS = [
       ],
     },
     contracts: {
-      review: '评审由异族模型执行，按综述标准判事：范围与检索式是否可复现、纳排标准是否可判定、归纳是否区分了共识与分歧、引言是否守规矩、引用是否可核实。意见分 blocking / important / minor，blocking 必须指明是哪一节、缺哪类证据。第 7 环「批判评审」只负责出意见与分档，改稿由第 8 环「修订与复评收敛」负责——第 7 环 accepted 的条件是评审已完成并落盘，不要求 blocking 闭环；blocking 闭环是第 8 环的判据。轮次按环节独立计数（第 7 环 reviewRounds、第 8 环 reviseRounds，各自上限 2），不存在两环共享同一计数器的规则。',
+      review: '评审由异族模型执行，按综述标准判事：范围与检索式是否可复现、纳排标准是否可判定、归纳是否区分了共识与分歧、引言是否守规矩、引用是否可核实、成文是否遵循本任务的结构模板。意见分 blocking / important / minor，blocking 必须指明是哪一节、缺哪类证据。第 7 环「批判评审」只负责出意见与分档，改稿由第 8 环「修订与复评收敛」负责——第 7 环 accepted 的条件是评审已完成并落盘，不要求 blocking 闭环；blocking 闭环是第 8 环的判据。轮次按环节独立计数（第 7 环 reviewRounds、第 8 环 reviseRounds，各自上限 2），不存在两环共享同一计数器的规则。',
       // 逐环节判据：每个环节都由自己的验收断言判 accepted。
       acceptance: [
         '第 1 环「综述范围与检索式」判据：检索式可在**本环写明的数据库**上原样复现且含时间窗与同义词——数据库取自入口 databases；入口未填时固定为 arXiv、OpenAlex、Semantic Scholar 三通道，并在 SEARCH_SCOPE.json 的 databases 字段逐条列出，未列出的数据库不得出现在检索式里；“指定数据库”因此不再悬空。纳排标准每条能对着题名摘要判真假；分类维度 3 到 4 个并给出名称；预期贡献写成一句，并写明它相对于哪一类既有工作（分类来自入口与常识判断，不引用检索结果——第 1 环在第 2 环之前，不能依赖后者的产物）；「尚无综述」这类断言本环不许写，等第 2 环检索后再由第 3 环回填证据。签收人：确定性审计（reviewer=audit，verdictId=audit-1），范围界定是机械产物不消耗评审轮次；记录落 verdicts/01-rh-review-scope.json。',
@@ -326,6 +326,20 @@ export const ENTRY_INPUTS = {
       hint: '选填。列出要用的数据库或索引，分号分隔，例如「arXiv；OpenAlex；Semantic Scholar」。不填则固定为这三个内置通道——第 1 环的「检索式可在指定数据库原样复现」以这里（或默认三通道）为准，不再悬空。',
       required: false,
       placeholder: '例如：arXiv；OpenAlex；Semantic Scholar',
+    },
+    {
+      key: 'template',
+      label: '结构模板',
+      hint: '选填。留空则由插件按主题自动选一套（并写明选的哪套、为什么）；也可以直接填写模板名或 id。模板决定章节骨架，不影响结论。',
+      required: false,
+      placeholder: '例如：超导 BCS–BEC 跨越式综述',
+    },
+    {
+      key: 'templateFile',
+      label: '上传模板或范文',
+      hint: '选填。填一个文件的绝对路径：可以是写好的结构模板，也可以是一篇同类综述全文——插件只取它的章节骨架，正文、数字与引文都不会被复制。',
+      required: false,
+      placeholder: '例如：F:\\papers\\review.pdf',
     },
     {
       key: 'patentScan',

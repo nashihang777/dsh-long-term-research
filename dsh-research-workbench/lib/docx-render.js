@@ -28,7 +28,51 @@ export const MAX_TEXT = 400_000
 /** Plain text is read directly, so it gets a byte cap instead of a block cap. */
 const MAX_TEXT_BYTES = 8 * 1024 * 1024
 
-const PYTHONS = ['python', 'python3']
+/**
+ * Where the interpreter is.
+ *
+ * The DSH host process does not necessarily inherit the shell's PATH: `python` can exit 9009
+ * here while the user has a working Conda on another drive. Rather than telling them to fix
+ * PATH, ask in the places Windows itself records.
+ */
+let pythonCache = null
+
+function pythonCandidates() {
+  if (pythonCache !== null) return pythonCache
+  const list = []
+  const push = (command, prefix = []) => {
+    if (typeof command !== 'string' || command.trim() === '') return
+    if (list.some(item => item.command === command && item.prefix.join(' ') === prefix.join(' '))) return
+    list.push({ command, prefix })
+  }
+  push(process.env.RW_PYTHON)
+  push(process.env.DSH_PYTHON)
+  push(process.env.PYTHON)
+  push('python')
+  push('python3')
+  // The Windows launcher often stays on PATH even when python does not.
+  push('py', ['-3'])
+
+  // The registry records every installed interpreter, including ones on other drives.
+  if (process.platform === 'win32') {
+    try {
+      const result = execFileSync('reg', ['query', 'HKCU\\Software\\Python\\PythonCore', '/s', '/v', 'ExecutablePath'], {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+      })
+      for (const match of String(result).matchAll(/ExecutablePath\s+REG_SZ\s+(.+)/g)) push(match[1].trim())
+    } catch { /* no registry entry: the rest of the list still applies */ }
+  }
+
+  const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
+  if (home !== '') {
+    push(home + '\\miniconda3\\python.exe')
+    push(home + '\\anaconda3\\python.exe')
+  }
+  pythonCache = list
+  return list
+}
 
 /** Shared preamble: Windows consoles default to GBK, and Chinese text makes print() raise. */
 const PY_HEAD = `
@@ -266,7 +310,8 @@ paragraphs = []
 for page_index, page in enumerate(reader.pages):
     text = page.extract_text() or ''
     for chunk in text.split('\\n\\n'):
-        cleaned = ' '.join(chunk.split())
+        lines_in_chunk = [line.strip() for line in chunk.split('\\n')]
+        cleaned = '\\n'.join(line for line in lines_in_chunk if line != '')
         if cleaned == '':
             continue
         paragraphs.append(cleaned[:4000])
@@ -279,8 +324,8 @@ print(json.dumps({'pages': len(reader.pages), 'paragraphs': paragraphs}, ensure_
 
 function runPython(script, args, timeout = 120_000) {
   let lastError = ''
-  for (const command of PYTHONS) {
-    const result = spawnSync(command, ['-c', script, ...args], {
+  for (const candidate of pythonCandidates()) {
+    const result = spawnSync(candidate.command, [...candidate.prefix, '-c', script, ...args], {
       encoding: 'utf8',
       timeout,
       windowsHide: true,

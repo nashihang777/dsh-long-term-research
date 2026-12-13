@@ -28,6 +28,9 @@ import {
 } from './toggles.js'
 import { discoverWorkflowFiles, readWorkflowFile } from './workflow-dsl.js'
 import { findReusableProtocol } from './search-protocol.js'
+import { describeTemplate, parseTemplateFromText, selectTemplate, templateAdherence } from './templates.js'
+import { benchmarkMarkdown, benchmarkReview, countEquations, countReferenceEntries } from './benchmark.js'
+import { BUILTIN_TEMPLATES } from './seed/templates.js'
 import { loadFeedFromDisk, pushFeed, readFeed, resetFeed } from './run-feed.js'
 import { blockIndex, renderDocument, sheetIndex } from './docx-render.js'
 import {
@@ -1743,6 +1746,10 @@ export class ResearchService {
       // two columns for that stage; without this field it could not tell, and rendered
       // the ordinary layout for every stage.
       debugStage: task.workflowSnapshot?.debugStage ?? null,
+      // Which skeleton this run follows, plus why — the interface shows both.
+      template: this.templateFor(task),
+      templateId: task.templateId ?? null,
+      templateReason: task.templateReason ?? null,
       debugOf: task.debugOf ?? null,
       duplicatedFrom: task.duplicatedFrom ?? null,
       createdAt: task.createdAt,
@@ -1810,6 +1817,8 @@ export class ResearchService {
       version: this.version ?? '0.0.0',
       dataDir: this.store.file,
       settings: this.settingsView(),
+      // Templates are part of the state so the wizard can offer them without a second call.
+      templates: this.templates(),
       languages: LANGS.map(code => ({ code, label: LANG_LABELS[code] })),
       outputLanguages: Object.entries(OUTPUT_LANGUAGES).map(([code, label]) => ({ code, label })),
       groups: this.groupView(),
@@ -2181,6 +2190,11 @@ export class ResearchService {
         })),
       },
       entry,
+      // The structure template this run follows (pinned at creation): a review must not
+      // change shape halfway, so the resolved skeleton is stored on the task itself.
+      template: null,
+      templateId: null,
+      templateReason: null,
       // Per-task retry budget chosen at creation; stagePolicyOf prefers it over the profile
       // setting and the workflow default, and it is deliberately outside the snapshot.
       stagePolicyOverride,
@@ -2202,6 +2216,9 @@ export class ResearchService {
       preflight: null,
     }
     task.rootId = task.id
+    // Attach the template before the task is stored, so the snapshot is complete. A broken
+    // template fails the creation rather than silently producing an untemplated review.
+    this.attachTemplate(task, { templateId: payload.templateId ?? null, templateFile: payload.templateFile ?? null })
     this.db.tasks.push(task)
     this.save()
     return { ok: true, taskId: task.id, task: this.fullTask(task) }
@@ -3334,6 +3351,11 @@ export class ResearchService {
       previous: stage.audit ?? null,
       // The brief decides whether this stage owed a patent scan, so the audit has to see it.
       entry: task.entry ?? null,
+      // The pinned structure template decides whether the draft has the right shape, and the
+      // review flag decides whether the review-grade floors (equations, references, timeline)
+      // are hard requirements or advisory.
+      template: this.templateFor(task),
+      reviewShaped: this.isReviewTask(task),
     })
     // Persist the hashes only when the audit runs, so a later change is visible
     // as STALE instead of being silently accepted.
@@ -3477,6 +3499,230 @@ export class ResearchService {
     const rounds = Number(debug.maxRounds) > 0 ? Math.floor(Number(debug.maxRounds)) : maxRounds
     const attempts = Number(debug.maxAttempts) > 0 ? Math.floor(Number(debug.maxAttempts)) : maxAttempts
     return { maxRounds: rounds, maxAttempts: attempts, signers }
+  }
+
+  // ------------------------------------------------------------- templates
+
+  /** Every template the user can pick: the built-ins plus their own. */
+  templates() {
+    const builtin = BUILTIN_TEMPLATES.map(template => describeTemplate(template))
+    const user = (this.db.templates ?? []).map(template => describeTemplate(template))
+    return [...builtin, ...user]
+  }
+
+  /** Raw template records, for selection (descriptions lose the section intents). */
+  templateRecords() {
+    return [
+      ...BUILTIN_TEMPLATES.map(template => JSON.parse(JSON.stringify(template))),
+      ...(this.db.templates ?? []).map(template => JSON.parse(JSON.stringify(template))),
+    ]
+  }
+
+  /**
+   * Store a user template.
+   *
+   * Sections are normalised rather than trusted: a template with an empty title is useless, and
+   * one with fewer than three sections cannot organise anything.
+   */
+  saveTemplate(payload = {}) {
+    const name = asString(payload.name, 120).trim()
+    if (name === '') throw new Error(this.t('h.err.templateNameRequired'))
+    const sections = (Array.isArray(payload.sections) ? payload.sections : [])
+      .map(section => ({
+        title: asString(section?.title, 120).trim(),
+        intent: asString(section?.intent, 400).trim(),
+        minWords: Number(section?.minWords) > 0 ? Math.floor(Number(section.minWords)) : 0,
+        required: section?.required !== false,
+      }))
+      .filter(section => section.title !== '')
+    if (sections.length < 3) throw new Error(this.t('h.err.templateTooThin'))
+    const template = {
+      id: newId('tpl'),
+      name,
+      source: 'user',
+      topics: asStringArray(payload.topics).map(item => String(item).trim()).filter(Boolean),
+      notes: asString(payload.notes, 500).trim(),
+      sections,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    }
+    this.db.templates = Array.isArray(this.db.templates) ? this.db.templates : []
+    this.db.templates.push(template)
+    this.save()
+    return { ok: true, template: describeTemplate(template), templates: this.templates() }
+  }
+
+  /**
+   * Read a finished review (or a written skeleton) and keep its outline as a template.
+   *
+   * The file goes through the same renderer the debugging pane uses, so .docx, .pdf, .md and
+   * .tex work. Only the outline survives: copying body text would produce a template that is
+   * really a source document.
+   */
+  importTemplate({ path: file, name = '', topics = [], notes = '' } = {}) {
+    const target = String(file ?? '').trim()
+    if (target === '') throw new Error(this.t('h.err.templateFileRequired'))
+    const rendered = renderDocument(target)
+    if (rendered.ok !== true) {
+      throw new Error(this.t('h.err.templateUnreadable', { reason: String(rendered.warning ?? '') }))
+    }
+    const sections = parseTemplateFromText(rendered.text)
+    if (sections === null) throw new Error(this.t('h.err.templateNoHeadings'))
+    const derived = String(name ?? '').trim() !== ''
+      ? String(name).trim()
+      : String(target).split(/[\\/]/).pop().replace(/\.[^.]+$/, '').slice(0, 80)
+    return this.saveTemplate({
+      name: derived,
+      topics: Array.isArray(topics) ? topics : asStringArray(topics),
+      notes: String(notes ?? '').trim() === '' ? this.t('h.template.importedNote', { file: target }) : notes,
+      sections,
+    })
+  }
+
+  deleteTemplate(templateId) {
+    const id = String(templateId ?? '')
+    const before = (this.db.templates ?? []).length
+    this.db.templates = (this.db.templates ?? []).filter(template => String(template.id) !== id)
+    if (this.db.templates.length === before) throw new Error(this.t('h.err.templateMissing'))
+    this.save()
+    return { ok: true, templates: this.templates() }
+  }
+
+  /**
+   * Which template this task follows.
+   *
+   * The task's own pinned copy wins — a run must not change shape halfway. Only when the task
+   * carries none does the service choose, and the choice records why.
+   */
+  templateFor(task) {
+    const pinned = task?.template
+    if (pinned !== undefined && pinned !== null && Array.isArray(pinned.sections) && pinned.sections.length > 0) {
+      return pinned
+    }
+    // Only a review has a structure template. Returning a fallback skeleton for a report or a
+    // paper pipeline would audit those deliverables against review sections.
+    if (this.isReviewTask(task) !== true) return null
+    const topicText = [task?.name, task?.entry?.topic, task?.entry?.question, task?.entry?.purpose]
+      .filter(Boolean).join(' ')
+    return selectTemplate({
+      templates: this.templateRecords(),
+      topicText,
+      preferredId: task?.templateId ?? null,
+    }).template
+  }
+
+  /** True when this task's chain produces a review (it contains the review-writing skill). */
+  isReviewTask(task) {
+    const keys = Array.isArray(task?.workflowSnapshot?.skillKeys) ? task.workflowSnapshot.skillKeys : []
+    return keys.includes('rh-review-write')
+  }
+
+  /** Pin a template onto a task, recording where the choice came from. */
+  attachTemplate(task, { templateId = null, templateFile = null } = {}) {
+    // A structure template describes a review. Attaching one to a pipeline that writes a report
+    // or a paper would apply review-shaped floors to work that is not a review.
+    if (this.isReviewTask(task) !== true) return null
+    if (templateFile !== null && String(templateFile).trim() !== '') {
+      const imported = this.importTemplate({ path: templateFile })
+      const chosen = this.templateRecords().find(item => String(item.id) === String(imported.template.id))
+      task.template = { ...JSON.parse(JSON.stringify(chosen)), source: 'imported' }
+      task.templateId = chosen.id
+      task.templateReason = 'imported'
+      return task.template
+    }
+    const topicText = [task?.name, task?.entry?.topic, task?.entry?.question].filter(Boolean).join(' ')
+    const picked = selectTemplate({
+      templates: this.templateRecords(),
+      topicText,
+      preferredId: templateId,
+    })
+    if (picked.template === null) return null
+    task.template = JSON.parse(JSON.stringify(picked.template))
+    task.templateId = picked.template.id
+    task.templateReason = picked.reason
+    return task.template
+  }
+
+  /** How closely a finished draft follows its template. */
+  templateCheck(task, text) {
+    const template = this.templateFor(task)
+    if (template === null) return { ok: true, matched: 0, total: 0, missing: [], ratio: 1 }
+    return templateAdherence({ text, template })
+  }
+
+  // ------------------------------------------------------------- benchmark
+
+  /**
+   * Compare this task's deliverable with a human-written review of the same topic.
+   *
+   * Read-only apart from one report file. The numbers are the point — "our review is thin"
+   * becomes "1/5 the length, 3 vs 34 equations, 68 vs 331 references, two clusters absent".
+   */
+  benchmarkTask({ taskId, referencePath, writeFile = true } = {}) {
+    const task = this.findTask(taskId)
+    const reference = String(referencePath ?? '').trim()
+    if (reference === '') throw new Error(this.t('h.err.benchmarkFileRequired'))
+    const ours = this.deliverableText(task)
+    const refRendered = renderDocument(reference)
+    if (refRendered.ok !== true) {
+      throw new Error(this.t('h.err.benchmarkUnreadable', { reason: String(refRendered.warning ?? '') }))
+    }
+    const files = listDeliverables(task.folder)
+    let references = 0
+    const bib = files.find(file => file.ext === 'bib')
+    const list = files.find(file => /^REFERENCES?\.md$/i.test(file.name))
+    if (bib !== undefined) {
+      try { references = countReferenceEntries(readFileSync(bib.path, 'utf8')) } catch { references = 0 }
+    } else if (list !== undefined) {
+      try { references = countReferenceEntries(readFileSync(list.path, 'utf8')) } catch { references = 0 }
+    }
+    const result = benchmarkReview({
+      ours: { text: ours.text, references, figures: ours.figures, equations: ours.equations },
+      reference: {
+        text: refRendered.text,
+        references: countReferenceEntries(refRendered.text),
+        figures: new Set((refRendered.text.match(/\b(?:FIG\.|Figure)\s*(\d{1,2})/gi) ?? [])
+          .map(match => match.replace(/[^0-9]/g, ''))).size,
+        // A PDF has no LaTeX: its equations cannot be counted from the text layer, so the
+        // comparison says "unavailable" rather than a confident zero.
+        equations: /\.tex$/i.test(reference) ? countEquations(refRendered.text) : null,
+      },
+      taskName: task.name,
+    })
+    const markdown = benchmarkMarkdown(result, { language: this.outputLanguage() })
+    let path = null
+    if (writeFile === true) {
+      path = join(task.folder, 'BENCHMARK.md')
+      writeFileSync(path, markdown, 'utf8')
+    }
+    return { ok: true, report: result, markdown, path }
+  }
+
+  /** The best available prose deliverable, so the benchmark measures the report not a draft. */
+  deliverableText(task) {
+    const files = listDeliverables(task.folder)
+    const preferred = files.find(file => /^REPORT_HUMAN\.md$/i.test(file.name))
+      ?? files.find(file => /^REPORT.*\.md$/i.test(file.name))
+      ?? files.find(file => file.ext === 'md')
+    if (preferred === undefined) return { text: '', figures: 0, equations: { display: 0, inline: 0 } }
+    let text = ''
+    try { text = readFileSync(preferred.path, 'utf8') } catch { text = '' }
+    const figures = (text.match(/!\[[^\]]*\]\([^)]+\)/g) ?? []).length
+    // LaTeX carries the display equations; the Markdown may show them as plain text.
+    let texEquations = { display: 0, inline: 0 }
+    const tex = files.find(file => file.ext === 'tex')
+    if (tex !== undefined) {
+      try { texEquations = countEquations(readFileSync(tex.path, 'utf8')) } catch { /* ignore */ }
+    }
+    const mdEquations = countEquations(text)
+    return {
+      text,
+      figures,
+      equations: {
+        display: Math.max(mdEquations.display, texEquations.display),
+        inline: Math.max(mdEquations.inline, texEquations.inline),
+      },
+    }
   }
 
   /** One stage, with the counters the policy needs. */
@@ -3901,6 +4147,10 @@ export class ResearchService {
       workflowSource: parent.workflowSource,
       workflowPath: parent.workflowPath,
       workflowSnapshot: JSON.parse(JSON.stringify(parent.workflowSnapshot ?? {})),
+      // A branch of a review is the same document shape.
+      template: parent.template === undefined || parent.template === null ? null : JSON.parse(JSON.stringify(parent.template)),
+      templateId: parent.templateId ?? null,
+      templateReason: parent.templateReason ?? null,
       // The brief, verbatim: that is what "same entry parameters" means.
       entry: JSON.parse(JSON.stringify(parent.entry ?? {})),
       // Forked work should not silently inherit a different budget than its parent.
@@ -3994,6 +4244,10 @@ export class ResearchService {
       workflowKey: parent.workflowKey,
       workflowName: parent.workflowName,
       workflowSnapshot: JSON.parse(JSON.stringify(parent.workflowSnapshot ?? {})),
+      // A branch of a review is the same document shape.
+      template: parent.template === undefined || parent.template === null ? null : JSON.parse(JSON.stringify(parent.template)),
+      templateId: parent.templateId ?? null,
+      templateReason: parent.templateReason ?? null,
       // The brief travels with the fork: the parent already answered every entry question,
       // and the branch runs from a later stage, not from a fresh start.
       entry: JSON.parse(JSON.stringify(parent.entry ?? {})),

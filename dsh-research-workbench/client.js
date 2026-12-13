@@ -1512,7 +1512,7 @@ window.__ModuleLoader__.load({
      * Rendered on the workflow-selection step, next to the choice and the gate that
      * requires the answers: putting it on a later step made this step unreachable.
      */
-    function EntryInputForm({ chosen, entry, entryMissing, onChange, maxAttempts, onChangeAttempts, maxAttemptsFallback }) {
+    function EntryInputForm({ chosen, entry, entryMissing, onChange, maxAttempts, onChangeAttempts, maxAttemptsFallback, templates, templateId, onTemplate, templateFile, onTemplateFile }) {
       const definitions = chosen?.entryInputs ?? []
       return h('div', { className: 'rw-card' },
         h('div', { className: 'rw-section', style: { marginTop: 0 } }, T('wizard.entryTitle')),
@@ -1548,6 +1548,24 @@ window.__ModuleLoader__.load({
             placeholder: String(maxAttemptsFallback),
             onChange: event => onChangeAttempts(event.target.value),
           }))),
+        h('div', { style: { marginTop: 8 } },
+          h(Field, { label: T('wizard.template'), hint: T('wizard.templateHint'), id: 'rw-entry-template' },
+            h('select', {
+              className: 'rw-input',
+              value: templateId,
+              onChange: event => onTemplate(event.target.value),
+            },
+            h('option', { value: '' }, T('wizard.templateAuto')),
+            (templates ?? []).map(item => h('option', { key: item.id, value: item.id },
+              `${item.name}（${item.sectionCount} 节${item.source === 'user' ? ' · 自建' : ''}）`))))),
+        h('div', { style: { marginTop: 8 } },
+          h(Field, { label: T('wizard.templateFile'), hint: T('wizard.templateFileHint'), id: 'rw-entry-template-file' },
+            h('input', {
+              className: 'rw-input',
+              value: templateFile,
+              placeholder: T('wizard.templateFilePlaceholder'),
+              onChange: event => onTemplateFile(event.target.value),
+            }))),
         entryMissing.length === 0
           ? null
           : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 8 } },
@@ -1577,6 +1595,9 @@ window.__ModuleLoader__.load({
       const [entry, setEntry] = useState(start.entry ?? {})
       // Retry budget for every stage of THIS task. Blank means "use the profile setting".
       const [maxAttempts, setMaxAttempts] = useState('')
+      // Structure template: blank means "let the plugin pick by topic"; a path imports one.
+      const [templateId, setTemplateId] = useState('')
+      const [templateFile, setTemplateFile] = useState('')
       // Workflows declared by files in the chosen folder, loaded on demand.
       const [projectWorkflows, setProjectWorkflows] = useState([])
       const [projectLoading, setProjectLoading] = useState(false)
@@ -1668,8 +1689,19 @@ window.__ModuleLoader__.load({
             ? { mode: retrieval }
             : { mode: 'fresh' }
           const attemptsChoice = maxAttempts === '' ? undefined : Number(maxAttempts)
+          const templateChoice = templateId === '' ? undefined : templateId
+          const templatePathChoice = templateFile.trim() === '' ? undefined : templateFile.trim()
           const payload = mode === 'builtin'
-            ? { name: name.trim(), folder: folder.trim(), workflowId, entry, maxAttempts: attemptsChoice, retrieval: retrievalChoice }
+            ? {
+              name: name.trim(),
+              folder: folder.trim(),
+              workflowId,
+              entry,
+              maxAttempts: attemptsChoice,
+              templateId: templateChoice,
+              templateFile: templatePathChoice,
+              retrieval: retrievalChoice,
+            }
             : (mode === 'file'
               // A project workflow also accepts the user's contract edits: its DSL
               // supplies the chain, the user may tighten the three contracts.
@@ -1701,7 +1733,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false)
         }
-      }, [name, folder, mode, workflowId, projectFile, entry, skillKeys, wlName, contracts, saveAs, maxAttempts, toast, onCreated, protocol, retrieval])
+      }, [name, folder, mode, workflowId, projectFile, entry, skillKeys, wlName, contracts, saveAs, maxAttempts, templateId, templateFile, toast, onCreated, protocol, retrieval])
 
       return h(Modal, {
         title: T('wizard.title'),
@@ -1839,6 +1871,11 @@ window.__ModuleLoader__.load({
         maxAttempts,
         onChangeAttempts: setMaxAttempts,
         maxAttemptsFallback: data.settings.stageMaxAttempts ?? 3,
+        templates: data.templates ?? [],
+        templateId,
+        onTemplate: setTemplateId,
+        templateFile,
+        onTemplateFile: setTemplateFile,
       })) : null,
       step === 2 ? h('div', { 'data-tour': 'wizard-summary', className: 'rw-col' },
         entryDefs.length === 0 ? null : h('div', { className: 'rw-card' },
@@ -3764,6 +3801,47 @@ window.__ModuleLoader__.load({
                         }
                       },
                     }, T('taskDetail.auditRun')))))),
+          h('div', { className: 'rw-card' },
+            h('div', { className: 'rw-row', style: { gap: 8, flexWrap: 'wrap', marginBottom: 6 } },
+              h('span', { className: 'rw-label' }, T('taskDetail.templateTitle')),
+              h('div', { className: 'rw-spacer' }),
+              h(Btn, {
+                size: 'sm',
+                disabled: busy,
+                onClick: async () => {
+                  // Ask for the path in the panel's own dialog: window.prompt does not exist here.
+                  const path = await askReason({
+                    title: T('taskDetail.benchmarkPrompt'),
+                    hint: T('taskDetail.benchmarkHint'),
+                    minLength: 3,
+                  })
+                  if (path === null) return
+                  setBusy(true)
+                  try {
+                    const result = await apiPost('task.benchmark', { taskId, referencePath: path })
+                    toast(T('toast.benchmarked', {
+                      length: String(result.report?.ratios?.length ?? '—'),
+                      refs: String(result.report?.ratios?.references ?? '—'),
+                    }))
+                    await load()
+                  } catch (error) {
+                    toast(String(error.message ?? error), 'error')
+                  } finally {
+                    setBusy(false)
+                  }
+                },
+              }, T('taskDetail.benchmark'))),
+            detail.template === null || detail.template === undefined
+              ? h('div', { className: 'rw-hint' }, T('taskDetail.templateNone'))
+              : h('div', null,
+                h('div', { className: 'rw-name', style: { fontWeight: 600 } }, String(detail.template.name ?? '')),
+                h('div', { className: 'rw-hint', style: { marginBottom: 4 } },
+                  T('taskDetail.templateReason', { reason: String(detail.templateReason ?? '') })),
+                h('div', { className: 'rw-col', style: { gap: 2 } },
+                  (detail.template.sections ?? []).map((section, index) => h('div', {
+                    key: `tpl-${index}`,
+                    className: 'rw-hint',
+                  }, `${index + 1}. ${String(section.title ?? '')}`))))),
           h('div', { className: 'rw-card' },
             // One column, one subject. A run that has started makes this column the RUN —
             // commands, tools, analyses and results, folded. The checklist is reachable from

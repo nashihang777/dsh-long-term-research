@@ -41,6 +41,25 @@ RETRIEVAL_PROTOCOL.json、SEARCH_LOG.jsonl、DEDUPE.json、EVIDENCE.json（去�
 ## 导出参考文献
 从 EVIDENCE.json 机械生成 references.bib：一条证据一条 entry，key 用「第一作者姓+年份+序号」，字段至少含 title/author/year/doi 或 eprint/url；生成后自身 sha256 记进 SEARCH_LOG 的末尾。正文只能引用这个 bib 里存在的 key——第 6 环与第 10 环都按它核对，bib 之外出现的引用一律算未核对。
 
+## 底盘与概念簇（综述类任务尤其重要）
+综述与单篇检索的区别在底盘：只挑几十条撑不起一个领域的分支。本环节要同时满足两件事：
+
+- **底盘下限**：综述类任务去重后不少于 120 条，检索式不少于 12 条；低于这个量级，后面的「共识/分歧/空白」就只能靠印象。
+- **概念簇覆盖**：按下表逐簇检查是否至少有 3 条独立证据，缺簇要在 GAPS.md 记明（写清缺哪一簇、试过哪些检索式）：
+
+| 簇 | 判定用词（任一命中即算） |
+|---|---|
+| 历史与起源 | history / early / 1960s–2000s / 起源 / 早期 |
+| 判据与相图 | criteria / phase diagram / 相图 / 判据 / crossover |
+| 微观理论 | gap equation / mean-field / t-matrix / DMFT / QMC / 方程 / 变分 |
+| 幺正极限 | unitary / Bertsch / 幺正 / 普适常数 |
+| 有限温与涨落 | fluctuation / pseudogap / BKT / 涨落 / 赝能隙 |
+| 无序与低维 | disorder / film / 2D / 无序 / 薄膜 / 二维 |
+| 材料家族 | cuprate / FeSe / organic / heavy fermion / 铜氧 / 有机 / 重费米子 |
+| 人工平台 | cold atom / moiré / interface / 冷原子 / 摩尔 / 界面 |
+
+八簇里至少覆盖七簇；覆盖不足七簇时，报告不得声称「全面综述」。
+
 ## 验收断言
 - 检索方案不少于 6 条检索式、不少于 4 类策略、不少于 2 个通道，方案有时间窗与 sha256；沿用旧方案时记了 reusedFrom；
 - 计划里每条查询都在日志里跑过，缺一条即不通过；计划外临时检索标了 exploratory 且不超过总数 20%；

@@ -51,6 +51,9 @@ function emptyDb() {
     skills: [],
     workflows: [],
     tasks: [],
+    // Structure templates the user added (written here, or parsed from an uploaded review).
+    // Built-ins live in the seed; this array holds only what the user owns.
+    templates: [],
   }
 }
 

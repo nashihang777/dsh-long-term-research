@@ -30,6 +30,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { findManifest, verifyExportBundle } from './export-verify.js'
+import { templateAdherence } from './templates.js'
 import { verifyChartBudget } from './chart-budget.js'
 import { verifyRetrievalProtocol } from './search-protocol.js'
 
@@ -44,6 +45,20 @@ const PROCESS_FREE_SKILLS = new Set(['rh-survey-write', 'rh-review-write', 'rh-r
 const BODY_FILE = /(REPORT|SURVEY|LITREVIEW|MANUSCRIPT|DRAFT|正文|报告|综述).*\.(md|tex|docx|txt)$/i
 /** Phrases that are self-talk about verification, never subject matter. */
 const PROCESS_PHRASES = ['待验证问题', '不作结论', '本次未接入', '缺口补核', '本次未检索']
+/** Stages whose draft is expected to carry the field's formal machinery. */
+const THEORY_SKILLS = new Set(['rh-review-write', 'rh-review-synthesize', 'rh-paper-write'])
+/** Stage that builds the reference base. */
+const REFERENCE_SKILLS = new Set(['rh-research-lit', 'rh-survey-collect'])
+/** Lowest reference count for a review-shaped deliverable. */
+const MIN_REFERENCES = 120
+/** Lowest display-equation count for a theory-bearing review. */
+const MIN_EQUATIONS = 8
+/** History nodes a review introduction must carry. */
+const MIN_TIMELINE_NODES = 6
+/** Template sections that must appear, as a ratio. */
+const TEMPLATE_THRESHOLD = 0.7
+/** "本节判断" style scaffolding sentences allowed per section. */
+const MAX_SECTION_VERDICTS = 1
 
 export function sha256File(path) {
   try {
@@ -85,7 +100,7 @@ function check(id, label, status, detail) {
  * Audit one stage. Mutates `stage.artifacts[].sha256` only through the returned
  * `hashes` map, so the caller decides when to persist.
  */
-export function auditStage({ stage, skill, t, previous, entry = null }) {
+export function auditStage({ stage, skill, t, previous, entry = null, template = null, reviewShaped = false }) {
   const checks = []
   const warnings = []
   const stale = []
@@ -360,6 +375,106 @@ export function auditStage({ stage, skill, t, previous, entry = null }) {
         : t('h.audit.bodyCleanFail', { list: [...new Set(hits)].slice(0, 4).join('; ') }),
     ))
     if (hits.length > 0) warnings.push(t('h.audit.bodyCleanFail', { list: [...new Set(hits)].slice(0, 4).join('; ') }))
+  }
+
+  // --- a review carries equations, not just prose ---------------------
+  //
+  // The comparison against a human review of the same topic was blunt: 34 display equations
+  // there, 3 here. Prose descriptions of a mechanism cannot be recomputed, which is what makes
+  // a review usable for the next researcher.
+  if (THEORY_SKILLS.has(String(skill?.key ?? ''))) {
+    const corpus = artifacts
+      .filter(artifact => /\.(tex|md)$/i.test(String(artifact?.path ?? '')))
+      .map(artifact => readTextArtifact(String(artifact.path)))
+      .filter(text => text !== null)
+      .join('\n')
+    const display = (corpus.match(/\\begin\{equation\}|\\\[|\$\$/g) ?? []).length
+    const inline = (corpus.match(/\$[^$\n]{2,}\$/g) ?? []).length
+    // The floors below describe a REVIEW deliverable. A workflow that is not review-shaped
+    // (W1's collection stage, for instance) legitimately has few equations and a smaller base,
+    // so the same numbers are reported as a warning instead of blocking its run.
+    checks.push(check(
+      'equation-depth',
+      t('h.audit.equationDepth'),
+      display >= MIN_EQUATIONS ? 'pass' : (reviewShaped ? 'fail' : 'warn'),
+      display >= MIN_EQUATIONS
+        ? t('h.audit.equationOk', { count: display, inline })
+        : t('h.audit.equationTooFew', { count: display, min: MIN_EQUATIONS, inline }),
+    ))
+    if (display < MIN_EQUATIONS) warnings.push(t('h.audit.equationTooFew', { count: display, min: MIN_EQUATIONS, inline }))
+
+    // A timeline is what turns a topic into a field.
+    const years = new Set((corpus.match(/\b(19[5-9]\d|20[0-2]\d)\b/g) ?? []))
+    checks.push(check(
+      'history-timeline',
+      t('h.audit.historyTimeline'),
+      years.size >= MIN_TIMELINE_NODES ? 'pass' : (reviewShaped ? 'fail' : 'warn'),
+      years.size >= MIN_TIMELINE_NODES
+        ? t('h.audit.historyOk', { count: years.size })
+        : t('h.audit.historyTooFew', { count: years.size, min: MIN_TIMELINE_NODES }),
+    ))
+  }
+
+  // --- the reference base is a floor, not a wish ----------------------
+  if (REFERENCE_SKILLS.has(String(skill?.key ?? ''))) {
+    const base = artifacts
+      .filter(artifact => /(\.bib$|REFERENCES?\.md$|EVIDENCE[^/\\]*\.json$)/i.test(String(artifact?.path ?? '')))
+      .map(artifact => readTextArtifact(String(artifact.path)))
+      .filter(text => text !== null)
+      .join('\n')
+    const entries = (base.match(/^\s*@\w+\{|^\s*[-*]?\s*\[?\d+[\].]/gm) ?? []).length
+    checks.push(check(
+      'reference-base',
+      t('h.audit.referenceBase'),
+      entries >= MIN_REFERENCES ? 'pass' : (reviewShaped ? 'fail' : 'warn'),
+      entries >= MIN_REFERENCES
+        ? t('h.audit.referenceOk', { count: entries })
+        : t('h.audit.referenceTooFew', { count: entries, min: MIN_REFERENCES }),
+    ))
+  }
+
+  // --- the draft follows the task's structure template ----------------
+  if (reviewShaped === true && template !== null && template !== undefined && Array.isArray(template.sections) && template.sections.length > 0) {
+    const body = artifacts
+      .filter(artifact => BODY_FILE.test(String(artifact?.path ?? '')))
+      .map(artifact => readTextArtifact(String(artifact.path)))
+      .filter(text => text !== null)
+      .join('\n')
+    const report = templateAdherence({ text: body, template, threshold: TEMPLATE_THRESHOLD })
+    checks.push(check(
+      'template-shape',
+      t('h.audit.templateShape', { name: String(template.name ?? '') }),
+      report.ok === true ? 'pass' : 'fail',
+      report.ok === true
+        ? t('h.audit.templateOk', { matched: report.matched, total: report.total })
+        : t('h.audit.templateMissing', { list: report.missing.slice(0, 5).join('、'), ratio: Math.round(report.ratio * 100) }),
+    ))
+  }
+
+  // --- scaffolding sentences: at most one verdict per section ----------
+  if (String(skill?.key ?? '') === 'rh-report-humanize') {
+    const bodies = artifacts
+      .filter(artifact => BODY_FILE.test(String(artifact?.path ?? '')))
+      .map(artifact => readTextArtifact(String(artifact.path)))
+      .filter(text => text !== null)
+    const problems = []
+    for (const text of bodies) {
+      // Split on headings so each section is measured on its own.
+      const sections = String(text).split(/\n(?=#{1,4}\s)/)
+      for (const section of sections) {
+        const hits = (section.match(/本节判断|本节结论|笔者认为/g) ?? []).length
+        if (hits > MAX_SECTION_VERDICTS) problems.push(hits)
+      }
+    }
+    const worst = problems.length === 0 ? 0 : Math.max(...problems)
+    checks.push(check(
+      'section-scaffolding',
+      t('h.audit.sectionScaffolding'),
+      problems.length === 0 ? 'pass' : 'fail',
+      problems.length === 0
+        ? t('h.audit.sectionScaffoldingOk', { max: MAX_SECTION_VERDICTS })
+        : t('h.audit.sectionScaffoldingFail', { count: problems.length, worst, max: MAX_SECTION_VERDICTS }),
+    ))
   }
 
   const fail = checks.filter(item => item.status === 'fail')
