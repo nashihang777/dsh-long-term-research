@@ -795,6 +795,11 @@ export class ResearchService {
           // The reviewer role is what makes a cross-family review possible at all.
           role: 'reviewer',
           maxTokens: budget,
+          // A review is a reading task with a longer tail than a single completion: the reviewer
+          // inspects the artifacts before writing anything. Its own budget, not the stage's.
+          timeoutMs: Number(this.db.settings?.reviewTimeoutMs) > 0
+            ? Math.floor(Number(this.db.settings.reviewTimeoutMs))
+            : 900_000,
         })
       } catch (error) {
         const message = String(error?.message ?? error)
@@ -2976,6 +2981,13 @@ export class ResearchService {
           })
         } catch { /* already parked */ }
         return { accepted: false, stop: 'escalated' }
+      }
+      // The reviewer itself failed to answer — a timeout, a dead provider, an agent turn with
+      // no conclusion. That is not a verdict on the work, so it must not reopen the stage or
+      // spend the executor's retries. Checked before the channel test below, whose pattern
+      // would not match "Agent 回合没有产出结论".
+      if (/回合没有产出结论|agentTurnFailed|create-failed|mount-failed|followup-failed|timeout|超时/i.test(message)) {
+        return { accepted: false, stop: 'review-agent-failed: ' + message.slice(0, 160) }
       }
       // The review CHANNEL failed (empty answer, unparsable verdict, no route). That is
       // not the executor's mistake, so it must not spend one of its retries: the run

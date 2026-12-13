@@ -893,6 +893,7 @@
   "taskDetail.auditRun": "Run audit",
   "taskDetail.auditTitle": "Stage audit (deterministic checks)",
   "taskDetail.awaitingNote": "“{title}” is done; the next stage starts only after it is accepted.",
+  "taskDetail.awaitingReview": "The audit passed but the reviewer produced no verdict, so the run stopped ({reason}). This is not waiting for your acceptance — retry the run to review this stage again.",
   "taskDetail.completeStage": "Complete this stage",
   "taskDetail.completedNote": "This task is complete. To change direction, fork from one of its stages.",
   "taskDetail.drive": "Run this stage with AI",

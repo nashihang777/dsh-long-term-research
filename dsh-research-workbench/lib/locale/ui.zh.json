@@ -893,6 +893,7 @@
   "taskDetail.auditRun": "运行审计",
   "taskDetail.auditTitle": "环节审计（确定性检查）",
   "taskDetail.awaitingNote": "「{title}」已完成，等待验收后才能进入下一环节。",
+  "taskDetail.awaitingReview": "审计已通过，但评审没有给出结论，运行已停止（{reason}）。这不是在等你验收——点「重试自动执行」会重新评审这一环。",
   "taskDetail.completeStage": "完成此环节",
   "taskDetail.completedNote": "这个任务已经完成。要换方向请从某个环节分叉。",
   "taskDetail.drive": "让 AI 执行这一环",

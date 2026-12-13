@@ -92,6 +92,57 @@ try {
     await new Promise(resolve => setTimeout(resolve, 80))
   }
 
+  // --- 1b. a reviewer that never answers is an infrastructure fault ----
+  //
+  // Observed on a real task: the audit passed, the reviewer timed out, and the runner
+  // reopened the stage three times with the reason "Agent 回合没有产出结论：timeout",
+  // spending the executor's retries on a problem the executor did not cause.
+  {
+    const task = makeTask('评审超时')
+    task.stages[0].status = 'done'
+    task.stages[0].summary = '完成第 1 环：占位摘要足够长。'
+    task.stages[0].audit = { at: new Date().toISOString(), ok: true, checks: [], warnings: [], stale: [], declaredAssertions: [] }
+    task.status = 'running'
+    task.startedAt = new Date().toISOString()
+    service.save()
+
+    const before = Number(task.stages[0].attempts ?? 0)
+    // The reviewer fails the way the real one did.
+    const original = service.reviewStage
+    service.reviewStage = async () => {
+      throw new Error('Agent 回合没有产出结论：timeout')
+    }
+    let result = null
+    try {
+      result = await service.autoReview(task.id, 1, {})
+    } finally {
+      service.reviewStage = original
+    }
+    const after = service.findTask(task.id)
+    check('评审超时按基础设施故障处理，不重开环节',
+      String(result?.stop ?? '').startsWith('review-agent-failed'), JSON.stringify(result))
+    check('评审超时不消耗工作重做次数',
+      Number(after.stages[0].attempts ?? 0) === before, String(after.stages[0].attempts))
+    check('评审超时不会把环节打回重做',
+      after.stages[0].status === 'done', after.stages[0].status)
+    check('环节历史里没有新增的退回记录',
+      (after.stages[0].history ?? []).every(item => item.reopen !== true),
+      JSON.stringify((after.stages[0].history ?? []).slice(-2)))
+  }
+
+  // --- 1c. the review has its own deadline ---------------------------
+  {
+    const { readFileSync: readSource } = await import('node:fs')
+    const text = readSource(new URL('../lib/service.js', import.meta.url), 'utf8')
+    check('评审调用带自己的超时预算',
+      text.includes("purpose: 'research-workbench/review'") && text.includes('timeoutMs: Number(this.db.settings?.reviewTimeoutMs)'),
+      '评审仍用执行的默认超时')
+    check('评审默认预算不少于十分钟',
+      /reviewTimeoutMs\) > 0[\s\S]{0,120}900_000/.test(text), '默认值偏小')
+    check('界面解释「审计已过但评审无结论」',
+      readSource(new URL('../client.js', import.meta.url), 'utf8').includes('taskDetail.awaitingReview'))
+  }
+
   // --- 2. spent rounds + passing verdict → accepted -------------------
   {
     const task = spentStage('已通过', 'almost')

@@ -3722,6 +3722,17 @@ window.__ModuleLoader__.load({
                     ? null
                     : h('div', { className: 'rw-banner', 'data-tone': 'error', style: { marginTop: 6 } },
                       T('taskDetail.escalatedBanner', { reason: stage.escalation.reason })),
+                  // Audit green, no review, run not running: the reviewer never produced a verdict.
+                  // Saying so is the difference between "the run stopped, retry it" and "the
+                  // interface is waiting for me to accept something".
+                  stage.status === 'done'
+                    && stage.audit !== null && stage.audit !== undefined && stage.audit.ok === true
+                    && (stage.review === null || stage.review === undefined)
+                    && detail.status === 'running'
+                    && (detail.run === null || detail.run === undefined || detail.run.state !== 'running')
+                    ? h('div', { className: 'rw-banner', 'data-tone': 'warn', style: { marginTop: 6 } },
+                      T('taskDetail.awaitingReview', { reason: String(detail.run?.stopReason ?? '') }))
+                    : null,
                   h('div', { className: 'rw-section', style: { margin: '12px 0 6px' } }, T('taskDetail.auditTitle')),
                   stage.audit === null || stage.audit === undefined
                     ? h('div', { className: 'rw-hint' }, T('taskDetail.auditNone'))
