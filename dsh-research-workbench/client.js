@@ -2226,6 +2226,118 @@ window.__ModuleLoader__.load({
             : rows))
     }
 
+    // ------------------------------------------------------------------ dialogs
+
+    /**
+     * One dialog at a time, drawn by the panel itself.
+     *
+     * window.prompt does not exist in the Electron shell this panel runs in: it returns null
+     * without rendering anything, so every button that asked for a reason hit
+     * "if (reason === null) return" and looked dead. window.confirm is unreliable for the same
+     * reason. These helpers replace both, and the dialog enforces a minimum length instead of
+     * trusting each caller.
+     */
+    let dialogDeliver = null
+    let dialogSeq = 0
+
+    function askDialog(request) {
+      return new Promise(resolve => {
+        // No host mounted (tests, or a torn-down panel): refuse rather than hang forever.
+        if (typeof dialogDeliver !== 'function') { resolve(null); return }
+        dialogSeq += 1
+        dialogDeliver({ ...request, seq: dialogSeq, resolve })
+      })
+    }
+
+    /** Ask for a free-text reason. Resolves with the trimmed text, or null when cancelled. */
+    function askReason({ title, hint, placeholder, minLength = 10, initial = '' }) {
+      return askDialog({ kind: 'text', title, hint, placeholder, minLength, initial })
+    }
+
+    /** Ask a yes/no question. Resolves true only on confirm. */
+    function askConfirm({ title, hint, confirmLabel, danger = false }) {
+      return askDialog({ kind: 'confirm', title, hint, confirmLabel, danger })
+    }
+
+    /** Renders whichever dialog is pending. Mounted once, at the panel root. */
+    function DialogHost() {
+      const [request, setRequest] = useState(null)
+      const [value, setValue] = useState('')
+
+      useEffect(() => {
+        dialogDeliver = next => {
+          setValue(String(next.initial ?? ''))
+          setRequest(next)
+        }
+        return () => { dialogDeliver = null }
+      }, [])
+
+      const close = result => {
+        const pending = request
+        setRequest(null)
+        setValue('')
+        if (pending !== null && pending !== undefined) pending.resolve(result)
+      }
+
+      const minLength = request === null ? 0 : Number(request.minLength ?? 0)
+      const tooShort = request !== null && request.kind === 'text' && value.trim().length < minLength
+
+      const submit = () => {
+        if (request === null) return
+        if (request.kind === 'confirm') { close(true); return }
+        if (tooShort) return
+        close(value.trim())
+      }
+
+      useEffect(() => {
+        if (request === null) return undefined
+        const onKey = event => {
+          if (event.key === 'Escape') { event.preventDefault(); close(null) }
+          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submit() }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      })
+
+      if (request === null) return null
+
+      const children = [h('div', { key: 'title', style: { fontWeight: 600, marginBottom: 6 } }, String(request.title ?? ''))]
+      if (request.hint !== undefined && request.hint !== '') {
+        children.push(h('div', { key: 'hint', className: 'rw-hint', style: { marginBottom: 8 } }, String(request.hint)))
+      }
+      if (request.kind === 'text') {
+        children.push(h('textarea', {
+          key: 'input',
+          className: 'rw-textarea',
+          style: { minHeight: 84 },
+          autoFocus: true,
+          placeholder: String(request.placeholder ?? ''),
+          value,
+          onChange: event => setValue(event.target.value),
+        }))
+      }
+      if (tooShort) {
+        children.push(h('div', { key: 'min', className: 'rw-hint', style: { marginTop: 4 } },
+          T('dialog.minLength', { min: minLength, count: value.trim().length })))
+      }
+      children.push(h('div', { key: 'actions', className: 'rw-row', style: { justifyContent: 'flex-end', gap: 8, marginTop: 10 } },
+        h(Btn, { size: 'sm', onClick: () => close(null) }, T('dialog.cancel')),
+        h(Btn, {
+          size: 'sm',
+          kind: request.danger === true ? undefined : 'primary',
+          disabled: tooShort,
+          onClick: submit,
+        }, String(request.confirmLabel ?? T('dialog.confirm')))))
+
+      return h('div', { className: 'rw-dialog-backdrop', onClick: () => close(null) },
+        h('div', {
+          className: 'rw-dialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          onClick: event => event.stopPropagation(),
+        }, children))
+    }
+
     // ------------------------------------------------------------------ debugging
 
     /**
@@ -3448,7 +3560,11 @@ window.__ModuleLoader__.load({
                         size: 'sm',
                         disabled: busy,
                         onClick: async () => {
-                          const reason = window.prompt(T('taskDetail.reopenPrompt'))
+                          const reason = await askReason({
+                            title: T('taskDetail.reopenPrompt'),
+                            hint: T('taskDetail.reasonHint'),
+                            minLength: 10,
+                          })
                           if (reason === null) return
                           setBusy(true)
                           try {
@@ -3476,7 +3592,11 @@ window.__ModuleLoader__.load({
                       kind: 'primary',
                       disabled: busy,
                       onClick: async () => {
-                        const reason = window.prompt(T('taskDetail.retryPrompt'))
+                        const reason = await askReason({
+                            title: T('taskDetail.retryPrompt'),
+                            hint: T('taskDetail.reasonHint'),
+                            minLength: 10,
+                          })
                         if (reason === null) return
                         setBusy(true)
                         try {
@@ -3501,7 +3621,11 @@ window.__ModuleLoader__.load({
                       size: 'sm',
                       disabled: busy,
                       onClick: async () => {
-                        const reason = window.prompt(T('taskDetail.retryPrompt'))
+                        const reason = await askReason({
+                            title: T('taskDetail.retryPrompt'),
+                            hint: T('taskDetail.reasonHint'),
+                            minLength: 10,
+                          })
                         if (reason === null) return
                         setBusy(true)
                         try {
@@ -3527,7 +3651,11 @@ window.__ModuleLoader__.load({
                         size: 'sm',
                         disabled: busy,
                         onClick: async () => {
-                          const reason = window.prompt(T('taskDetail.escalatePrompt'))
+                          const reason = await askReason({
+                            title: T('taskDetail.escalatePrompt'),
+                            hint: T('taskDetail.reasonHint'),
+                            minLength: 10,
+                          })
                           if (reason === null) return
                           setBusy(true)
                           try {
@@ -3546,7 +3674,11 @@ window.__ModuleLoader__.load({
                         size: 'sm',
                         disabled: busy,
                         onClick: async () => {
-                          const reason = window.prompt(T('taskDetail.resolvePrompt'))
+                          const reason = await askReason({
+                            title: T('taskDetail.resolvePrompt'),
+                            hint: T('taskDetail.reasonHint'),
+                            minLength: 10,
+                          })
                           if (reason === null) return
                           setBusy(true)
                           try {
@@ -4228,8 +4360,9 @@ window.__ModuleLoader__.load({
               onView: () => { setViewing(skill); open(skill.id) },
               onCopy: () => copy(skill.id),
               onEdit: () => openEdit(skill),
-              onRemove: () => {
-                if (window.confirm(T('skills.deleteConfirm', { name: skill.name }))) remove(skill.id)
+              onRemove: async () => {
+                const ok = await askConfirm({ title: T('skills.deleteConfirm', { name: skill.name }), danger: true })
+                if (ok === true) remove(skill.id)
               },
             })))),
         viewing === null ? null : h(Modal, {
@@ -4457,8 +4590,9 @@ window.__ModuleLoader__.load({
               onView: () => open(workflow),
               onEdit: () => setEditing(workflow),
               onCopy: () => copy(workflow.id),
-              onRemove: () => {
-                if (window.confirm(T('workflows.deleteConfirm', { name: workflow.name }))) remove(workflow.id)
+              onRemove: async () => {
+                const ok = await askConfirm({ title: T('workflows.deleteConfirm', { name: workflow.name }), danger: true })
+                if (ok === true) remove(workflow.id)
               },
             })))),
         editing === null ? null : h(WorkflowEditor, {
@@ -5668,9 +5802,10 @@ window.__ModuleLoader__.load({
           'data-tour': `tab-${key}`,
           className: 'rw-tab',
           'data-active': section === key && taskId === null ? '1' : '0',
-          onClick: () => {
+          onClick: async () => {
             if (section === 'settings' && key !== 'settings' && settingsDirty.current) {
-              if (!window.confirm(T('settings.leaveWithUnsaved'))) return
+              const leave = await askConfirm({ title: T('settings.leaveWithUnsaved'), danger: true })
+              if (leave !== true) return
               SETTINGS_DRAFT = null
               settingsDirty.current = false
             }
@@ -5715,6 +5850,7 @@ window.__ModuleLoader__.load({
             onGo: next => { setTaskId(null); setSection(next) },
             onClose: () => setTourIndex(null),
           }),
+        h(DialogHost, null),
         h(Toast, { toast: toastState }))
     }
 

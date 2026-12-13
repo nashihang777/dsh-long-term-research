@@ -166,6 +166,19 @@ try {
       text.includes("'task.escalation.retry'") && text.includes("'task.escalation.manual'"))
     check('不再混用会失败的老动作',
       text.includes("'task.stage.resolve'") === false, '仍在调用处理升级的旧动作')
+
+    // The reason these buttons did nothing for the user: every handler awaited
+    // window.prompt, which returns null in DSH's Electron shell without showing anything, so
+    // the handler returned at the null check. Not one native dialog may come back.
+    const native = text.match(/window\.(prompt|confirm|alert)\(/g) ?? []
+    check('不再使用浏览器原生对话框（Electron 里 prompt 直接返回 null）',
+      native.length === 0, native.join(', '))
+    check('面板自带对话框宿主', text.includes('function DialogHost(') && text.includes('h(DialogHost, null)'))
+    check('询问理由走 askReason', text.includes('function askReason(') && text.includes('await askReason({'))
+    check('确认删除走 askConfirm', text.includes('function askConfirm(') && text.includes('await askConfirm({'))
+    check('对话框在没挂载时立即失败而不是挂死',
+      text.includes("if (typeof dialogDeliver !== 'function') { resolve(null); return }"))
+    check('对话框强制最短长度', text.includes('const tooShort =') && text.includes('disabled: tooShort'))
   }
 } finally {
   try { service.stopRun() } catch { /* no run to stop */ }
