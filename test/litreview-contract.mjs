@@ -35,9 +35,14 @@ const skill = key => BUILTIN_SKILLS.find(item => item.key === key) ?? { content:
 // --- 1. completion has ONE definition, and skipping is constrained ----
 // The canonical sentence must come first: another suite pins the wording against the real
 // stage count, so the policy is stated after it rather than instead of it.
-check('完成态只有一个定义（十个环节全部 accepted）',
-  exit.startsWith('十个环节全部 accepted 才结束') && exit.includes('完成态只有这一个定义'),
-  exit.slice(0, 80))
+// The count is derived from the chain rather than written here: W10 gained stages after this
+// suite was written, and a hardcoded "十个" turns an intentional extension into a red test.
+const CN_NUMERALS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二']
+const stageCount = (wf.skillKeys ?? []).length
+const countWord = CN_NUMERALS[stageCount] ?? String(stageCount)
+check('完成态只有一个定义（全部环节 accepted，且环数与链一致）',
+  exit.startsWith(`${countWord}个环节全部 accepted 才结束`) && exit.includes('完成态只有这一个定义'),
+  `want "${countWord}个环节", got "${exit.slice(0, 40)}"`)
 check('skip 由机器可判的策略约束，不靠文档约定',
   exit.includes('skipPolicy 为 escalates') && exit.includes('skip 动作会被插件直接拒绝'),
   'exit 仍靠 SKILL_LOG 之类的人工约定')
@@ -109,7 +114,7 @@ check('第 5 环只读 ARGUMENT_MAP，不自己生成',
 
 // --- the stage chain the numbers refer to is still the documented one ---
 const keys = wf.skillKeys ?? []
-check('仍是十个环节', keys.length === 10, String(keys.length))
+check('环节链不少于十个环节（允许追加循环比对等环节）', keys.length >= 10, String(keys.length))
 check('第 6 环是引文核对', keys[5] === 'rh-citation-crosscheck', String(keys[5]))
 check('第 7 环是评审', keys[6] === 'rh-research-review', String(keys[6]))
 check('第 8 环是修订', keys[7] === 'rh-doc-revise', String(keys[7]))
